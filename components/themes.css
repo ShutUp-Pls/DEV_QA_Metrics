@@ -598,10 +598,6 @@ qa-editor.pane-md-editor{flex:1 1 0;height:100%;min-height:0;--ed-textarea-pb:3.
   --_ed-def-color: #92400e;
   --_ed-def-bg: #fef3c7;
   --_ed-def-bar: #f59e0b;
-  --_ed-badge-bg: #dbeafe;
-  --_ed-badge-color: #1e40af;
-  --_ed-badge-miss-bg: #fee2e2;
-  --_ed-badge-miss-color: #991b1b;
   --_ed-status-bg: #2563eb;
   --_ed-status-color: #ffffff;
   --_ed-accent: #2563eb;
@@ -704,19 +700,8 @@ qa-editor.pane-md-editor{flex:1 1 0;height:100%;min-height:0;--ed-textarea-pb:3.
   --_ed-def-color: #fde047;
   --_ed-def-bg: #ca8a0433;
   --_ed-def-bar: #facc15;
-  --_ed-badge-bg: #1e3a8a;
-  --_ed-badge-color: #bfdbfe;
-  --_ed-badge-miss-bg: #7f1d1d;
-  --_ed-badge-miss-color: #fecaca;
   --_ed-status-bg: #1d4ed8;
   --_ed-status-color: #ffffff;
-  --_ed-dirty-bg: #f59e0b;
-  --_ed-dirty-hover-bg: #fbbf24;
-  --_ed-dirty-color: #111827;
-  --_ed-dirty-border: #fde68a;
-  --_ed-btn-bg: #3c3c3c;
-  --_ed-btn-hover-bg: #4b4b4b;
-  --_ed-btn-color: #f3f4f6;
   --_ed-accent: #2563eb;
   --_ed-radius: 0.5rem;
 
@@ -857,15 +842,6 @@ qa-editor.pane-md-editor{flex:1 1 0;height:100%;min-height:0;--ed-textarea-pb:3.
 :host([theme]:not([theme="default"])) .ed-dot { background: #64748b; }
 :host([theme]:not([theme="default"])) .ed-dot.clean { background: #22c55e; }
 :host([theme]:not([theme="default"])) .ed-dot.dirty { background: #f59e0b; }
-:host([theme]:not([theme="default"])) .ed-range-badge {
-  background: var(--ed-badge-bg, var(--_ed-badge-bg));
-  color: var(--ed-badge-color, var(--_ed-badge-color));
-  border: 0;
-}
-:host([theme]:not([theme="default"])) .ed-range-badge.miss {
-  background: var(--ed-badge-miss-bg, var(--_ed-badge-miss-bg));
-  color: var(--ed-badge-miss-color, var(--_ed-badge-miss-color));
-}
 :host([theme]:not([theme="default"])) .ed-search-input {
   background: var(--ed-input-bg, var(--_ed-input-bg));
   color: var(--ed-input-color, var(--_ed-input-color));
@@ -873,18 +849,6 @@ qa-editor.pane-md-editor{flex:1 1 0;height:100%;min-height:0;--ed-textarea-pb:3.
 }
 :host([theme]:not([theme="default"])) .ed-search-input:focus {
   border-color: var(--ed-accent, var(--_ed-accent));
-}
-:host([theme]:not([theme="default"])) .ed-btn {
-  background: var(--ed-btn-bg, var(--_ed-btn-bg));
-  color: var(--ed-btn-color, var(--_ed-btn-color));
-  border-color: transparent;
-}
-:host([theme]:not([theme="default"])) .ed-btn:hover:not(:disabled) {
-  background: var(--ed-btn-hover-bg, var(--_ed-btn-hover-bg));
-}
-:host([theme]:not([theme="default"])) .ed-btn:focus-visible {
-  outline: 2px solid var(--ed-accent, var(--_ed-accent));
-  outline-offset: 1px;
 }
 :host([theme]:not([theme="default"])) .ed-gutter {
   border-right-color: var(--ed-gutter-border, var(--_ed-gutter-border));

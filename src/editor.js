@@ -478,10 +478,7 @@ function buildCodeMetaState(f) {
     fileTitle: hasFile ? `${f.path}${dirty ? ' *' : ''}` : 'Sin archivo cargado',
     mode: effectiveMode,
     modeDisabled: { full: !hasFile, func: !hasFile || !hasRange },
-    highlightRange: r,
-    rangeBadge: hasFile && hasRange
-      ? { found: true, text: `Líneas ${r.startLine + 1}–${r.endLine + 1} · def ${r.name}` }
-      : { found: false, text: hasFile ? 'Test no ubicado en este archivo' : 'Test no ubicado' }
+    highlightRange: r
   };
 }
 
@@ -980,16 +977,12 @@ export function locateMdTestCase(content, t) {
   const md = mdInfoDe(t);
 
   let startLine = -1;
-  let matchedLabel = '';
 
   if (md?.labelId) {
     const idPattern = md.labelId.split(/[-_]/).map(escapeRegExp).join('[-_]');
     const reId = new RegExp(`^[ \\t]*####\\s+Caso de Prueba\\s*\\[${idPattern}\\]`, 'i');
     const idx = lines.findIndex(l => reId.test(l));
-    if (idx >= 0) {
-      startLine = idx;
-      matchedLabel = `[${md.labelId}]`;
-    }
+    if (idx >= 0) startLine = idx;
   }
 
   if (startLine < 0) {
@@ -1008,8 +1001,6 @@ export function locateMdTestCase(content, t) {
           if (/^#{2,3}\s/.test(tr) || /^---+$/.test(tr)) break;
         }
         startLine = hIdx;
-        const mBracket = lines[hIdx].match(/\[([^\]]+)\]/);
-        matchedLabel = mBracket ? `[${mBracket[1]}]` : fn;
         break;
       }
     }
@@ -1030,7 +1021,7 @@ export function locateMdTestCase(content, t) {
     if (trimmed) endLine = k;
   }
 
-  return { startLine, defLine: startLine, endLine, label: matchedLabel };
+  return { startLine, defLine: startLine, endLine };
 }
 
 function getMdDisplaySlice() {
@@ -1062,10 +1053,7 @@ function buildMdMetaState() {
     fileTitle: hasDoc ? `${fileName}${dirty ? ' *' : ''}` : 'Sin archivo .md',
     mode: effectiveMode,
     modeDisabled: { full: !hasDoc, func: !hasDoc || !hasRange },
-    highlightRange: r,
-    rangeBadge: hasDoc && hasRange
-      ? { found: true, text: `Líneas ${r.startLine + 1}–${r.endLine + 1} · ${r.label}` }
-      : { found: false, text: hasDoc ? 'Caso no ubicado en .md' : 'Sin archivo .md' }
+    highlightRange: r
   };
 }
 

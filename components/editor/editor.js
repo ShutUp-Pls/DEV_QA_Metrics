@@ -56,6 +56,7 @@ export class QaEditor extends HTMLElement {
 
   constructor() {
     super();
+    this._searchOpen = false;
     this._state = {
       hasDocument: false,
       fileTitle: 'Sin archivo cargado',
@@ -63,7 +64,6 @@ export class QaEditor extends HTMLElement {
       value: '',
       lineOffset: 0,
       highlightRange: null,
-      rangeBadge: { text: 'Sin ubicación', found: false },
       emptyText: 'Sin archivo cargado.',
       emptyStatus: 'Sin archivo',
       searchPlaceholder: 'Buscar...',
@@ -86,15 +86,25 @@ export class QaEditor extends HTMLElement {
           <span class="ed-dot" data-ref="dot"></span>
           <span class="ed-file-title" data-ref="title">Sin archivo cargado</span>
         </div>
-        <div class="ed-mode-wrap" data-ref="modeWrap"></div>
+        <div class="ed-toolbar-actions">
+          <div class="ed-mode-wrap" data-ref="modeWrap"></div>
+          <qa-button
+            size="xs"
+            variant="ghost"
+            class="ed-search-toggle"
+            data-ref="searchToggle"
+            title="Buscar (Ctrl+F)"
+            aria-label="Buscar"
+            aria-expanded="false"
+            disabled
+          >🔍</qa-button>
+        </div>
       </div>
-      <div class="ed-subbar" part="subbar">
-        <span class="ed-range-badge miss" data-ref="badge">Sin ubicación</span>
-        <span class="ed-search-group">
-          <input type="text" class="ed-search-input" data-ref="searchInput" placeholder="Buscar..." autocomplete="off" spellcheck="false">
-          <qa-button size="xs" data-ref="searchPrev" title="Anterior">▲</qa-button>
-          <qa-button size="xs" data-ref="searchNext" title="Siguiente">▼</qa-button>
-        </span>
+      <div class="ed-subbar hidden" data-ref="searchBar" part="subbar">
+        <input type="text" class="ed-search-input" data-ref="searchInput" placeholder="Buscar..." autocomplete="off" spellcheck="false">
+        <qa-button size="xs" data-ref="searchPrev" title="Anterior (Shift+Enter)">▲</qa-button>
+        <qa-button size="xs" data-ref="searchNext" title="Siguiente (Enter)">▼</qa-button>
+        <qa-button size="xs" variant="ghost" data-ref="searchClose" title="Cerrar búsqueda (Esc)">✕</qa-button>
       </div>
       <div class="ed-body" part="body">
         <div class="ed-empty-hint" data-ref="emptyHint">Sin archivo cargado.</div>
@@ -109,15 +119,18 @@ export class QaEditor extends HTMLElement {
     `;
 
     root.append(shell);
+    this._shell = shell;
 
     const q = ref => shell.querySelector(`[data-ref="${ref}"]`);
     this._dot = q('dot');
     this._title = q('title');
     this._modeWrap = q('modeWrap');
-    this._badge = q('badge');
+    this._searchToggle = q('searchToggle');
+    this._searchBar = q('searchBar');
     this._searchInput = q('searchInput');
     this._searchPrev = q('searchPrev');
     this._searchNext = q('searchNext');
+    this._searchClose = q('searchClose');
     this._emptyHint = q('emptyHint');
     this._gutter = q('gutter');
     this._ta = q('textarea');
@@ -219,9 +232,6 @@ export class QaEditor extends HTMLElement {
     if (!patch || typeof patch !== 'object') return;
     const prev = this._state;
     const next = { ...prev, ...patch };
-    if (patch.rangeBadge) {
-      next.rangeBadge = { ...prev.rangeBadge, ...patch.rangeBadge };
-    }
     if (patch.modeDisabled) {
       next.modeDisabled = { ...patch.modeDisabled };
     }
@@ -245,9 +255,21 @@ export class QaEditor extends HTMLElement {
 
   hasFocus() { return this.shadowRoot.activeElement === this._ta; }
 
+  setSearchOpen(open, { focusEditor = false } = {}) {
+    const next = Boolean(open) && this._state.hasDocument;
+    this._searchOpen = next;
+    this._syncSearchUI();
+    if (next) {
+      this._searchInput.focus();
+      this._searchInput.select();
+    } else if (focusEditor && this._state.hasDocument) {
+      this._ta.focus();
+    }
+  }
+
   focusSearch() {
-    this._searchInput.focus();
-    this._searchInput.select();
+    if (!this._state.hasDocument) return;
+    this.setSearchOpen(true);
   }
 
   scrollToLine(absLine, { focus = false, contextLines = 3 } = {}) {
@@ -313,9 +335,22 @@ export class QaEditor extends HTMLElement {
     const t = this.theme;
     this._styles.setTheme(t);
     this._modeSwitch?.setTheme(t);
+    this._searchToggle.theme = t;
     this._searchPrev.theme = t;
     this._searchNext.theme = t;
+    this._searchClose.theme = t;
     this._saveBtn.theme = t;
+  }
+
+  _syncSearchUI() {
+    const hasDoc = this._state.hasDocument;
+    const open = hasDoc && this._searchOpen;
+    this._searchBar.classList.toggle('hidden', !open);
+    this._searchToggle.disabled = !hasDoc;
+    this._searchToggle.variant = open ? 'primary' : 'ghost';
+    this._searchToggle.active = open;
+    this._searchToggle.setAttribute('aria-expanded', String(open));
+    this._searchToggle.title = open ? 'Ocultar búsqueda (Esc)' : 'Buscar (Ctrl+F)';
   }
 
   _syncAriaLabel() {
@@ -389,14 +424,23 @@ export class QaEditor extends HTMLElement {
   _updateCursorStatus() {
     if (!this._state.hasDocument) {
       this._statusLeft.textContent = this._state.emptyStatus;
+      this._statusLeft.title = '';
       this._syncSaveBtn();
       return;
     }
     const before = this._ta.value.slice(0, this._ta.selectionStart || 0);
-    const lines = before.split('\n');
-    const ln = (this._state.lineOffset || 0) + lines.length;
-    const col = lines[lines.length - 1].length + 1;
-    this._statusLeft.textContent = `Ln ${ln}, Col ${col}`;
+    const ln = (this._state.lineOffset || 0) + before.split('\n').length;
+    const range = this._state.highlightRange;
+
+    if (range && Number.isInteger(range.startLine) && Number.isInteger(range.endLine)) {
+      const start = range.startLine + 1;
+      const end = range.endLine + 1;
+      this._statusLeft.textContent = `Ln ${ln} - (${start}-${end})`;
+      this._statusLeft.title = `Línea seleccionada: ${ln} · Rango del test: ${start}-${end}`;
+    } else {
+      this._statusLeft.textContent = `Ln ${ln}`;
+      this._statusLeft.title = `Línea seleccionada: ${ln}`;
+    }
     this._syncSaveBtn();
   }
 
@@ -408,21 +452,22 @@ export class QaEditor extends HTMLElement {
     this._title.textContent = st.fileTitle || 'Sin archivo cargado';
     this._title.title = st.fileTitle || '';
 
-    this._badge.className = st.rangeBadge?.found ? 'ed-range-badge' : 'ed-range-badge miss';
-    this._badge.textContent = st.rangeBadge?.text || 'Sin ubicación';
-
     this._syncModeControl(updateModeOptions);
 
     if (!st.hasDocument) {
+      this._searchOpen = false;
+      this._syncSearchUI();
       this._emptyHint.textContent = st.emptyText;
       this._emptyHint.classList.remove('hidden');
       this._gutter.classList.add('hidden');
       this._ta.classList.add('hidden');
       this._statusLeft.textContent = st.emptyStatus;
+      this._statusLeft.title = '';
       this._syncSaveBtn();
       return;
     }
 
+    this._syncSearchUI();
     this._emptyHint.classList.add('hidden');
     this._gutter.classList.remove('hidden');
     this._ta.classList.remove('hidden');
@@ -438,6 +483,20 @@ export class QaEditor extends HTMLElement {
   }
 
   _bindInternalEvents() {
+    this._shell.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        if (!this._state.hasDocument) return;
+        e.preventDefault();
+        this.focusSearch();
+        return;
+      }
+
+      if (e.key === 'Escape' && this._searchOpen) {
+        e.preventDefault();
+        this.setSearchOpen(false, { focusEditor: true });
+      }
+    });
+
     this._ta.addEventListener('input', () => {
       const normalized = this._ta.value.replace(/\r\n/g, '\n');
       this._state.value = normalized;
@@ -485,12 +544,6 @@ export class QaEditor extends HTMLElement {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         this._emit('editor-save', { value: this._ta.value });
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        this.focusSearch();
       }
     });
 
@@ -499,6 +552,12 @@ export class QaEditor extends HTMLElement {
       this._emit('editor-save', { value: this._ta.value });
     });
 
+    this._searchToggle.addEventListener('click', () => {
+      this.setSearchOpen(!this._searchOpen, { focusEditor: this._searchOpen });
+    });
+    this._searchClose.addEventListener('click', () => {
+      this.setSearchOpen(false, { focusEditor: true });
+    });
     this._searchPrev.addEventListener('click', () => this.search(-1));
     this._searchNext.addEventListener('click', () => this.search(1));
     this._searchInput.addEventListener('keydown', e => {
@@ -560,6 +619,7 @@ export function createEditor(target = null, cfg = {}) {
     getScrollTop: () => editorEl.getScrollTop(),
     setScrollTop: top => editorEl.setScrollTop(top),
     hasFocus: () => editorEl.hasFocus(),
+    setSearchOpen: (open, opts) => editorEl.setSearchOpen(open, opts),
     focusSearch: () => editorEl.focusSearch(),
     scrollToLine: (absLine, opts) => editorEl.scrollToLine(absLine, opts),
     search: (dir, query) => editorEl.search(dir, query),
