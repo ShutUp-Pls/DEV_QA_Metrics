@@ -1,0 +1,242 @@
+{
+  "RUTAS_DEFECTO": {
+    "proyecto": "/home/shutuppls/Documentos/001 - Desarrollo/oev-sala-grabacion"
+  },
+  "EXCLUDED_COLS": [
+    "duracion_total"
+  ],
+  "AUTO_NO_APLICA": [
+    {
+      "id": "sin_db",
+      "cuando_cero": [
+        "consultas_db",
+        "tiempo_db_total_s"
+      ],
+      "metricas": [
+        "consultas_db",
+        "consultas_lectura",
+        "consultas_escritura",
+        "tiempo_db_total_s",
+        "tiempo_db_promedio_s",
+        "consulta_mas_lenta_s",
+        "consultas_duplicadas"
+      ],
+      "motivo": "Sin acceso a la BD"
+    }
+  ],
+  "METRIC_SECTIONS": [
+    {
+      "id": "tiempos",
+      "title": "Métricas de tiempo",
+      "default": true,
+      "metricas": [
+        "duracion_setup",
+        "duracion_call",
+        "duracion_teardown"
+      ]
+    },
+    {
+      "id": "memoria",
+      "title": "Métricas de memoria",
+      "metricas": [
+        "memoria_peak_mb",
+        "memoria_final_mb"
+      ]
+    },
+    {
+      "id": "base_datos",
+      "title": "Métricas de base de datos",
+      "metricas": [
+        "consultas_db",
+        "consultas_lectura",
+        "consultas_escritura",
+        "tiempo_db_total_s",
+        "tiempo_db_promedio_s",
+        "consulta_mas_lenta_s",
+        "consultas_duplicadas"
+      ]
+    }
+  ],
+  "SHORT": {
+    "duracion_setup": "Setup",
+    "duracion_call": "Call",
+    "duracion_teardown": "Teardown",
+    "consultas_db": "Consultas DB",
+    "consultas_lectura": "Lectura",
+    "consultas_escritura": "Escritura",
+    "tiempo_db_total_s": "T. DB total",
+    "tiempo_db_promedio_s": "T. DB prom.",
+    "consulta_mas_lenta_s": "Consulta lenta",
+    "consultas_duplicadas": "Duplicadas (abs.)",
+    "memoria_peak_mb": "Mem. peak",
+    "memoria_final_mb": "Mem. final"
+  },
+  "DUP_OK": 2,
+  "DUP_RISK": 10,
+  "REF_MODE": "mediana",
+  "PISO": {
+    "duracion_setup": 0.01,
+    "duracion_call": 0.01,
+    "duracion_teardown": 0.01,
+    "tiempo_db_total_s": 0.005,
+    "tiempo_db_promedio_s": 0.001,
+    "consulta_mas_lenta_s": 0.005,
+    "memoria_peak_mb": 0.1,
+    "memoria_final_mb": 0.1
+  },
+  "COLOR": {
+    "Ideal": [
+      187,
+      247,
+      208
+    ],
+    "No aceptable": [
+      254,
+      202,
+      202
+    ],
+    "Saludable": [
+      187,
+      247,
+      208
+    ],
+    "Aceptable": [
+      236,
+      252,
+      203
+    ],
+    "En riesgo": [
+      254,
+      215,
+      170
+    ],
+    "Crítica": [
+      254,
+      202,
+      202
+    ],
+    "Test fallando": [
+      254,
+      202,
+      202
+    ],
+    "Test omitido": [
+      229,
+      231,
+      235
+    ],
+    "Sin ejecuciones": [
+      229,
+      231,
+      235
+    ]
+  },
+  "SOLID": {
+    "Saludable": "#16a34a",
+    "Aceptable": "#84cc16",
+    "En riesgo": "#f59e0b",
+    "Crítica": "#dc2626",
+    "Test fallando": "#7f1d1d",
+    "Test omitido": "#9ca3af",
+    "Sin ejecuciones": "#9ca3af"
+  },
+  "METODOLOGIA": [
+    {
+      "title": "1. Datos y alcance",
+      "items": [
+        "Entrada: CSV de ejecución y .md de la Historia de Usuario (pares x-us-yy), cuya portada y documentación de cada test se anexan al informe.",
+        "Los commits conservan el orden cronológico registrado en el CSV (orden de la rama git). Cada test se analiza por separado: no se promedian métricas entre tests.",
+        "Valor de una métrica en un commit = mediana de las repeticiones del test. Un test se considera fallando en un commit si más de la mitad de sus repeticiones terminó con un estado distinto de PASSED y de SKIPPED.",
+        "Métricas no aplicables: cada caso del .md puede declarar en la sección \"5. Métricas (No aplicables)\" las métricas que no tienen sentido para ese test (o forzar que apliquen anteponiendo \"!\"). Además, si en todos los commits exitosos (PASSED) de un test las métricas clave de BD (consultas_db y tiempo_db_total_s) son 0, las métricas de BD se marcan automáticamente como no aplicables hasta que el test realice alguna consulta. Las métricas no aplicables se muestran en gris como \"—\", no generan gráfico y no entran en ningún cálculo de salud, duplicadas ni ranking.",
+        "Diagnóstico: no se genera automáticamente. Es texto escrito por el equipo en la sección \"6. Diagnóstico\" de cada caso del .md (una línea por métrica) y se edita desde la columna Diagnóstico del análisis detallado.",
+        "Todas las métricas numéricas del CSV se analizan salvo las excluidas en configuración (como duracion_total, por ser derivada de setup + call + teardown); menor valor se asume como mejor (tiempos, consultas, memoria)."
+      ]
+    },
+    {
+      "title": "2. Ciclo de vida del test",
+      "items": [
+        "Punto de solución = primer commit en que el test pasa (PASSED) después de haber fallado. Los commits OMITIDOS (SKIPPED) no cuentan ni como fallo ni como solución.",
+        "Nunca falló: todo su historial cuenta como \"después\". Sin resolver: todo es \"antes\". Regresión: pasó, y volvió a fallar en el último commit. Omitido: el último commit tiene SKIPPED como mayoría."
+      ]
+    },
+    {
+      "title": "3. Salud de las métricas evaluadas por evolución (0-100)",
+      "items": [
+        "Los puntos de referencia se calculan únicamente sobre los commits en que el test fue exitoso (PASSED), excluyendo commits fallidos y omitidos.",
+        "Tres puntos determinan la puntuación: el mínimo histórico exitoso, el máximo histórico exitoso y la referencia seleccionada por el usuario (mediana por defecto, o promedio).",
+        "Objetivo de 100 puntos: por defecto es la referencia (mediana o promedio). Sin embargo, si en algún momento posterior a haber alcanzado o superado esa referencia la métrica logró disminuir por debajo de ella sin fallar (superando el piso de ruido), ese mínimo especial pasa a ser el objetivo de 100 puntos.",
+        "La puntuación se calcula de forma lineal entre el objetivo (100 puntos) y el máximo histórico exitoso (0 puntos): cuanto más cerca del objetivo, más cerca de 100; cuanto más cerca del máximo, más cerca de 0.",
+        "Piso de ruido (constante PISO): las variaciones menores al piso de cada métrica no penalizan respecto al objetivo ni activan un mínimo especial por fluctuaciones menores. Las métricas de conteo no tienen piso."
+      ]
+    },
+    {
+      "title": "4. Consultas duplicadas: métrica absoluta",
+      "items": [
+        "No se compara contra su evolución, no entra en la salud del test ni en el puntaje global, y se evalúa igual aunque el test esté fallando u omitido.",
+        "Umbrales sobre el último commit: 0 a 2 = Ideal | 3 a 10 = En riesgo | 11 o más = No aceptable (DUP_OK y DUP_RISK).",
+        "En el informe se muestra un top 10 con las mayores cantidades."
+      ]
+    },
+    {
+      "title": "5. Salud del test, global y estados",
+      "items": [
+        "Salud del test = promedio de la salud de sus métricas evaluadas por evolución, sin contar las marcadas como no aplicables. Si falla en el último commit, su salud se limita a 39.",
+        "Salud global = promedio de la salud de todos los tests, excluyendo los tests omitidos en el último commit.",
+        "Estados visuales: Saludable / Aceptable / En riesgo / Crítica; Test fallando (rojo); Test omitido (gris)."
+      ]
+    },
+    {
+      "title": "6. Contenido del informe y gráficos",
+      "items": [
+        "Orden: portada de la Historia de Usuario (si existe .md); resumen con top 10 métricas débiles, duplicadas, descripciones de tests fallando u omitidos y evolución de ejecuciones por commit; mapa de calor; detalle por test con métricas, documentación, histórico de métricas por commit y gráficos; y esta metodología.",
+        "En PDF, cada sección ajusta su altura dinámicamente para evitar cortes de texto en saltos de página.",
+        "Ajustes de gráficos (parámetros manuales): si el usuario modifica por teclado el objetivo, máximo, mínimo o los umbrales de una métrica, los cambios se guardan individualmente por test en la sección \"7. Ajustes de gráficos (Parámetros manuales)\" del .md junto con su motivo opcional. Al restablecer los valores por defecto, la entrada y la sección se eliminan automáticamente del .md."
+      ]
+    },
+    {
+      "title": "7. Limitaciones",
+      "items": [
+        "Pesos, tolerancias y umbrales son heurísticos y ajustables desde config.json.",
+        "La salud mide comportamiento frente a la propia evolución del test, no frente a un estándar externo (salvo métricas absolutas).",
+        "Tests con solo commits omitidos tienen métricas en 0 que no deben interpretarse como óptimas."
+      ]
+    }
+  ],
+  "PDF_MAP": {
+    "•": "-",
+    "→": "->",
+    "≥": ">=",
+    "≤": "<=",
+    "≠": "!=",
+    "—": "-",
+    "–": "-",
+    "…": "...",
+    " ": " ",
+    "⇒": "->",
+    "←": "<-",
+    "↔": "<->",
+    "≈": "~",
+    "✓": "(OK)",
+    "✔": "(OK)",
+    "✅": "(OK)",
+    "✗": "(X)",
+    "✘": "(X)",
+    "❌": "(X)",
+    "⚠": "(!)",
+    "“": "\"",
+    "”": "\"",
+    "„": "\"",
+    "‘": "'",
+    "’": "'",
+    "‚": "'",
+    "−": "-",
+    " ": " ",
+    "\t": " ",
+    "\r": "",
+    "📝": "(NOTA)",
+    "⏸": "(SKIP)",
+    "ℹ": "(i)",
+    "⤷": "->",
+    "↳": "->"
+  }
+}

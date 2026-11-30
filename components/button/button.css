@@ -1,0 +1,68 @@
+/* components/button/button.css — estilos placeholder estructurales de <qa-button> (theme="default"). */
+
+:host {
+  display: inline-flex;
+  vertical-align: middle;
+}
+
+:host([hidden]),
+:host(.hidden) {
+  display: none !important;
+}
+
+:host([full-width]) {
+  display: flex;
+  width: 100%;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+.qa-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--btn-gap, 0.35rem);
+  width: 100%;
+  height: 100%;
+  padding: var(--btn-pad, 0.46rem 0.95rem);
+  border: var(--btn-border-width, 1px) solid var(--btn-border, #999);
+  border-radius: var(--btn-radius, 3px);
+  font-family: inherit;
+  font-size: var(--btn-font-size, 0.84rem);
+  font-weight: var(--btn-font-weight, 600);
+  line-height: 1.2;
+  color: var(--btn-color, inherit);
+  background: var(--btn-bg, #e5e5e5);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+:host([size="sm"]) .qa-btn {
+  padding: var(--btn-pad, 0.36rem 0.72rem);
+  font-size: var(--btn-font-size, 0.8rem);
+}
+
+:host([size="xs"]) .qa-btn {
+  padding: var(--btn-pad, 0.24rem 0.52rem);
+  font-size: var(--btn-font-size, 0.75rem);
+}
+
+:host([pill]) .qa-btn {
+  border-radius: 999px;
+}
+
+:host([variant="ghost"]) .qa-btn {
+  background: var(--btn-bg, transparent);
+  border-color: var(--btn-border, transparent);
+}
+
+:host([active]) .qa-btn {
+  font-weight: 700;
+}
+
+.qa-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

@@ -1,0 +1,578 @@
+// components/editor/editor.js — COMPONENTE NIVEL 1: editor de texto/código (<qa-editor>).
+//
+// Hereda directamente <qa-switch> (Nivel 0) para el selector de modo y usa ../common.js.
+// Con theme="default" (o sin atributo) usa ./editor.css (placeholder); con cualquier
+// otro tema (ej. "dark", "light") carga components/themes.css y propaga el tema a su <qa-switch>.
+
+import {
+  createStyleManager,
+  resolveHostElement,
+  getThemeAttr,
+  setThemeAttr,
+  setElementVisible,
+  applyStyleAttr,
+  syncStyleAttrs,
+  applyColorMap
+} from '../common.js';
+import { createSegmentedSwitch } from '../switch/switch.js';
+import '../button/button.js';
+
+const TAG_NAME = 'qa-editor';
+const CSS_URL = new URL('./editor.css', import.meta.url).href;
+const LINE_HEIGHT = 20;
+
+const STYLE_ATTR_MAP = {
+  bg: '--ed-bg',
+  color: '--ed-color',
+  'border-color': '--ed-border',
+  'status-bg': '--ed-status-bg',
+  accent: '--ed-accent',
+  radius: '--ed-radius'
+};
+
+const COLOR_PROP_MAP = {
+  bg: '--ed-bg',
+  color: '--ed-color',
+  border: '--ed-border',
+  borderColor: '--ed-border',
+  toolbarBg: '--ed-toolbar-bg',
+  subbarBg: '--ed-subbar-bg',
+  statusBg: '--ed-status-bg',
+  statusColor: '--ed-status-color',
+  accent: '--ed-accent',
+  radius: '--ed-radius'
+};
+
+const controllers = new WeakMap();
+
+export class QaEditor extends HTMLElement {
+  static get observedAttributes() {
+    return [
+      'search-placeholder', 'empty-text', 'empty-status', 'aria-label',
+      'theme', 'flat', 'readonly',
+      ...Object.keys(STYLE_ATTR_MAP)
+    ];
+  }
+
+  constructor() {
+    super();
+    this._state = {
+      hasDocument: false,
+      fileTitle: 'Sin archivo cargado',
+      dirty: false,
+      value: '',
+      lineOffset: 0,
+      highlightRange: null,
+      rangeBadge: { text: 'Sin ubicación', found: false },
+      emptyText: 'Sin archivo cargado.',
+      emptyStatus: 'Sin archivo',
+      searchPlaceholder: 'Buscar...',
+      tabSpaces: '    ',
+      mode: '',
+      modeOptions: [],
+      modeDisabled: {},
+      modeAriaLabel: 'Modo de vista del editor'
+    };
+
+    const root = this.attachShadow({ mode: 'open' });
+    this._styles = createStyleManager(root, CSS_URL);
+
+    const shell = document.createElement('div');
+    shell.className = 'ed-shell';
+    shell.setAttribute('part', 'shell');
+    shell.innerHTML = `
+      <div class="ed-toolbar" part="toolbar">
+        <div class="ed-file-info">
+          <span class="ed-dot" data-ref="dot"></span>
+          <span class="ed-file-title" data-ref="title">Sin archivo cargado</span>
+        </div>
+        <div class="ed-mode-wrap" data-ref="modeWrap"></div>
+      </div>
+      <div class="ed-subbar" part="subbar">
+        <span class="ed-range-badge miss" data-ref="badge">Sin ubicación</span>
+        <span class="ed-search-group">
+          <input type="text" class="ed-search-input" data-ref="searchInput" placeholder="Buscar..." autocomplete="off" spellcheck="false">
+          <qa-button size="xs" data-ref="searchPrev" title="Anterior">▲</qa-button>
+          <qa-button size="xs" data-ref="searchNext" title="Siguiente">▼</qa-button>
+        </span>
+      </div>
+      <div class="ed-body" part="body">
+        <div class="ed-empty-hint" data-ref="emptyHint">Sin archivo cargado.</div>
+        <div class="ed-gutter hidden" data-ref="gutter" part="gutter"></div>
+        <textarea class="ed-textarea hidden" data-ref="textarea" part="textarea" spellcheck="false" wrap="off"></textarea>
+      </div>
+      <div class="ed-status" part="status">
+        <span data-ref="statusLeft">Listo</span>
+        <span class="ed-status-sep hidden" data-ref="statusSep">·</span>
+        <qa-button size="xs" variant="ghost" class="ed-save-status hidden" data-ref="saveBtn" disabled>Guardado</qa-button>
+      </div>
+    `;
+
+    root.append(shell);
+
+    const q = ref => shell.querySelector(`[data-ref="${ref}"]`);
+    this._dot = q('dot');
+    this._title = q('title');
+    this._modeWrap = q('modeWrap');
+    this._badge = q('badge');
+    this._searchInput = q('searchInput');
+    this._searchPrev = q('searchPrev');
+    this._searchNext = q('searchNext');
+    this._emptyHint = q('emptyHint');
+    this._gutter = q('gutter');
+    this._ta = q('textarea');
+    this._statusLeft = q('statusLeft');
+    this._statusSep = q('statusSep');
+    this._saveBtn = q('saveBtn');
+
+    // Herencia directa de <qa-switch> (Nivel 0)
+    this._modeSwitch = createSegmentedSwitch(this._modeWrap, {
+      size: 'sm',
+      theme: this.theme,
+      ariaLabel: this._state.modeAriaLabel,
+      onChange: (next, prev) => {
+        if (next != null && String(next) !== this._state.mode) {
+          this._state.mode = String(next);
+          this._emit('editor-mode-change', { value: this._state.mode, prev });
+        }
+      }
+    });
+    this._modeSwitch.setVisible(false);
+
+    this._bindInternalEvents();
+  }
+
+  connectedCallback() {
+    this._syncTheme();
+    syncStyleAttrs(this, STYLE_ATTR_MAP);
+    this._syncAriaLabel();
+
+    if (this.hasAttribute('search-placeholder')) {
+      this._state.searchPlaceholder = this.getAttribute('search-placeholder') || 'Buscar...';
+    }
+    if (this.hasAttribute('empty-text')) {
+      this._state.emptyText = this.getAttribute('empty-text') || '';
+    }
+    if (this.hasAttribute('empty-status')) {
+      this._state.emptyStatus = this.getAttribute('empty-status') || 'Sin archivo';
+    }
+    this._ta.readOnly = this.hasAttribute('readonly');
+
+    this._renderAll({ updateModeOptions: true });
+  }
+
+  attributeChangedCallback(name, oldVal, newVal) {
+    if (oldVal === newVal) return;
+
+    if (name === 'theme') {
+      this._syncTheme();
+      return;
+    }
+    if (name in STYLE_ATTR_MAP) {
+      applyStyleAttr(this, STYLE_ATTR_MAP, name, newVal);
+      return;
+    }
+    if (name === 'aria-label') {
+      this._syncAriaLabel();
+      return;
+    }
+    if (name === 'search-placeholder') {
+      this._state.searchPlaceholder = newVal || 'Buscar...';
+      this._searchInput.placeholder = this._state.searchPlaceholder;
+      return;
+    }
+    if (name === 'empty-text') {
+      this._state.emptyText = newVal || '';
+      this._emptyHint.textContent = this._state.emptyText;
+      return;
+    }
+    if (name === 'empty-status') {
+      this._state.emptyStatus = newVal || 'Sin archivo';
+      if (!this._state.hasDocument) this._statusLeft.textContent = this._state.emptyStatus;
+      return;
+    }
+    if (name === 'readonly') {
+      this._ta.readOnly = this.hasAttribute('readonly');
+    }
+  }
+
+  /* ── Propiedades reflejadas ── */
+
+  get value() { return this._ta.value; }
+  set value(v) { this.setState({ value: String(v ?? '') }); }
+
+  get theme() { return getThemeAttr(this); }
+  set theme(val) { setThemeAttr(this, val); }
+
+  get flat() { return this.hasAttribute('flat'); }
+  set flat(flag) { this.toggleAttribute('flat', Boolean(flag)); }
+
+  get readOnly() { return this.hasAttribute('readonly'); }
+  set readOnly(flag) {
+    this.toggleAttribute('readonly', Boolean(flag));
+    this._ta.readOnly = Boolean(flag);
+  }
+
+  /* ── API pública del elemento ── */
+
+  setState(patch = {}) {
+    if (!patch || typeof patch !== 'object') return;
+    const prev = this._state;
+    const next = { ...prev, ...patch };
+    if (patch.rangeBadge) {
+      next.rangeBadge = { ...prev.rangeBadge, ...patch.rangeBadge };
+    }
+    if (patch.modeDisabled) {
+      next.modeDisabled = { ...patch.modeDisabled };
+    }
+    this._state = next;
+
+    this._renderAll({
+      updateTextareaValue: 'value' in patch,
+      updateModeOptions: 'modeOptions' in patch || 'modeAriaLabel' in patch
+    });
+  }
+
+  getValue() { return this._ta.value; }
+  getScrollTop() { return this._ta.scrollTop || 0; }
+
+  setScrollTop(top) {
+    if (!this._state.hasDocument) return;
+    const val = Math.max(0, Number(top) || 0);
+    this._ta.scrollTop = val;
+    this._gutter.scrollTop = val;
+  }
+
+  hasFocus() { return this.shadowRoot.activeElement === this._ta; }
+
+  focusSearch() {
+    this._searchInput.focus();
+    this._searchInput.select();
+  }
+
+  scrollToLine(absLine, { focus = false, contextLines = 3 } = {}) {
+    if (!this._state.hasDocument) return;
+    const offset = this._state.lineOffset || 0;
+    const relLine = Math.max(0, Number(absLine) - offset);
+    const targetTop = Math.max(0, (relLine - contextLines) * LINE_HEIGHT);
+    this._ta.scrollTop = targetTop;
+    this._gutter.scrollTop = targetTop;
+
+    if (focus) {
+      const lines = this._ta.value.split('\n');
+      let pos = 0;
+      for (let i = 0; i < relLine && i < lines.length; i++) pos += lines[i].length + 1;
+      this._ta.focus();
+      this._ta.setSelectionRange(pos, pos + (lines[relLine]?.length || 0));
+      this._updateCursorStatus();
+    }
+  }
+
+  search(dir = 1, explicitQuery = null) {
+    if (!this._state.hasDocument) return false;
+    const q = explicitQuery !== null ? String(explicitQuery) : (this._searchInput.value || '');
+    if (!q) return false;
+
+    const hay = this._ta.value.toLowerCase();
+    const needle = q.toLowerCase();
+    let idx = -1;
+
+    if (dir >= 0) {
+      idx = hay.indexOf(needle, this._ta.selectionEnd || 0);
+      if (idx < 0) idx = hay.indexOf(needle, 0);
+    } else {
+      const from = Math.max(0, (this._ta.selectionStart || 0) - 1);
+      idx = hay.lastIndexOf(needle, from);
+      if (idx < 0) idx = hay.lastIndexOf(needle);
+    }
+
+    if (idx < 0) {
+      this._emit('editor-search-miss', { query: q });
+      return false;
+    }
+
+    const lineIdx = this._ta.value.slice(0, idx).split('\n').length - 1;
+    this._ta.focus();
+    this._ta.setSelectionRange(idx, idx + q.length);
+    const top = Math.max(0, (lineIdx - 4) * LINE_HEIGHT);
+    this._ta.scrollTop = top;
+    this._gutter.scrollTop = top;
+    this._updateCursorStatus();
+    return true;
+  }
+
+  setColors(colors = {}) {
+    applyColorMap(this, COLOR_PROP_MAP, colors);
+  }
+
+  setVisible(visible) { setElementVisible(this, visible); }
+
+  /* ── Internos ── */
+
+  _syncTheme() {
+    const t = this.theme;
+    this._styles.setTheme(t);
+    this._modeSwitch?.setTheme(t);
+    this._searchPrev.theme = t;
+    this._searchNext.theme = t;
+    this._saveBtn.theme = t;
+  }
+
+  _syncAriaLabel() {
+    const lbl = this.getAttribute('aria-label');
+    if (lbl) this._ta.setAttribute('aria-label', lbl);
+    else this._ta.removeAttribute('aria-label');
+  }
+
+  _emit(name, detail = {}) {
+    this.dispatchEvent(new CustomEvent(name, { bubbles: true, composed: true, detail }));
+  }
+
+  _renderGutter(lineCount, offset) {
+    const range = this._state.highlightRange;
+    const html = [];
+    for (let i = 0; i < lineCount; i++) {
+      const absIdx = offset + i;
+      let cls = 'ln';
+      if (range) {
+        if (absIdx === range.defLine) cls += ' def-line';
+        else if (absIdx >= range.startLine && absIdx <= range.endLine) cls += ' in-range';
+      }
+      html.push(`<div class="${cls}">${absIdx + 1}</div>`);
+    }
+    this._gutter.innerHTML = html.join('');
+  }
+
+  _syncSaveBtn() {
+    const { hasDocument, dirty } = this._state;
+    if (!hasDocument) {
+      this._statusSep.classList.add('hidden');
+      this._saveBtn.setVisible(false);
+      this._saveBtn.disabled = true;
+      return;
+    }
+    this._statusSep.classList.remove('hidden');
+    this._saveBtn.setVisible(true);
+    this._saveBtn.disabled = !dirty;
+    this._saveBtn.variant = dirty ? 'warning' : 'ghost';
+    this._saveBtn.classList.toggle('is-dirty', dirty);
+    this._saveBtn.textContent = dirty ? '💾 Sin guardar' : 'Guardado';
+    this._saveBtn.title = dirty
+      ? 'Haz clic para guardar los cambios (Ctrl+S)'
+      : 'Todos los cambios están guardados';
+  }
+
+  _syncModeControl(updateOptions = false) {
+    const opts = this._state.modeOptions || [];
+    if (!opts.length) {
+      this._modeSwitch.setVisible(false);
+      return;
+    }
+
+    this._modeSwitch.setVisible(true);
+    if (updateOptions) {
+      if (this._state.modeAriaLabel) {
+        this._modeSwitch.el.setAttribute('aria-label', this._state.modeAriaLabel);
+      }
+      this._modeSwitch.setOptions(opts);
+    }
+
+    if (this._state.mode) {
+      this._modeSwitch.setValue(this._state.mode, { silent: true });
+    }
+    for (const opt of opts) {
+      const disabled = !this._state.hasDocument || Boolean(this._state.modeDisabled?.[opt.value]);
+      this._modeSwitch.setOptionDisabled(opt.value, disabled);
+    }
+  }
+
+  _updateCursorStatus() {
+    if (!this._state.hasDocument) {
+      this._statusLeft.textContent = this._state.emptyStatus;
+      this._syncSaveBtn();
+      return;
+    }
+    const before = this._ta.value.slice(0, this._ta.selectionStart || 0);
+    const lines = before.split('\n');
+    const ln = (this._state.lineOffset || 0) + lines.length;
+    const col = lines[lines.length - 1].length + 1;
+    this._statusLeft.textContent = `Ln ${ln}, Col ${col}`;
+    this._syncSaveBtn();
+  }
+
+  _renderAll({ updateTextareaValue = true, updateModeOptions = false } = {}) {
+    const st = this._state;
+
+    this._searchInput.placeholder = st.searchPlaceholder;
+    this._dot.className = `ed-dot ${!st.hasDocument ? '' : st.dirty ? 'dirty' : 'clean'}`.trim();
+    this._title.textContent = st.fileTitle || 'Sin archivo cargado';
+    this._title.title = st.fileTitle || '';
+
+    this._badge.className = st.rangeBadge?.found ? 'ed-range-badge' : 'ed-range-badge miss';
+    this._badge.textContent = st.rangeBadge?.text || 'Sin ubicación';
+
+    this._syncModeControl(updateModeOptions);
+
+    if (!st.hasDocument) {
+      this._emptyHint.textContent = st.emptyText;
+      this._emptyHint.classList.remove('hidden');
+      this._gutter.classList.add('hidden');
+      this._ta.classList.add('hidden');
+      this._statusLeft.textContent = st.emptyStatus;
+      this._syncSaveBtn();
+      return;
+    }
+
+    this._emptyHint.classList.add('hidden');
+    this._gutter.classList.remove('hidden');
+    this._ta.classList.remove('hidden');
+
+    if (updateTextareaValue && this._ta.value !== st.value) {
+      this._ta.value = st.value;
+    }
+
+    const lineCount = this._ta.value.split('\n').length;
+    this._renderGutter(lineCount, st.lineOffset || 0);
+    this._gutter.scrollTop = this._ta.scrollTop;
+    this._updateCursorStatus();
+  }
+
+  _bindInternalEvents() {
+    this._ta.addEventListener('input', () => {
+      const normalized = this._ta.value.replace(/\r\n/g, '\n');
+      this._state.value = normalized;
+      this._renderGutter(normalized.split('\n').length, this._state.lineOffset || 0);
+      this._gutter.scrollTop = this._ta.scrollTop;
+      this._updateCursorStatus();
+      this._emit('editor-input', { value: normalized });
+    });
+
+    this._ta.addEventListener('blur', () => {
+      this._emit('editor-blur', { value: this._ta.value });
+    });
+
+    this._ta.addEventListener('scroll', () => {
+      this._gutter.scrollTop = this._ta.scrollTop;
+    });
+
+    this._gutter.addEventListener('wheel', e => {
+      if (!this._state.hasDocument) return;
+      e.preventDefault();
+      this._ta.scrollTop += e.deltaY;
+      this._gutter.scrollTop = this._ta.scrollTop;
+    }, { passive: false });
+
+    this._ta.addEventListener('click', () => this._updateCursorStatus());
+    this._ta.addEventListener('keyup', () => this._updateCursorStatus());
+
+    this._ta.addEventListener('keydown', e => {
+      if (e.key === 'Tab' && !this._ta.readOnly) {
+        e.preventDefault();
+        const s = this._ta.selectionStart;
+        const end = this._ta.selectionEnd;
+        const tab = this._state.tabSpaces || '    ';
+        this._ta.value = this._ta.value.slice(0, s) + tab + this._ta.value.slice(end);
+        this._ta.setSelectionRange(s + tab.length, s + tab.length);
+        const normalized = this._ta.value.replace(/\r\n/g, '\n');
+        this._state.value = normalized;
+        this._renderGutter(normalized.split('\n').length, this._state.lineOffset || 0);
+        this._gutter.scrollTop = this._ta.scrollTop;
+        this._updateCursorStatus();
+        this._emit('editor-input', { value: normalized });
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        this._emit('editor-save', { value: this._ta.value });
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        this.focusSearch();
+      }
+    });
+
+    this._saveBtn.addEventListener('click', () => {
+      if (!this._state.dirty) return;
+      this._emit('editor-save', { value: this._ta.value });
+    });
+
+    this._searchPrev.addEventListener('click', () => this.search(-1));
+    this._searchNext.addEventListener('click', () => this.search(1));
+    this._searchInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this.search(e.shiftKey ? -1 : 1);
+      }
+    });
+  }
+}
+
+if (!customElements.get(TAG_NAME)) {
+  customElements.define(TAG_NAME, QaEditor);
+}
+
+export function createEditor(target = null, cfg = {}) {
+  const { host, el: editorEl, mountedInside, notFound } = resolveHostElement(target, TAG_NAME);
+  if (notFound) return null;
+
+  if (host) controllers.get(host)?.destroy();
+
+  const {
+    onInput = null,
+    onBlur = null,
+    onSave = null,
+    onModeChange = null,
+    onSearchMiss = null,
+    theme,
+    flat,
+    readOnly,
+    colors,
+    ...initialState
+  } = cfg;
+
+  if (theme !== undefined) editorEl.theme = theme;
+  if (flat !== undefined) editorEl.flat = Boolean(flat);
+  if (readOnly !== undefined) editorEl.readOnly = Boolean(readOnly);
+  if (colors) editorEl.setColors(colors);
+
+  editorEl.setState(initialState);
+
+  const listeners = [];
+  const bind = (eventName, fn) => {
+    if (typeof fn !== 'function') return;
+    editorEl.addEventListener(eventName, fn);
+    listeners.push([eventName, fn]);
+  };
+
+  if (onInput) bind('editor-input', e => onInput(e.detail.value));
+  if (onBlur) bind('editor-blur', e => onBlur(e.detail.value));
+  if (onSave) bind('editor-save', e => onSave(e.detail.value));
+  if (onModeChange) bind('editor-mode-change', e => onModeChange(e.detail.value, e.detail.prev));
+  if (onSearchMiss) bind('editor-search-miss', e => onSearchMiss(e.detail.query));
+
+  const ctrl = {
+    el: editorEl,
+    setState: patch => editorEl.setState(patch),
+    getValue: () => editorEl.getValue(),
+    getScrollTop: () => editorEl.getScrollTop(),
+    setScrollTop: top => editorEl.setScrollTop(top),
+    hasFocus: () => editorEl.hasFocus(),
+    focusSearch: () => editorEl.focusSearch(),
+    scrollToLine: (absLine, opts) => editorEl.scrollToLine(absLine, opts),
+    search: (dir, query) => editorEl.search(dir, query),
+    setTheme: next => { editorEl.theme = next; },
+    setColors: map => editorEl.setColors(map),
+    setVisible: flag => editorEl.setVisible(flag),
+    destroy() {
+      for (const [ev, fn] of listeners) editorEl.removeEventListener(ev, fn);
+      if (mountedInside) editorEl.remove();
+      if (host && controllers.get(host) === ctrl) controllers.delete(host);
+    }
+  };
+
+  if (host) controllers.set(host, ctrl);
+  return ctrl;
+}

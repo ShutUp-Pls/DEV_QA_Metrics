@@ -1,0 +1,10 @@
+{
+  "script": "runner/pytest_history_oev.sh",
+  "recoverScript": "runner/recover_pytest_history.sh",
+  "repo": "",
+  "rama": "main",
+  "ejecuciones": 5,
+  "fuente": "worktree",
+  "venv": "",
+  "timeout": 0
+}

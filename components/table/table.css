@@ -1,0 +1,188 @@
+/* components/table/table.css — estilos placeholder estructurales de <qa-table> (theme="default"). */
+
+:host {
+  display: block;
+  width: 100%;
+  --_font-size: 0.8rem;
+  --_cell-pad: 0.45rem 0.6rem;
+  --_sec-pad: 0.42rem 0.55rem;
+  --_subsec-pad: 0.3rem 0.55rem 0.3rem 1.25rem;
+}
+
+:host([hidden]) { display: none !important; }
+:host([density="compact"]) { --_font-size: 0.74rem; --_cell-pad: 0.34rem 0.45rem; }
+:host([density="comfortable"]) { --_font-size: 0.86rem; --_cell-pad: 0.6rem 0.8rem; }
+
+* { box-sizing: border-box; }
+
+.tbl-wrap {
+  width: 100%;
+  overflow-x: auto;
+  background: #ffffff;
+  color: #111111;
+  border-radius: 4px;
+}
+
+table.tbl {
+  border-collapse: collapse;
+  width: 100%;
+  font-family: inherit;
+  font-size: var(--tbl-font-size, var(--_font-size));
+  color: inherit;
+}
+
+.tbl th,
+.tbl td {
+  padding: var(--tbl-cell-pad, var(--_cell-pad));
+  border-bottom: 1px solid #ccc;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.tbl th {
+  background: #f5f5f5;
+  font-weight: 700;
+}
+
+:host([sticky-header]) .tbl thead th { position: sticky; top: 0; z-index: 2; }
+
+.tbl td:first-child,
+.tbl th:first-child,
+.tbl .align-left { text-align: left; }
+.tbl .align-center { text-align: center; }
+.tbl .align-right { text-align: right; }
+.tbl .cell-wrap { white-space: normal; word-break: break-word; }
+
+.tbl-empty {
+  text-align: center !important;
+  color: #666;
+  font-style: italic;
+  padding: 1rem !important;
+}
+
+/* Filas de datos */
+:host([striped]) .tbl tbody tr.tbl-data-row:nth-child(even) { background: #fafafa; }
+.tbl tbody tr.tbl-data-row.is-clickable { cursor: pointer; }
+.tbl tbody tr.tbl-data-row.is-clickable:hover { background: #efefef; }
+.tbl tbody tr.tbl-data-row.is-selected { outline: 1px solid #555; background: #efefef; }
+.tbl tbody tr.tbl-data-row.is-inactive td { background: #f3f3f3; color: #666; }
+
+.cell-text-wrap { display: block; white-space: pre-wrap; word-break: break-word; }
+
+/* Secciones de filas */
+.tbl tbody tr.tbl-sec-row,
+.tbl tbody tr.tbl-subsec-row { cursor: pointer; user-select: none; }
+
+.tbl tbody tr.tbl-sec-row td {
+  background: #ececec;
+  padding: var(--tbl-sec-pad, var(--_sec-pad));
+  border-top: 1px solid #bbb;
+  border-bottom: 1px solid #bbb;
+  text-align: left;
+}
+.tbl tbody tr.tbl-sec-row.is-all-inactive td { background: #f5f5f5; color: #666; }
+
+.tbl-sec-inner { display: flex; align-items: center; gap: 0.45rem; width: 100%; }
+.tbl-chevron { display: inline-block; width: 0.9em; font-size: 0.7rem; flex-shrink: 0; }
+.tbl-sec-title { font-weight: 700; font-size: 0.76rem; }
+.tbl-sec-badges { display: inline-flex; align-items: center; gap: 0.3rem; margin-left: auto; }
+.tbl-sec-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.42rem;
+  border-radius: 999px;
+  border: 1px solid #999;
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+
+.tbl tbody tr.tbl-subsec-row td {
+  background: #fafafa;
+  color: #555;
+  padding: var(--tbl-subsec-pad, var(--_subsec-pad));
+  border-bottom: 1px dashed #bbb;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-align: left;
+}
+.tbl-subsec-inner { display: flex; align-items: center; gap: 0.35rem; }
+
+/* Secciones de columnas desplegables */
+.tbl th.tbl-grp-start,
+.tbl td.tbl-grp-start { border-left: 2px solid #bbb; }
+
+.tbl th.tbl-colgrp {
+  cursor: pointer;
+  user-select: none;
+  background: #ececec;
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 0.4rem 0.6rem;
+}
+.tbl th.tbl-colgrp.is-all-inactive { background: #f5f5f5; color: #666; }
+.tbl-colgrp-inner { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; white-space: nowrap; }
+.tbl-colgrp-subbtn {
+  --btn-pad: 0.08rem 0.45rem;
+  --btn-font-size: 0.66rem;
+  --btn-font-weight: 700;
+}
+.tbl th.tbl-col-inactive { color: #666; font-style: italic; }
+.tbl td.tbl-cell-collapsed { background: #f3f3f3; color: #666; font-weight: 600; }
+
+/* Filas con detalle expandible */
+.tbl td.row-name.toggleable { cursor: pointer; user-select: none; }
+.tbl td.row-name.toggleable:hover { background: #efefef; }
+.toggle-icon { display: inline-block; width: 1em; margin-right: 0.3rem; font-weight: 700; }
+tr.desc-row.hidden { display: none !important; }
+tr.desc-row td {
+  padding: 0.55rem 0.8rem;
+  font-style: italic;
+  white-space: pre-wrap;
+  font-size: 0.73rem;
+  line-height: 1.4;
+  word-break: break-word;
+  text-align: left;
+  background: #f5f5f5;
+  border-top: 2px solid #999;
+}
+
+/* Badges y ajustes locales de botones */
+.tbl-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  font-size: 0.65rem;
+  font-weight: 700;
+  padding: 0.15rem 0.4rem;
+  border-radius: 3px;
+  border: 1px solid #bbb;
+  margin-left: 0.4rem;
+  vertical-align: middle;
+  white-space: nowrap;
+  background: #eee;
+}
+
+.tbl-row-action {
+  margin-left: 0.4rem;
+  --btn-pad: 0.14rem 0.42rem;
+  --btn-font-size: 0.7rem;
+}
+
+/* Editor inline */
+.tbl-editor { display: flex; flex-direction: column; gap: 0.35rem; text-align: left; }
+.tbl-editor-lbl { font-size: 0.7rem; font-weight: 700; color: #555; }
+.tbl-editor-area {
+  width: 100%;
+  min-height: 64px;
+  padding: 0.45rem 0.55rem;
+  font-family: inherit;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: inherit;
+  background: #fff;
+  border: 1px solid #999;
+  border-radius: 3px;
+  resize: vertical;
+}
+.tbl-editor-area:focus { outline: 0; }
+.tbl-editor-actions { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
