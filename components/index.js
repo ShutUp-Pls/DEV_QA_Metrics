@@ -1,9 +1,21 @@
-// components/index.js — ÚNICO punto de salida de components/ hacia src/.
+// components/index.js — ÚNICO punto de salida de components/ hacia features/ y src/.
 //
 // Re-exporta los servicios comunes, todos los componentes (por niveles internos)
 // y conecta el módulo autónomo runner/console.js con los servicios de common.js.
 
 import {
+  THEMES_CSS_URL,
+  $,
+  escapeHtml,
+  resolveHostElement,
+  normalizeTheme,
+  getThemeAttr,
+  setThemeAttr,
+  setElementVisible,
+  createStyleManager,
+  applyStyleAttr,
+  syncStyleAttrs,
+  applyColorMap,
   showToast,
   copiarAlPortapapeles,
   descargarBlob
@@ -50,6 +62,18 @@ export function initRunner(cfg = {}) {
 }
 
 export {
+  THEMES_CSS_URL,
+  $,
+  escapeHtml,
+  resolveHostElement,
+  normalizeTheme,
+  getThemeAttr,
+  setThemeAttr,
+  setElementVisible,
+  createStyleManager,
+  applyStyleAttr,
+  syncStyleAttrs,
+  applyColorMap,
   showToast,
   copiarAlPortapapeles,
   descargarBlob,

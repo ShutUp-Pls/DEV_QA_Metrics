@@ -7,13 +7,14 @@
 //   src/editor.js ──► src/{core,domain}.js, js/app.js
 
 import {
-  state, SKIP_DIRS, escapeRegExp, ensurePermission, normalizeRelPath
+  state, SKIP_DIRS, escapeRegExp, normalizeRelPath
 } from './core.js';
 import {
   mdInfoDe, buildDefaultPyTestBlock, getCandidatePaths, getCandidateFuncNames,
   setTestResolvedPath, asegurarIntegridadMd, parseMd, aplicarAlcanceMetricas
 } from './domain.js';
 import { createEditor, showToast, descargarBlob } from '../components/index.js';
+import { getProjectRouteState, ensurePermission } from '../features/index.js';
 
 let loadSeq = 0;
 let codeEdCtrl = null;
@@ -356,7 +357,8 @@ export async function autoLoadCodeForCurrentTest(forceReload = false, { preserve
     return renderEditorForCurrentTest();
   }
 
-  if (!state.project.dirHandle) {
+  const { dirHandle } = getProjectRouteState();
+  if (!dirHandle) {
     state.editor.activeKey = null;
     state.editor.range = null;
     state.editor.resolution = {
@@ -388,7 +390,7 @@ export async function autoLoadCodeForCurrentTest(forceReload = false, { preserve
   let readError = null;
 
   for (const cand of candidates) {
-    const handle = await getFileHandleByPath(state.project.dirHandle, cand);
+    const handle = await getFileHandleByPath(dirHandle, cand);
     if (mySeq !== loadSeq) return;
     if (!handle) continue;
     try {
@@ -406,7 +408,7 @@ export async function autoLoadCodeForCurrentTest(forceReload = false, { preserve
     const baseNames = fallbackExisting
       ? []
       : [...new Set(candidates.map(p => p.split('/').pop()).filter(Boolean))];
-    const found = await findFileByNameOrFunc(state.project.dirHandle, baseNames, funcNames);
+    const found = await findFileByNameOrFunc(dirHandle, baseNames, funcNames);
     if (mySeq !== loadSeq) return;
     if (found) {
       try {
@@ -712,7 +714,8 @@ export async function guardarCodigoActual() {
 
 /** Añade la plantilla por defecto de un nuevo test al archivo `.py` (creándolo si no existe). */
 export async function addTestToPyFile(spec) {
-  if (!state.project.dirHandle) {
+  const { dirHandle } = getProjectRouteState();
+  if (!dirHandle) {
     return { ok: false, error: 'No hay carpeta de proyecto conectada.' };
   }
   const relPath = String(spec?.rutaImpl || '').replace(/\\/g, '/').replace(/^\/+|^\.\//g, '').trim();
@@ -721,7 +724,7 @@ export async function addTestToPyFile(spec) {
   }
 
   let fileObj = state.editor.files.get(relPath) || null;
-  let handle = fileObj?.handle || await getFileHandleByPath(state.project.dirHandle, relPath);
+  let handle = fileObj?.handle || await getFileHandleByPath(dirHandle, relPath);
   let created = false;
   let content = '';
 
@@ -730,7 +733,7 @@ export async function addTestToPyFile(spec) {
   } else if (handle) {
     content = (await (await handle.getFile()).text()).replace(/\r\n/g, '\n');
   } else {
-    handle = await ensureFileHandleForWrite(state.project.dirHandle, relPath);
+    handle = await ensureFileHandleForWrite(dirHandle, relPath);
     created = true;
     content = 'import pytest\n';
   }
@@ -774,7 +777,8 @@ export async function addTestToPyFile(spec) {
 
 /** Elimina la función del test (incluyendo decoradores) del archivo `.py` correspondiente. */
 export async function removeTestFromPyFile(t) {
-  if (!state.project.dirHandle || !t) return { ok: false, removed: false, path: '' };
+  const { dirHandle } = getProjectRouteState();
+  if (!dirHandle || !t) return { ok: false, removed: false, path: '' };
 
   const candidates = getCandidatePaths(t);
   const funcNames = getCandidateFuncNames(t);
@@ -786,7 +790,7 @@ export async function removeTestFromPyFile(t) {
       const range = locatePythonTest(cached.content, funcNames);
       if (range) { target = { fileObj: cached, handle: cached.handle, path: cached.path, content: cached.content, range }; break; }
     }
-    const handle = await getFileHandleByPath(state.project.dirHandle, cand);
+    const handle = await getFileHandleByPath(dirHandle, cand);
     if (!handle) continue;
     try {
       const content = (await (await handle.getFile()).text()).replace(/\r\n/g, '\n');
@@ -797,7 +801,7 @@ export async function removeTestFromPyFile(t) {
 
   if (!target) {
     const baseNames = [...new Set(candidates.map(p => p.split('/').pop()).filter(Boolean))];
-    const found = await findFileByNameOrFunc(state.project.dirHandle, baseNames, funcNames);
+    const found = await findFileByNameOrFunc(dirHandle, baseNames, funcNames);
     if (found) {
       const cached = state.editor.files.get(found.path) || null;
       const content = cached
@@ -836,11 +840,12 @@ export async function removeTestFromPyFile(t) {
 }
 
 export async function reloadCleanEditorFiles() {
-  if (!state.project.dirHandle) return;
+  const { dirHandle } = getProjectRouteState();
+  if (!dirHandle) return;
   for (const [, f] of state.editor.files.entries()) {
     if (f.content !== f.savedContent) continue;
     try {
-      const freshHandle = (await getFileHandleByPath(state.project.dirHandle, f.path)) || f.handle;
+      const freshHandle = (await getFileHandleByPath(dirHandle, f.path)) || f.handle;
       if (!freshHandle) continue;
       const text = (await (await freshHandle.getFile()).text()).replace(/\r\n/g, '\n');
       f.handle = freshHandle;
@@ -860,6 +865,7 @@ export async function collectTestsCode(tests = []) {
   const result = new Map();
   if (!tests?.length) return result;
 
+  const { dirHandle } = getProjectRouteState();
   const localFiles = new Map();
   const missingPaths = new Set();
 
@@ -874,12 +880,12 @@ export async function collectTestsCode(tests = []) {
       return entry;
     }
 
-    if (!state.project.dirHandle) {
+    if (!dirHandle) {
       missingPaths.add(candPath);
       return null;
     }
 
-    const handle = await getFileHandleByPath(state.project.dirHandle, candPath);
+    const handle = await getFileHandleByPath(dirHandle, candPath);
     if (!handle) {
       missingPaths.add(candPath);
       return null;
@@ -925,9 +931,9 @@ export async function collectTestsCode(tests = []) {
       }
     }
 
-    if (!found && state.project.dirHandle) {
+    if (!found && dirHandle) {
       const baseNames = [...new Set(candidates.map(p => p.split('/').pop()).filter(Boolean))];
-      const diskHit = await findFileByNameOrFunc(state.project.dirHandle, baseNames, funcNames);
+      const diskHit = await findFileByNameOrFunc(dirHandle, baseNames, funcNames);
       if (diskHit) {
         let entry = localFiles.get(diskHit.path) || state.editor.files.get(diskHit.path);
         if (!entry) {

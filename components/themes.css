@@ -32,27 +32,7 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
 .err-msg:empty{display:none}
 .chk-label{font-size:.88rem;display:inline-flex;align-items:center;gap:.35rem;cursor:pointer}
 
-/* === PANEL DE RUTAS Y BANNER === */
-.banner{display:flex;gap:.75rem;align-items:center;flex-wrap:wrap;background:#eff6ff;border:1px solid #bfdbfe;border-left:4px solid var(--pri);border-radius:var(--rad);padding:.75rem 1rem;margin-bottom:1rem;font-size:.86rem;color:#1e3a8a}
-.routes-panel{padding:.85rem 1rem;margin-bottom:1rem;border:1px solid var(--bd)}
-.route-box{border:1px solid var(--bd);border-radius:.45rem;padding:.75rem .85rem;background:#f9fafb;display:flex;flex-direction:column;gap:.65rem;transition:border-color .15s,background .15s}
-.route-box.connected{border-color:#86efac;background:#f0fdf4}
-.route-bar-row{display:flex;align-items:stretch;gap:.5rem;flex-wrap:wrap}
-.path-bar{flex:1 1 360px;min-width:240px;display:flex;align-items:stretch;background:#fff;border:1px solid var(--n-300);border-radius:.375rem;overflow:hidden;transition:border-color .15s,box-shadow .15s,background .15s}
-.path-bar:focus-within:not(.locked){border-color:var(--pri);box-shadow:0 0 0 2px rgba(37,99,235,.16)}
-.path-bar.locked .path-select-btn { border-left-color: var(--bd); }
-.path-input{flex:1 1 auto;min-width:0;border:0;outline:0;background:transparent;padding:.44rem .7rem;font-family:var(--mono);font-size:.82rem;color:var(--txt)}
-.path-input::placeholder{color:var(--mut);font-family:system-ui,sans-serif}
-.path-bar.locked .path-input{color:var(--sec);cursor:default}
-.path-select-btn {
-  --btn-bg: #f3f4f6;
-  --btn-hover-bg: var(--n-200);
-  --btn-color: var(--txt);
-  --btn-border: transparent;
-  --btn-radius: 0;
-  --btn-pad: .44rem .82rem;
-  border-left: 1px solid var(--n-300);
-}
+/* === SELECTOR DE PARES (proyectado dentro de <qa-project-route>) === */
 .route-sub{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;padding-top:.55rem;border-top:1px dashed #d1d5db;font-size:.82rem}
 .route-sub select{flex:1;min-width:190px}
 

@@ -1,0 +1,109 @@
+/* features/project-route/project-route.css — estilos placeholder estructurales de <qa-project-route> (theme="default"). */
+
+:host {
+  display: block;
+  width: 100%;
+  --_mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+:host([hidden]),
+:host(.hidden) {
+  display: none !important;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.pr-row {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.pr-ml-auto {
+  margin-left: auto;
+}
+
+.pr-banner {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  flex-wrap: wrap;
+  background: #f5f5f5;
+  border: 1px solid #999;
+  border-left: 4px solid #555;
+  border-radius: 4px;
+  padding: 0.75rem 1rem;
+  margin-bottom: 1rem;
+  font-size: 0.86rem;
+}
+
+.pr-panel {
+  background: #ffffff;
+  border: 1px solid #999;
+  border-radius: 4px;
+  padding: 0.85rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.pr-box {
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  padding: 0.75rem 0.85rem;
+  background: #fafafa;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.pr-box.connected {
+  border-color: #555;
+  background: #f3f3f3;
+}
+
+.pr-bar-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.pr-path-bar {
+  flex: 1 1 360px;
+  min-width: 240px;
+  display: flex;
+  align-items: stretch;
+  background: #ffffff;
+  border: 1px solid #999;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.pr-path-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  padding: 0.44rem 0.7rem;
+  font-family: var(--pr-mono, var(--_mono));
+  font-size: 0.82rem;
+  color: inherit;
+}
+
+.pr-path-bar.locked .pr-path-input {
+  cursor: default;
+}
+
+.pr-select-btn {
+  --btn-radius: 0;
+  --btn-border: transparent;
+  --btn-pad: 0.44rem 0.82rem;
+  border-left: 1px solid #999;
+}

@@ -40,6 +40,7 @@ import {
   absoluteBands, evolutionBands,
   createSectionedTable, createGroupedColumnsTable
 } from '../components/index.js';
+import { isProjectRouteConnected } from '../features/index.js';
 /* ══════════════════════════════════════════════════════════════════════
  * 1 · Pestañas (controladas desde el selector de tests)
  * ══════════════════════════════════════════════════════════════════════ */
@@ -348,7 +349,7 @@ export function refrescarListaTests(keepCurrent = false, preserveUi = false, ren
 export function syncNavButtons() {
   const total = state.report.data?.tests?.length || 0;
   const isAll = state.ui.tab === 'resumen';
-  const hasPair = Boolean(state.pairs.activeKey && state.project.dirHandle);
+  const hasPair = Boolean(state.pairs.activeKey && isProjectRouteConnected());
   const canDelete = hasPair && !isAll && Boolean(state.report.data?.tests?.[state.ui.testIdx]);
 
   $('btnPrevTest').disabled = total === 0 || isAll;

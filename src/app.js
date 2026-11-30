@@ -20,8 +20,7 @@
 //                  js/app.js
 
 import {
-  CFG, state, $, escapeHtml, SKIP_DIRS, PAIR_RE, IDB, ensurePermission,
-  ServerDirHandle, loadConfig, rgb, defaultRouteName, cleanInputPath
+  CFG, state, $, escapeHtml, SKIP_DIRS, PAIR_RE, loadConfig, rgb
 } from './core.js';
 import {
   analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
@@ -45,8 +44,13 @@ import {
 import { buildPDF, buildMarkdown } from './export.js';
 import {
   initRunner, updateContext,
-  createSegmentedSwitch, showToast, copiarAlPortapapeles, descargarBlob
+  createSegmentedSwitch, showToast, copiarAlPortapapeles
 } from '../components/index.js';
+import {
+  createProjectRoute,
+  getProjectRouteState,
+  ensurePermission
+} from '../features/index.js';
 
 const TEXT_CSV_COLS = new Set([
   'git_version', 'fecha_ejecucion', 'nombre_caso_prueba', 'resultado_final',
@@ -54,12 +58,10 @@ const TEXT_CSV_COLS = new Set([
 ]);
 const csvDynamicTyping = col => !TEXT_CSV_COLS.has(col);
 
+let projectRouteCtrl = null;
 let refModeSwitch = null;
 let docViewSwitch = null;
 let mdSyncTimer = null;
-let lastAppliedPath = '';
-let lastAttemptedInput = '';
-let skipNextBlur = false;
 
 /* ══════════════════════════════════════════════════════════════════════
  * 1 · Datos del par activo: carga y recarga
@@ -99,12 +101,12 @@ function setPairStatus(pair) {
  * pestañas, filtros, test seleccionado, filas expandidas, scroll ni consola.
  */
 async function actualizarDatosSinReiniciar() {
-  if (!state.project.dirHandle && !state.pairs.activeKey) {
+  const { dirHandle } = getProjectRouteState();
+  if (!dirHandle && !state.pairs.activeKey) {
     return showToast('Primero selecciona la carpeta del proyecto.', 'warn');
   }
 
-  const btn = $('btnRefreshData');
-  if (btn) { btn.disabled = true; btn.textContent = '⏳ Actualizando...'; }
+  projectRouteCtrl?.setRefreshing(true);
 
   const prevPairKey = state.pairs.activeKey;
   const prevTab = state.ui.tab;
@@ -114,9 +116,9 @@ async function actualizarDatosSinReiniciar() {
   const prevEditorScrolls = getEditorsScroll();
 
   try {
-    if (state.project.dirHandle) {
+    if (dirHandle) {
       const freshMap = new Map();
-      await scanPairsDir(state.project.dirHandle, freshMap);
+      await scanPairsDir(dirHandle, freshMap);
       const validPairs = paresValidos(freshMap);
 
       if (!validPairs.length) {
@@ -174,10 +176,7 @@ async function actualizarDatosSinReiniciar() {
     $('err').textContent = 'Error al actualizar datos: ' + e.message;
     showToast('Error al actualizar: ' + e.message, 'err');
   } finally {
-    if (btn) {
-      btn.disabled = !state.project.dirHandle;
-      btn.textContent = '🔄 Actualizar datos';
-    }
+    projectRouteCtrl?.setRefreshing(false);
   }
 }
 
@@ -313,52 +312,12 @@ async function cargarParActivo(key) {
 }
 
 /* ══════════════════════════════════════════════════════════════════════
- * 3 · Ruta del proyecto: conexión, bloqueo y config.json
+ * 3 · Integración con la feature de ruta del proyecto (features/index.js)
  * ══════════════════════════════════════════════════════════════════════ */
 
-function updateRoutesUI() {
-  const connected = Boolean(state.project.dirHandle);
-  const locked = Boolean(state.project.locked);
-  const input = $('projPathInput');
-  const bar = $('projPathBar');
-  const btnSelect = $('btnRouteProj');
-  const btnRefresh = $('btnRefreshData');
-  const btnToggle = $('btnToggleRouteLock');
-
-  $('boxProj').classList.toggle('connected', connected);
-
-  if (input && document.activeElement !== input) {
-    const displayPath = state.project.fullPath || state.project.dirHandle?.name || '';
-    if (displayPath || !connected) {
-      input.value = displayPath;
-    }
-  }
-
-  if (bar) bar.classList.toggle('locked', locked);
-  if (input) {
-    input.readOnly = locked;
-    input.setAttribute('aria-readonly', String(locked));
-  }
-  if (btnSelect) btnSelect.disabled = locked;
-  if (btnRefresh) btnRefresh.disabled = !connected;
-
-  if (btnToggle) {
-    const hasCandidate = connected || Boolean(input?.value.trim());
-    btnToggle.disabled = !locked && !hasCandidate;
-    btnToggle.textContent = locked ? '🔓 Editar Ruta' : '🔒 Establecer Ruta';
-    btnToggle.variant = locked ? 'default' : 'primary';
-    btnToggle.title = locked
-      ? 'Desbloquear para editar o seleccionar otra ruta'
-      : 'Establecer ruta por defecto y bloquear edición';
-  }
-}
-
-function desconectarProyecto({ clearInput = true } = {}) {
+function alDesconectarProyecto() {
   clearTimeout(mdSyncTimer);
   mdSyncTimer = null;
-  state.project.dirHandle = null;
-  state.project.fullPath = '';
-  state.project.pendingHandle = null;
   state.pairs.map.clear();
   state.pairs.activeKey = '';
   state.md.docs = {};
@@ -376,304 +335,22 @@ function desconectarProyecto({ clearInput = true } = {}) {
   state.ui.heatmapTableState = { sections: {}, inactive: {} };
   state.ui.detailTableState = { sections: {}, inactive: {} };
   state.report.data = null;
-  lastAppliedPath = '';
-  lastAttemptedInput = '';
   destroyAllCharts();
   renderEditorForCurrentTest();
   renderMdEditorForCurrentTest();
   $('pairSelectorWrap').classList.add('hidden');
-  $('defaultsBanner').classList.add('hidden');
   $('res').classList.add('hidden');
   $('err').textContent = '';
-  if (clearInput && $('projPathInput')) $('projPathInput').value = '';
-  updateRoutesUI();
+  syncRunner(false);
 }
 
-async function conectarHandleProyecto(dirHandle, explicitPath, { silentToast = false } = {}) {
-  state.project.dirHandle = dirHandle;
-  state.project.fullPath = explicitPath || dirHandle.fullPath || dirHandle.name || '';
-  state.project.pendingHandle = null;
+async function alConectarProyecto({ dirHandle }) {
   resetEditor();
-  lastAppliedPath = state.project.fullPath;
-  lastAttemptedInput = state.project.fullPath;
-  $('defaultsBanner').classList.add('hidden');
-  if ($('projPathInput')) $('projPathInput').value = state.project.fullPath;
-
-  if (!dirHandle.isServerHandle && defaultRouteName() && dirHandle.name === defaultRouteName()) {
-    try { await IDB.set('projDir', dirHandle); } catch (_) {}
-  }
-
-  updateRoutesUI();
-  if (!silentToast) showToast('Proyecto conectado: ' + state.project.fullPath, 'ok');
-
-  await cargarCarpetaPares(state.project.dirHandle);
-
+  await cargarCarpetaPares(dirHandle);
   if (state.report.data && state.ui.tab === 'detalle') {
     await autoLoadCodeForCurrentTest(true);
   }
   syncRunner(false);
-  updateRoutesUI();
-}
-
-/** Valida y aplica la ruta escrita o pegada en la entrada de texto. */
-async function aplicarRutaDesdeTexto(rawValue) {
-  const cleaned = cleanInputPath(rawValue);
-  lastAttemptedInput = cleaned;
-
-  if (!cleaned) {
-    if (state.project.dirHandle || state.project.fullPath) {
-      desconectarProyecto({ clearInput: true });
-      showToast('Ruta borrada', 'ok');
-    } else {
-      updateRoutesUI();
-    }
-    return true;
-  }
-
-  if (cleaned === lastAppliedPath && state.project.dirHandle) {
-    return true;
-  }
-
-  try {
-    const resp = await fetch(`/api/fs/info?path=${encodeURIComponent(cleaned)}`, { cache: 'no-store' });
-    const data = await resp.json();
-    if (!resp.ok || !data.ok) {
-      showToast(data.error || `No se encontró la carpeta: ${cleaned}`, 'err');
-      updateRoutesUI();
-      return false;
-    }
-    const handle = new ServerDirHandle(data.path, data.name);
-    await conectarHandleProyecto(handle, data.path);
-    return true;
-  } catch (_) {
-    showToast('Para cargar una ruta escrita manualmente, inicia la app con "python3 server.py" o usa 📂 Seleccionar.', 'warn');
-    updateRoutesUI();
-    return false;
-  }
-}
-
-async function seleccionarRutaProyecto() {
-  if (state.project.locked) return;
-
-  // 1) Intentar selector nativo vía server.py para obtener la ruta absoluta real
-  try {
-    const initialDir = state.project.fullPath || cleanInputPath($('projPathInput')?.value);
-    const resp = await fetch('/api/fs/pick-dir', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ initialDir })
-    });
-    if (resp.ok) {
-      const data = await resp.json();
-      if (data.ok) {
-        if (data.cancelled || !data.path) return;
-        const handle = new ServerDirHandle(data.path);
-        await conectarHandleProyecto(handle, data.path);
-        return;
-      }
-      // Si el selector nativo no está disponible, continuar con el fallback del navegador
-    }
-  } catch (_) { /* servidor local no activo; usar fallback del navegador */ }
-
-  // 2) Respaldo: File System Access API del navegador
-  if (!('showDirectoryPicker' in window)) {
-    return showToast('Tu navegador no soporta selección de carpetas (usa Chrome/Edge o inicia con python3 server.py).', 'err');
-  }
-  try {
-    const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
-    await conectarHandleProyecto(handle, handle.name);
-  } catch (e) {
-    if (e.name !== 'AbortError') showToast('Error al conectar proyecto: ' + e.message, 'err');
-  }
-}
-
-/**
- * Guarda la configuración activa: directo sobre el handle conocido, con el selector
- * de archivos o, en último caso, como descarga.
- * @returns {'direct'|'saved'|'aborted'|'download'}
- */
-async function persistConfigJson() {
-  const jsonText = JSON.stringify(CFG, null, 2) + '\n';
-
-  // 1) Si server.py está activo, guardar directo en config.json sin diálogos
-  try {
-    const resp = await fetch('/api/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: jsonText
-    });
-    if (resp.ok) {
-      const data = await resp.json();
-      if (data.ok) return 'direct';
-    }
-  } catch (_) { /* servidor local no disponible; usar respaldo del navegador */ }
-
-  const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-
-  if (state.project.configFileHandle && await ensurePermission(state.project.configFileHandle, true)) {
-    const w = await state.project.configFileHandle.createWritable();
-    await w.write(jsonText);
-    await w.close();
-    return 'direct';
-  }
-  if ('showSaveFilePicker' in window) {
-    try {
-      const h = await window.showSaveFilePicker({
-        suggestedName: 'config.json',
-        types: [{ description: 'Configuración JSON', accept: { 'application/json': ['.json'] } }]
-      });
-      const w = await h.createWritable();
-      await w.write(jsonText);
-      await w.close();
-      state.project.configFileHandle = h;
-      await IDB.set('configFile', h);
-      return 'saved';
-    } catch (e) {
-      if (e.name === 'AbortError') return 'aborted';
-    }
-  }
-  descargarBlob(blob, 'config.json');
-  return 'download';
-}
-
-/** Alterna entre editar la ruta (desbloqueado) y establecerla/guardarla (bloqueado). */
-async function toggleBloqueoRuta() {
-  if (state.project.locked) {
-    state.project.locked = false;
-    updateRoutesUI();
-    const input = $('projPathInput');
-    if (input) {
-      input.focus();
-      input.select();
-    }
-    return;
-  }
-
-  // Si hay texto editado aún sin aplicar, aplicarlo antes de bloquear
-  const inputVal = cleanInputPath($('projPathInput')?.value);
-  if (inputVal !== lastAppliedPath) {
-    const ok = await aplicarRutaDesdeTexto(inputVal);
-    if (!ok) return;
-  }
-
-  if (!state.project.dirHandle) {
-    return showToast('Primero ingresa o selecciona una ruta de proyecto válida.', 'warn');
-  }
-
-  const routeToSave = state.project.fullPath || state.project.dirHandle.name;
-  CFG.RUTAS_DEFECTO = { proyecto: routeToSave };
-
-  if (!state.project.dirHandle.isServerHandle) {
-    try {
-      await IDB.set('projDir', state.project.dirHandle);
-      await IDB.del('pairsDir');
-    } catch (_) {}
-  }
-
-  const res = await persistConfigJson();
-  if (res === 'aborted') return showToast('Guardado de config.json cancelado.', 'warn');
-
-  state.project.locked = true;
-  state.project.pendingHandle = null;
-  $('defaultsBanner').classList.add('hidden');
-  updateRoutesUI();
-  showToast(
-    res === 'download'
-      ? '🔒 Ruta establecida (config.json descargado; reemplázalo en la carpeta de la app).'
-      : '🔒 Ruta establecida y guardada en config.json.',
-    'ok'
-  );
-}
-
-async function quitarRutasPorDefecto() {
-  CFG.RUTAS_DEFECTO = { proyecto: '' };
-  try {
-    await IDB.del('projDir');
-    await IDB.del('pairsDir');
-  } catch (_) {}
-
-  const res = await persistConfigJson();
-  if (res === 'aborted') showToast('Se limpió la ruta en memoria; recuerda actualizar config.json.', 'warn');
-
-  state.project.locked = false;
-  desconectarProyecto({ clearInput: true });
-  showToast('Ruta por defecto eliminada.', 'ok');
-}
-
-async function reanudarRutasPorDefecto() {
-  const pending = state.project.pendingHandle;
-  if (!pending) return seleccionarRutaProyecto();
-
-  const granted = await ensurePermission(pending, true);
-  if (!granted) {
-    return showToast('Permiso no concedido. Puedes reintentar o seleccionar la carpeta manualmente.', 'warn');
-  }
-
-  state.project.locked = true;
-  await conectarHandleProyecto(pending, pending.name, { silentToast: true });
-}
-
-/** Recupera la ruta guardada en config.json (vía server.py o IndexedDB) al iniciar. */
-async function hidratarRutasGuardadas() {
-  const defName = defaultRouteName();
-  let savedProj = null;
-
-  try {
-    state.project.configFileHandle = await IDB.get('configFile');
-    savedProj = await IDB.get('projDir');
-  } catch (_) { /* IndexedDB no disponible */ }
-
-  if (!defName) return;
-
-  // 1) Intentar conectar directamente vía server.py
-  try {
-    const resp = await fetch(`/api/fs/info?path=${encodeURIComponent(defName)}`, { cache: 'no-store' });
-    const data = await resp.json();
-    if (resp.ok && data.ok) {
-      state.project.locked = true;
-      await conectarHandleProyecto(new ServerDirHandle(data.path, data.name), data.path, { silentToast: true });
-      return;
-    }
-    // El servidor respondió pero la carpeta ya no existe: mostrar en la barra editable
-    state.project.fullPath = defName;
-    state.project.locked = false;
-    lastAttemptedInput = defName;
-    if ($('projPathInput')) $('projPathInput').value = defName;
-    updateRoutesUI();
-    showToast(`La ruta guardada no existe: ${defName}`, 'warn');
-    return;
-  } catch (_) { /* server.py no disponible; usar flujo del navegador */ }
-
-  // 2) Respaldo navegador (IndexedDB + permisos)
-  let needPrompt = false;
-  if (savedProj && savedProj.name === defName) {
-    if (await ensurePermission(savedProj, false)) {
-      state.project.locked = true;
-      await conectarHandleProyecto(savedProj, savedProj.name, { silentToast: true });
-      return;
-    }
-    state.project.pendingHandle = savedProj;
-    needPrompt = true;
-  }
-
-  state.project.fullPath = defName;
-  state.project.locked = false;
-  lastAttemptedInput = defName;
-  if ($('projPathInput')) $('projPathInput').value = defName;
-
-  if (needPrompt) {
-    $('defaultsBannerTxt').textContent =
-      `Ruta por defecto encontrada (${defName}). Haz clic para reactivar los permisos del navegador:`;
-    $('btnResumeDefaults').textContent = '🔗 Reanudar ruta por defecto';
-    $('btnResumeDefaults').classList.remove('hidden');
-    $('defaultsBanner').classList.remove('hidden');
-  } else if (!state.project.dirHandle) {
-    $('defaultsBannerTxt').textContent =
-      `Ruta por defecto declarada (${defName}), pero este navegador aún no tiene permiso sobre ella:`;
-    $('btnResumeDefaults').textContent = `📂 Seleccionar "${defName}"`;
-    $('btnResumeDefaults').classList.remove('hidden');
-    $('defaultsBanner').classList.remove('hidden');
-  }
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -849,52 +526,21 @@ function bindEvents() {
     if (hadPending || force) runMdLiveSync();
   };
 
-  // Barra de ruta del proyecto
-  const pathInput = $('projPathInput');
-  const btnSelect = $('btnRouteProj');
-  const btnToggleLock = $('btnToggleRouteLock');
-
-  // Evitar que el blur del input compita con el clic en Seleccionar o Establecer Ruta
-  btnSelect.addEventListener('mousedown', () => { skipNextBlur = true; });
-  btnToggleLock.addEventListener('mousedown', () => { skipNextBlur = true; });
-
-  pathInput.addEventListener('input', () => {
-    if (state.project.locked) return;
-    updateRoutesUI();
-  });
-  pathInput.addEventListener('keydown', async e => {
-    if (state.project.locked) return;
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      skipNextBlur = true;
-      await aplicarRutaDesdeTexto(pathInput.value);
-      pathInput.blur();
-      skipNextBlur = false;
+  // Feature: ruta del proyecto (<qa-project-route>)
+  projectRouteCtrl = createProjectRoute('projectRoute', {
+    theme: 'light',
+    showRefresh: true,
+    onConnect: detail => alConectarProyecto(detail),
+    onDisconnect: () => alDesconectarProyecto(),
+    onRefresh: () => actualizarDatosSinReiniciar(),
+    onConfigChange: ({ config }) => {
+      if (config?.RUTAS_DEFECTO) {
+        CFG.RUTAS_DEFECTO = { ...CFG.RUTAS_DEFECTO, ...config.RUTAS_DEFECTO };
+      }
     }
-  });
-  pathInput.addEventListener('blur', async () => {
-    if (skipNextBlur) {
-      skipNextBlur = false;
-      return;
-    }
-    if (state.project.locked) return;
-    const val = cleanInputPath(pathInput.value);
-    if (val === lastAppliedPath || val === lastAttemptedInput) return;
-    await aplicarRutaDesdeTexto(val);
-  });
-
-  btnSelect.addEventListener('click', () => {
-    skipNextBlur = false;
-    seleccionarRutaProyecto();
-  });
-  btnToggleLock.addEventListener('click', () => {
-    skipNextBlur = false;
-    toggleBloqueoRuta();
   });
 
   $('pairSelect').addEventListener('change', e => cargarParActivo(e.target.value));
-  $('btnBannerClear').addEventListener('click', quitarRutasPorDefecto);
-  $('btnResumeDefaults').addEventListener('click', reanudarRutasPorDefecto);
 
   // Switch de referencia (Mediana / Promedio) — declarado en HTML
   refModeSwitch = createSegmentedSwitch('segRefMode', {
@@ -1000,9 +646,6 @@ function bindEvents() {
     copiarAlPortapapeles(hash, `Commit ${String(hash).slice(0, 7)} copiado`);
   });
 
-  // Botón actualizar datos sin reiniciar UI
-  $('btnRefreshData').addEventListener('click', () => actualizarDatosSinReiniciar());
-
   // Navegación del selector de vista / test y alta/baja de tests
   $('codeTestSel').addEventListener('change', async () => { flushMdLiveSync(); await seleccionarTest(); syncRunner(false); });
   $('btnPrevTest').addEventListener('click', async () => { flushMdLiveSync(); await moverTest(-1); syncRunner(false); });
@@ -1065,6 +708,7 @@ function runnerContext() {
   const R = state.report.data;
   const t = R?.tests?.[state.ui.testIdx] || null;
   const pair = state.pairs.map.get(state.pairs.activeKey);
+  const routeState = getProjectRouteState();
   const presentIdx = t ? new Set(t.xs) : null;
   const missingHashes = (t && R?.commits)
     ? R.commits.filter((_, i) => !presentIdx.has(i)).map(c => c.hash)
@@ -1092,7 +736,7 @@ function runnerContext() {
     csvName: pair?.csvName || '',
     usHint: inferUsMarker(t),
     pairLabel: pair?.label || '',
-    repo: state.project.dirHandle?.isServerHandle ? state.project.fullPath : ''
+    repo: routeState?.isServerHandle ? routeState.path : ''
   };
 }
 
@@ -1123,8 +767,7 @@ async function initApp() {
   if (!cfgRes.ok) {
     $('err').textContent = 'No se pudo cargar config.json (ejecuta la app desde un servidor local como http://localhost).';
   }
-  await hidratarRutasGuardadas();
-  updateRoutesUI();
+  await projectRouteCtrl?.hydrateFromConfig();
 }
 
 initApp();

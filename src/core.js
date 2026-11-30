@@ -150,14 +150,6 @@ export async function loadConfig() {
  * ══════════════════════════════════════════════════════════════════════ */
 
 export const state = {
-  // Carpeta raíz conectada, ruta explícita, bloqueo y handle de config.json.
-  project: {
-    dirHandle: null,
-    fullPath: '',
-    locked: false,
-    configFileHandle: null,
-    pendingHandle: null
-  },
   // Pares x-us-yy detectados y par activo.
   pairs: {
     map: new Map(),
@@ -246,19 +238,6 @@ export const rgb = c => `rgb(${(c||[229,231,235]).join(',')})`;
 export const escapeHtml = s => String(s??'').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 export const escapeRegExp = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const fmt = v => v==null?'-':v===0?'0':Math.abs(v)<0.0001?v.toExponential(1):String(Number(v.toPrecision(3)));
-
-export const defaultRouteName = () => {
-  const d = CFG.RUTAS_DEFECTO || {};
-  return (d.proyecto || d.pares || '').trim();
-};
-
-export const cleanInputPath = raw => {
-  const s = String(raw ?? '').trim();
-  if (s.length >= 2 && s[0] === s[s.length - 1] && (s[0] === '"' || s[0] === "'")) {
-    return s.slice(1, -1).trim();
-  }
-  return s;
-};
 
 export const isSkip = r => String(r?.resultado_final||'').trim().toUpperCase()==='SKIPPED';
 export const isPass = r => String(r?.resultado_final||'').trim().toUpperCase()==='PASSED';

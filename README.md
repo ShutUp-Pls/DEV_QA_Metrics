@@ -41,42 +41,70 @@ Los niveles se determinan por la profundidad de herencia de cada componente; un 
 
 ---
 
-## 3. Grafo estricto de dependencias
+## 3. Jerarquía interna de `features/`
 
-```text
+La carpeta `features/` aloja widgets complejos con estado global propio e interacciones entre sí. Puede consumir `components/` **únicamente a través de `components/index.js`** y nunca importa desde `src/`:
+
+### Nexo común
+- **`features/common.js`**: importa solo desde `../components/index.js`. Concentra utilidades compartidas entre features (verificación de rutas locales, selector nativo, adaptadores `ServerDirHandle`/`ServerFileHandle`, `IDB`, permisos, lectura/escritura de `config.json` y gestor de temas `createFeatureStyleManager`).
+- **`features/themes.css`**: definiciones de temas unificados (`light`, `dark`) para todos los widgets de `features/`.
+
+### Estado global e interacciones entre features
+- **`features/interactions.js`**: cero imports. Administra el store global de estado de cada feature (`getFeatureState`, `setFeatureState`, `subscribeFeature`) y el motor declarativo de interacciones (`defineInteraction`, `onProjectRouteAvailability`), donde cambios de estado de un widget evocan estados o acciones en otro sin acoplarlos directamente.
+
+### Features encapsuladas
+- **`features/project-route/`** (`<qa-project-route>` / `createProjectRoute()`): búsqueda, validación, selección, bloqueo, banner de reconexión, refresco y persistencia de la ruta del proyecto en `config.json`.
+
+### Único punto de salida
+- **`features/index.js`**: único archivo autorizado para ser importado desde `src/`. Re-exporta las features, los servicios de `features/common.js` y el motor de `features/interactions.js`.
+
+---
+
+## 4. Grafo estricto de dependencias
+
 [Nexo común de components/]
-components/common.js             → (sin imports) ✓ autónomo
-components/themes.css            → estilos globales + temas unificados
+components/common.js                  → (sin imports) ✓ autónomo
+components/themes.css                 → estilos globales + temas unificados de components/
 
 [Nivel 0 — Componentes base]
-components/button/button.js      → ../common.js (+ ./button.css)
-components/switch/switch.js      → ../common.js (+ ./switch.css)
+components/button/button.js           → ../common.js (+ ./button.css)
+components/switch/switch.js           → ../common.js (+ ./switch.css)
 
 [Nivel 1 — Componentes compuestos]
-components/table/table.js        → ../common.js, ../button/button.js (+ ./table.css)
-components/editor/editor.js      → ../common.js, ../switch/switch.js, ../button/button.js (+ ./editor.css)
-components/chart/chart.js        → ../common.js, ../switch/switch.js, ../button/button.js (+ ./chart.css)
+components/table/table.js             → ../common.js, ../button/button.js (+ ./table.css)
+components/editor/editor.js           → ../common.js, ../switch/switch.js, ../button/button.js (+ ./editor.css)
+components/chart/chart.js             → ../common.js, ../switch/switch.js, ../button/button.js (+ ./chart.css)
 
 [Módulo externo autónomo]
-runner/console.js                → (sin imports) ✓ autónomo
+runner/console.js                     → (sin imports) ✓ autónomo
 
-[Puerta única hacia src/]
-components/index.js              → ./common.js, ./button/button.js, ./switch/switch.js,
-                                   ./table/table.js, ./editor/editor.js, ./chart/chart.js,
-                                   ../runner/console.js
+[Puerta única de components/]
+components/index.js                   → ./common.js, ./button/button.js, ./switch/switch.js,
+                                        ./table/table.js, ./editor/editor.js, ./chart/chart.js,
+                                        ../runner/console.js
+
+[Capa de features — features/]
+features/common.js                    → ../components/index.js
+features/interactions.js              → (sin imports) ✓ autónomo
+features/themes.css                   → temas unificados de features/
+features/project-route/project-route.js
+                                      → ../common.js, ../interactions.js, ../../components/index.js (+ ./project-route.css)
+features/index.js                     → ./common.js, ./interactions.js, ./project-route/project-route.js
 
 [Capa de aplicación — src/]
-src/core.js                      → (sin imports)
-src/domain.js                    → ./core.js
-src/editor.js                    → ./core.js, ./domain.js, ../components/index.js
-src/views.js                     → ./core.js, ./domain.js, ./editor.js, ../components/index.js
-src/export.js                    → ./core.js, ./domain.js, ./views.js, ../components/index.js
-src/app.js                       → ./core.js, ./domain.js, ./views.js, ./editor.js, ./export.js, ../components/index.js
-```
+src/core.js                           → (sin imports)
+src/domain.js                         → ./core.js
+src/editor.js                         → ./core.js, ./domain.js, ../components/index.js, ../features/index.js
+src/views.js                          → ./core.js, ./domain.js, ./editor.js, ../components/index.js, ../features/index.js
+src/export.js                         → ./core.js, ./domain.js, ./views.js, ../components/index.js
+src/app.js                            → ./core.js, ./domain.js, ./views.js, ./editor.js, ./export.js,
+                                        ../components/index.js, ../features/index.js
 
-## 4. Reglas inviolables
+## 5. Reglas inviolables
 
-* src/ nunca importa directamente desde subcarpetas de components/ ni desde runner/; todo consumo entra exclusivamente por components/index.js.
-* Ningún componente dentro de components/ puede importar desde src/, desde components/index.js ni desde un componente de su mismo nivel o de un nivel superior.
-* src/core.js y src/domain.js no tocan el DOM ni dependen de components/.
+* `src/` nunca importa directamente desde subcarpetas de `components/`, `features/` ni desde `runner/`; todo consumo entra exclusivamente por `components/index.js` y `features/index.js`.
+* `features/` solo puede consumir `components/` a través de `components/index.js` y **nunca** puede importar desde `src/`.
+* Ninguna feature importa directamente de otra feature ni de `features/index.js`: las capacidades compartidas viven en `features/common.js` y las reacciones de estado entre widgets se declaran en `features/interactions.js`.
+* Ningún componente dentro de `components/` puede importar desde `features/`, `src/`, `components/index.js` ni desde un componente de su mismo nivel o de un nivel superior.
+* `src/core.js` y `src/domain.js` no tocan el DOM ni dependen de `components/` ni de `features/`.
 * Toda utilidad pura o lógica sin dependencias de capas superiores debe ubicarse en el nivel más bajo posible (menor número de importaciones).
