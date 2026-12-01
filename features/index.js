@@ -19,6 +19,7 @@ import {
 } from './common.js';
 import {
   PROJECT_ROUTE_INITIAL_STATE,
+  RUNNER_INITIAL_STATE,
   registerFeatureState,
   getFeatureState,
   getAllFeatureStates,
@@ -34,6 +35,10 @@ import {
   createProjectRoute,
   getProjectRouteState
 } from './project-route/project-route.js';
+import {
+  createRunner,
+  getRunnerState
+} from './runner/runner.js';
 
 export {
   // Servicios comunes de features/
@@ -52,6 +57,7 @@ export {
 
   // Estado global e interacciones entre features
   PROJECT_ROUTE_INITIAL_STATE,
+  RUNNER_INITIAL_STATE,
   registerFeatureState,
   getFeatureState,
   getAllFeatureStates,
@@ -65,5 +71,9 @@ export {
 
   // Feature: Ruta del proyecto (<qa-project-route>)
   createProjectRoute,
-  getProjectRouteState
+  getProjectRouteState,
+
+  // Feature: Consola de ejecución (<qa-runner>)
+  createRunner,
+  getRunnerState
 };

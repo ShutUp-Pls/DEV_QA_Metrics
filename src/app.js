@@ -43,12 +43,12 @@ import {
 } from './editor.js';
 import { buildPDF, buildMarkdown } from './export.js';
 import {
-  initRunner, updateContext,
   createSegmentedSwitch, showToast, copiarAlPortapapeles
 } from '../components/index.js';
 import {
   createProjectRoute,
   getProjectRouteState,
+  createRunner,
   ensurePermission
 } from '../features/index.js';
 
@@ -59,6 +59,7 @@ const TEXT_CSV_COLS = new Set([
 const csvDynamicTyping = col => !TEXT_CSV_COLS.has(col);
 
 let projectRouteCtrl = null;
+let runnerCtrl = null;
 let refModeSwitch = null;
 let docViewSwitch = null;
 let mdSyncTimer = null;
@@ -540,6 +541,24 @@ function bindEvents() {
     }
   });
 
+  // Feature: consola de ejecución (<qa-runner>)
+  const syncToggleRunnerBtn = open => {
+    const btn = $('btnToggleRunner');
+    if (!btn) return;
+    btn.setAttribute('aria-expanded', String(Boolean(open)));
+    btn.textContent = open ? '⚡ Consola pytest ▴' : '⚡ Consola pytest ▾';
+  };
+
+  runnerCtrl = createRunner('runnerConsole', {
+    theme: 'light',
+    onRunSuccess: () => actualizarDatosSinReiniciar(),
+    onToggle: ({ open }) => syncToggleRunnerBtn(open)
+  });
+
+  $('btnToggleRunner')?.addEventListener('click', () => {
+    runnerCtrl?.toggle();
+  });
+
   $('pairSelect').addEventListener('change', e => cargarParActivo(e.target.value));
 
   // Switch de referencia (Mediana / Promedio) — declarado en HTML
@@ -697,18 +716,18 @@ function bindEvents() {
 }
 
 /* ══════════════════════════════════════════════════════════════════════
- * 5 · Contexto del componente runner
+ * 5 · Contexto de la feature runner
  * ══════════════════════════════════════════════════════════════════════ */
 
 /**
- * Datos que la aplicación entrega al componente runner.
- * Es la única vía por la que la consola conoce el estado de la app.
+ * Datos de dominio que la aplicación entrega a la feature runner.
+ * La ruta del repositorio (`repo`) se sincroniza automáticamente mediante la
+ * interacción `projectRoute:syncRepo->runner` en `features/interactions.js`.
  */
 function runnerContext() {
   const R = state.report.data;
   const t = R?.tests?.[state.ui.testIdx] || null;
   const pair = state.pairs.map.get(state.pairs.activeKey);
-  const routeState = getProjectRouteState();
   const presentIdx = t ? new Set(t.xs) : null;
   const missingHashes = (t && R?.commits)
     ? R.commits.filter((_, i) => !presentIdx.has(i)).map(c => c.hash)
@@ -735,14 +754,13 @@ function runnerContext() {
     commits: R?.commits?.map(c => ({ hash: c.hash, fecha: c.fecha })) || [],
     csvName: pair?.csvName || '',
     usHint: inferUsMarker(t),
-    pairLabel: pair?.label || '',
-    repo: routeState?.isServerHandle ? routeState.path : ''
+    pairLabel: pair?.label || ''
   };
 }
 
 /** Re-sincroniza la consola con el estado actual de la aplicación. */
 function syncRunner(resetPairDefaults = false) {
-  updateContext(runnerContext(), { resetPairDefaults });
+  runnerCtrl?.updateContext(runnerContext(), { resetPairDefaults });
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -759,11 +777,9 @@ async function initApp() {
   state.ui.refMode = CFG.REF_MODE;
   refModeSwitch?.setValue(state.ui.refMode, { silent: true });
 
-  await initRunner({
-    context: runnerContext(),
-    onRunSuccess: () => actualizarDatosSinReiniciar(),
-    onTabShow
-  });
+  await runnerCtrl?.ready();
+  syncRunner(false);
+
   if (!cfgRes.ok) {
     $('err').textContent = 'No se pudo cargar config.json (ejecuta la app desde un servidor local como http://localhost).';
   }

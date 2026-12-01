@@ -23,8 +23,18 @@ export const PROJECT_ROUTE_INITIAL_STATE = Object.freeze({
   status: 'idle' // 'idle' | 'connected' | 'missing' | 'pending' | 'error'
 });
 
+export const RUNNER_INITIAL_STATE = Object.freeze({
+  open: false,
+  running: false,
+  serverAvailable: false,
+  recoverAvailable: false,
+  repo: '',
+  status: 'idle' // 'idle' | 'ready' | 'running' | 'error' | 'offline'
+});
+
 const states = new Map([
-  ['projectRoute', { ...PROJECT_ROUTE_INITIAL_STATE }]
+  ['projectRoute', { ...PROJECT_ROUTE_INITIAL_STATE }],
+  ['runner', { ...RUNNER_INITIAL_STATE }]
 ]);
 
 const subscribers = new Map();     // featureName -> Set<fn(next, prev, meta)>
@@ -284,3 +294,17 @@ export function onProjectRouteAvailability(
     }
   });
 }
+
+// Reacción declarativa: sincroniza el repositorio de `runner` con la ruta del proyecto.
+onProjectRouteAvailability('runner', {
+  id: 'projectRoute:syncRepo->runner',
+  onLoaded: ({ sourceState, setTargetState, targetController }) => {
+    const repoPath = sourceState.isServerHandle ? (sourceState.path || '') : '';
+    setTargetState({ repo: repoPath });
+    targetController?.setRepo?.(repoPath);
+  },
+  onUnloaded: ({ setTargetState, targetController }) => {
+    setTargetState({ repo: '' });
+    targetController?.setRepo?.('');
+  }
+});

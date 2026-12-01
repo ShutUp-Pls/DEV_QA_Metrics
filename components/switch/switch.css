@@ -43,3 +43,66 @@
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+/* ══════════════════════════════════════════════════════════════════════
+ * TEMAS INTEGRADOS (light / dark)
+ * ══════════════════════════════════════════════════════════════════════ */
+
+:host([theme="light"]) {
+  --_sw-bg: var(--n-200, #e5e7eb);
+  --_sw-border: var(--n-300, #d1d5db);
+  --_sw-color: var(--sec, #4b5563);
+  --_sw-hover-bg: rgba(255, 255, 255, .65);
+  --_sw-hover-color: var(--txt, #1f2937);
+  --_sw-active-bg: #ffffff;
+  --_sw-active-color: var(--pri-d, #1d4ed8);
+  --_sw-active-shadow: 0 1px 2px rgba(15, 23, 42, .12);
+  --_sw-radius: 0.45rem;
+  --_sw-shadow: none;
+  --_sw-backdrop: none;
+  --_sw-focus: var(--pri, #2563eb);
+}
+
+:host([theme="dark"]) {
+  --_sw-bg: #1e1e1e;
+  --_sw-border: #4b5563;
+  --_sw-color: #cbd5e1;
+  --_sw-hover-bg: #334155;
+  --_sw-hover-color: #ffffff;
+  --_sw-active-bg: var(--pri, #2563eb);
+  --_sw-active-color: #ffffff;
+  --_sw-active-shadow: none;
+  --_sw-radius: 0.45rem;
+  --_sw-shadow: none;
+  --_sw-backdrop: none;
+  --_sw-focus: #60a5fa;
+}
+
+:host([theme]:not([theme="default"])) .seg {
+  background: var(--sw-bg, var(--_sw-bg));
+  border: 1px solid var(--sw-border, var(--_sw-border));
+  border-radius: var(--sw-radius, var(--_sw-radius));
+  padding: 2px;
+  gap: 2px;
+  box-shadow: var(--sw-shadow, var(--_sw-shadow));
+  backdrop-filter: var(--sw-backdrop, var(--_sw-backdrop));
+}
+:host([theme]:not([theme="default"])) .seg-btn {
+  border-radius: calc(var(--sw-radius, var(--_sw-radius)) - 2px);
+  color: var(--sw-color, var(--_sw-color));
+  font-weight: 600;
+  transition: background-color .14s, color .14s, box-shadow .14s;
+}
+:host([theme]:not([theme="default"])) .seg-btn:hover:not(.active):not(:disabled) {
+  background: var(--sw-hover-bg, var(--_sw-hover-bg));
+  color: var(--sw-hover-color, var(--_sw-hover-color));
+}
+:host([theme]:not([theme="default"])) .seg-btn.active {
+  background: var(--sw-active-bg, var(--_sw-active-bg));
+  color: var(--sw-active-color, var(--_sw-active-color));
+  box-shadow: var(--sw-active-shadow, var(--_sw-active-shadow));
+}
+:host([theme]:not([theme="default"])) .seg-btn:focus-visible {
+  outline: 2px solid var(--_sw-focus, #2563eb);
+  outline-offset: 1px;
+}

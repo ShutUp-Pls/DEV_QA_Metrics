@@ -153,3 +153,124 @@
   --btn-pad: 0.1rem 0.45rem;
   --btn-font-size: 0.74rem;
 }
+
+/* ══════════════════════════════════════════════════════════════════════
+ * TEMAS INTEGRADOS (light / dark)
+ * ══════════════════════════════════════════════════════════════════════ */
+
+:host([theme="light"]) {
+  --_ed-bg: #ffffff;
+  --_ed-color: var(--txt, #1f2937);
+  --_ed-muted: var(--mut, #6b7280);
+  --_ed-border: var(--bd, #e5e7eb);
+  --_ed-bar-border: var(--bd, #e5e7eb);
+  --_ed-toolbar-bg: #f9fafb;
+  --_ed-subbar-bg: #f3f4f6;
+  --_ed-subbar-color: #374151;
+  --_ed-input-bg: #ffffff;
+  --_ed-input-color: var(--txt, #1f2937);
+  --_ed-input-border: var(--n-300, #d1d5db);
+  --_ed-gutter-border: var(--bd, #e5e7eb);
+  --_ed-gutter-color: #9ca3af;
+  --_ed-in-range-color: var(--pri-d, #1d4ed8);
+  --_ed-in-range-bg: #dbeafe;
+  --_ed-in-range-bar: #3b82f6;
+  --_ed-def-color: #92400e;
+  --_ed-def-bg: #fef3c7;
+  --_ed-def-bar: #f59e0b;
+  --_ed-status-bg: var(--pri, #2563eb);
+  --_ed-status-color: #ffffff;
+  --_ed-accent: var(--pri, #2563eb);
+  --_ed-radius: var(--rad, 0.5rem);
+}
+
+:host([theme="dark"]) {
+  --_ed-bg: #1e1e1e;
+  --_ed-color: #d4d4d4;
+  --_ed-muted: #9ca3af;
+  --_ed-border: #334155;
+  --_ed-bar-border: #3c3c3c;
+  --_ed-toolbar-bg: #252526;
+  --_ed-subbar-bg: #2d2d30;
+  --_ed-subbar-color: #cbd5e1;
+  --_ed-input-bg: #1e1e1e;
+  --_ed-input-color: #f3f4f6;
+  --_ed-input-border: #4b5563;
+  --_ed-gutter-border: #333333;
+  --_ed-gutter-color: #858585;
+  --_ed-in-range-color: #93c5fd;
+  --_ed-in-range-bg: #1e3a8a33;
+  --_ed-in-range-bar: #3b82f6;
+  --_ed-def-color: #fde047;
+  --_ed-def-bg: #ca8a0433;
+  --_ed-def-bar: #facc15;
+  --_ed-status-bg: var(--pri-d, #1d4ed8);
+  --_ed-status-color: #ffffff;
+  --_ed-accent: var(--pri, #2563eb);
+  --_ed-radius: var(--rad, 0.5rem);
+}
+
+:host([theme]:not([theme="default"])) {
+  background: var(--ed-bg, var(--_ed-bg));
+  color: var(--ed-color, var(--_ed-color));
+  border-color: var(--ed-border, var(--_ed-border));
+  border-radius: var(--ed-radius, var(--_ed-radius));
+}
+:host([theme]:not([theme="default"])[flat]) {
+  border: 0;
+  border-radius: 0;
+}
+:host([theme]:not([theme="default"])) .ed-toolbar,
+:host([theme]:not([theme="default"])) .ed-subbar {
+  border-bottom-color: var(--ed-bar-border, var(--_ed-bar-border));
+}
+:host([theme]:not([theme="default"])) .ed-toolbar {
+  background: var(--ed-toolbar-bg, var(--_ed-toolbar-bg));
+}
+:host([theme]:not([theme="default"])) .ed-subbar {
+  background: var(--ed-subbar-bg, var(--_ed-subbar-bg));
+  color: var(--ed-subbar-color, var(--_ed-subbar-color));
+}
+:host([theme]:not([theme="default"])) .ed-file-info {
+  color: var(--ed-input-color, var(--_ed-input-color));
+}
+:host([theme]:not([theme="default"])) .ed-dot { background: #64748b; }
+:host([theme]:not([theme="default"])) .ed-dot.clean { background: #22c55e; }
+:host([theme]:not([theme="default"])) .ed-dot.dirty { background: #f59e0b; }
+:host([theme]:not([theme="default"])) .ed-search-input {
+  background: var(--ed-input-bg, var(--_ed-input-bg));
+  color: var(--ed-input-color, var(--_ed-input-color));
+  border-color: var(--ed-input-border, var(--_ed-input-border));
+}
+:host([theme]:not([theme="default"])) .ed-search-input:focus {
+  border-color: var(--ed-accent, var(--_ed-accent));
+}
+:host([theme]:not([theme="default"])) .ed-gutter {
+  border-right-color: var(--ed-gutter-border, var(--_ed-gutter-border));
+  color: var(--ed-gutter-color, var(--_ed-gutter-color));
+}
+:host([theme]:not([theme="default"])) .ed-gutter .ln.in-range {
+  color: var(--ed-in-range-color, var(--_ed-in-range-color));
+  background: var(--ed-in-range-bg, var(--_ed-in-range-bg));
+  border-right-color: var(--ed-in-range-bar, var(--_ed-in-range-bar));
+}
+:host([theme]:not([theme="default"])) .ed-gutter .ln.def-line {
+  color: var(--ed-def-color, var(--_ed-def-color));
+  background: var(--ed-def-bg, var(--_ed-def-bg));
+  border-right-color: var(--ed-def-bar, var(--_ed-def-bar));
+}
+:host([theme]:not([theme="default"])) .ed-textarea {
+  background: var(--ed-bg, var(--_ed-bg));
+  color: var(--ed-color, var(--_ed-color));
+}
+:host([theme]:not([theme="default"])) .ed-empty-hint {
+  color: var(--ed-muted, var(--_ed-muted));
+}
+:host([theme]:not([theme="default"])) .ed-status {
+  background: var(--ed-status-bg, var(--_ed-status-bg));
+  color: var(--ed-status-color, var(--_ed-status-color));
+  border-top: 0;
+}
+:host([theme]:not([theme="default"])) .ed-save-status:not(.is-dirty) {
+  --btn-color: var(--ed-status-color, var(--_ed-status-color));
+}

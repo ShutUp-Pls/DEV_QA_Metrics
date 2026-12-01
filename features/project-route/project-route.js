@@ -7,7 +7,7 @@
 //   · Administra el estado global `projectRoute` en ../interactions.js.
 
 import {
-  createFeatureStyleManager,
+  createStyleManager,
   resolveHostElement,
   getThemeAttr,
   setThemeAttr,
@@ -95,7 +95,7 @@ export class QaProjectRoute extends HTMLElement {
     this._hydrated = false;
 
     const root = this.attachShadow({ mode: 'open' });
-    this._styles = createFeatureStyleManager(root, CSS_URL);
+    this._styles = createStyleManager(root, CSS_URL);
 
     const wrap = document.createElement('div');
     wrap.className = 'pr-root';

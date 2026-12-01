@@ -69,17 +69,16 @@ export function setElementVisible(el, visible) {
 }
 
 /**
- * Inyecta el CSS placeholder del componente dentro de su Shadow DOM y,
- * cuando `theme !== 'default'`, añade `components/themes.css` detrás para
- * aplicar el tema unificado correspondiente.
+ * Inyecta el CSS propio del componente/feature dentro de su Shadow DOM
+ * (que contiene tanto el modo `default` como los temas `light`/`dark`)
+ * y notifica al cargar o cambiar de tema.
  */
-export function createStyleManager(shadowRoot, defaultCssUrl, { onLoad = null } = {}) {
-  let themeLink = null;
+export function createStyleManager(shadowRoot, componentCssUrl, { onLoad = null } = {}) {
   let currentTheme = 'default';
 
   const baseLink = document.createElement('link');
   baseLink.rel = 'stylesheet';
-  baseLink.href = defaultCssUrl;
+  baseLink.href = componentCssUrl;
   if (typeof onLoad === 'function') {
     baseLink.addEventListener('load', () => onLoad(currentTheme));
   }
@@ -92,26 +91,7 @@ export function createStyleManager(shadowRoot, defaultCssUrl, { onLoad = null } 
       const prev = currentTheme;
       currentTheme = next;
 
-      if (next === 'default') {
-        if (themeLink) {
-          themeLink.remove();
-          themeLink = null;
-        }
-        if (prev !== 'default' && typeof onLoad === 'function') {
-          onLoad(currentTheme);
-        }
-        return;
-      }
-
-      if (!themeLink) {
-        themeLink = document.createElement('link');
-        themeLink.rel = 'stylesheet';
-        themeLink.href = THEMES_CSS_URL;
-        if (typeof onLoad === 'function') {
-          themeLink.addEventListener('load', () => onLoad(currentTheme));
-        }
-        baseLink.after(themeLink);
-      } else if (prev !== next && typeof onLoad === 'function') {
+      if (prev !== next && typeof onLoad === 'function') {
         onLoad(currentTheme);
       }
     }

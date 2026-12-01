@@ -4,59 +4,42 @@ Este proyecto sigue una **arquitectura estricta por capas unidireccionales**. Ni
 
 ---
 
-## 1. Principio de encapsulación de componentes
+## 1. Principio de encapsulación de componentes y features
 
-Toda pieza reutilizable de interfaz que no dependa de la lógica de dominio vive en su propia carpeta dentro de `components/<nombre>/` con el objetivo de comportarse como un componente tipo React invocable tanto desde HTML (`<qa-*>`) como desde JavaScript (`create*()`):
+Toda pieza reutilizable vive autocontenida en su propia carpeta (`components/<nombre>/` o `features/<nombre>/`), invocable tanto desde HTML (`<qa-*>`) como desde JavaScript (`create*()`):
 
-- **`<nombre>.js`**: encapsula por completo el comportamiento, estado interno, eventos y API pública del componente (Web Component + fábrica JS).
-- **`<nombre>.css`**: hoja de estilos **mínima / placeholder** encargada solo de la estructura funcional básica y una apariencia neutra por defecto.
-- **Sistema de temas (`default` vs `components/themes.css`)**:
-  - Si un componente se instancia sin atributo `theme` o con `theme="default"`, renderiza únicamente con su propio `<nombre>.css` interno.
-  - Si se especifica cualquier otro tema (por ejemplo `theme="light"` o `theme="dark"`), el componente carga automáticamente `components/themes.css` dentro de su Shadow DOM a través del nexo común, aplicando los estilos unificados de ese tema.
+- **`<nombre>.js`**: encapsula por completo comportamiento, estado, eventos y API pública (Web Component + fábrica JS).
+- **`<nombre>.css`**: concentra tanto la apariencia neutra estructural (`theme="default"` u omitido) como sus propios temas integrados (`theme="light"`, `theme="dark"`), leyendo tokens `:root` del documento con *fallbacks* locales para funcionar tanto integrado como aislado.
 
 ---
 
 ## 2. Jerarquía interna de `components/`
 
-La carpeta `components/` posee una **jerarquía interna por niveles de herencia**, coordinada por un nexo común y expuesta al exterior mediante un único punto de salida:
-
 ### Nexo común
-- **`components/common.js`**: cero imports. Concentra utilidades compartidas entre componentes (`$`, `escapeHtml`, manejo de atributos/colores CSS, resolución de contenedores host), el gestor de temas (`createStyleManager`) y servicios globales de interfaz (`renderButton`, `showToast`, `copiarAlPortapapeles`, `descargarBlob`).
-- **`components/themes.css`**: concentra los estilos globales de la aplicación y las definiciones de temas unificados para todos los componentes.
+- **`components/common.js`**: cero imports. Concentra utilidades compartidas (`$`, `escapeHtml`, manejo de atributos/colores CSS, `resolveHostElement`), el cargador de estilos local (`createStyleManager`) y servicios globales de interfaz (`showToast`, `copiarAlPortapapeles`, `descargarBlob`).
 
 ### Niveles de herencia (directa, sin prefijos en los nombres)
-Los niveles se determinan por la profundidad de herencia de cada componente; un componente puede heredar directamente forma y comportamiento de componentes de niveles inferiores para evitar duplicar código o controles *fallback*:
-
-- **Nivel 0** *(no heredan de ningún otro componente; solo pueden importar de `../common.js`)*:
+- **Nivel 0** *(solo importan de `../common.js`)*:
   - `components/button/` (`<qa-button>`)
   - `components/switch/` (`<qa-switch>`)
 - **Nivel 1** *(heredan al menos un componente de Nivel 0)*:
   - `components/table/` (`<qa-table>`) → hereda `<qa-button>`
   - `components/editor/` (`<qa-editor>`) → hereda `<qa-switch>`, `<qa-button>`
   - `components/chart/` (`<qa-chart>`) → hereda `<qa-switch>`, `<qa-button>`
-- **Nivel $N$** *(regla general)*: cualquier componente que herede de un componente de Nivel $k$ adquiere automáticamente el nivel $\max(k) + 1$, incluso si no hereda nada de niveles inferiores a $k$.
+- **Nivel $N$**: cualquier componente que herede de un componente de Nivel $k$ adquiere el nivel $\max(k) + 1$.
 
 ### Único punto de salida
-- **`components/index.js`**: único archivo autorizado para ser importado desde fuera de `components/` (por `src/`). Re-exporta las fábricas y servicios de `components/` y conecta el módulo autónomo `runner/console.js` con los servicios de `common.js`.
+- **`components/index.js`**: único archivo autorizado para ser importado desde `features/` y `src/`.
 
 ---
 
 ## 3. Jerarquía interna de `features/`
 
-La carpeta `features/` aloja widgets complejos con estado global propio e interacciones entre sí. Puede consumir `components/` **únicamente a través de `components/index.js`** y nunca importa desde `src/`:
-
-### Nexo común
-- **`features/common.js`**: importa solo desde `../components/index.js`. Concentra utilidades compartidas entre features (verificación de rutas locales, selector nativo, adaptadores `ServerDirHandle`/`ServerFileHandle`, `IDB`, permisos, lectura/escritura de `config.json` y gestor de temas `createFeatureStyleManager`).
-- **`features/themes.css`**: definiciones de temas unificados (`light`, `dark`) para todos los widgets de `features/`.
-
-### Estado global e interacciones entre features
-- **`features/interactions.js`**: cero imports. Administra el store global de estado de cada feature (`getFeatureState`, `setFeatureState`, `subscribeFeature`) y el motor declarativo de interacciones (`defineInteraction`, `onProjectRouteAvailability`), donde cambios de estado de un widget evocan estados o acciones en otro sin acoplarlos directamente.
-
-### Features encapsuladas
-- **`features/project-route/`** (`<qa-project-route>` / `createProjectRoute()`): búsqueda, validación, selección, bloqueo, banner de reconexión, refresco y persistencia de la ruta del proyecto en `config.json`.
-
-### Único punto de salida
-- **`features/index.js`**: único archivo autorizado para ser importado desde `src/`. Re-exporta las features, los servicios de `features/common.js` y el motor de `features/interactions.js`.
+- **`features/common.js`**: importa solo desde `../components/index.js`. Concentra utilidades compartidas entre features (verificación de rutas locales, selector nativo, adaptadores `ServerDirHandle`/`ServerFileHandle`, `IDB`, permisos y lectura/escritura de `config.json`).
+- **`features/interactions.js`**: cero imports. Administra el estado global de cada feature y las reacciones declarativas entre widgets (`defineInteraction`, `onProjectRouteAvailability`, incluyendo la sincronización automática de `repo` entre `projectRoute` y `runner`).
+- **`features/project-route/`** (`<qa-project-route>` / `createProjectRoute()`): búsqueda, validación, carga, bloqueo y persistencia de la ruta del proyecto en `config.json`, con sus temas integrados en `./project-route.css`.
+- **`features/runner/`** (`<qa-runner>` / `createRunner()`): orquestación de `pytest_history_oev.sh` y `recover_pytest_history.sh`, su configuración propia (`config.json`), selectores de tests/commits, vista previa CLI y terminal SSE con sus temas integrados en `./runner.css`.
+- **`features/index.js`**: único punto de salida autorizado hacia `src/`.
 
 ---
 
@@ -64,7 +47,6 @@ La carpeta `features/` aloja widgets complejos con estado global propio e intera
 
 [Nexo común de components/]
 components/common.js                  → (sin imports) ✓ autónomo
-components/themes.css                 → estilos globales + temas unificados de components/
 
 [Nivel 0 — Componentes base]
 components/button/button.js           → ../common.js (+ ./button.css)
@@ -75,23 +57,21 @@ components/table/table.js             → ../common.js, ../button/button.js (+ .
 components/editor/editor.js           → ../common.js, ../switch/switch.js, ../button/button.js (+ ./editor.css)
 components/chart/chart.js             → ../common.js, ../switch/switch.js, ../button/button.js (+ ./chart.css)
 
-[Módulo externo autónomo]
-runner/console.js                     → (sin imports) ✓ autónomo
-
 [Puerta única de components/]
 components/index.js                   → ./common.js, ./button/button.js, ./switch/switch.js,
-                                        ./table/table.js, ./editor/editor.js, ./chart/chart.js,
-                                        ../runner/console.js
+                                        ./table/table.js, ./editor/editor.js, ./chart/chart.js
 
 [Capa de features — features/]
 features/common.js                    → ../components/index.js
 features/interactions.js              → (sin imports) ✓ autónomo
-features/themes.css                   → temas unificados de features/
 features/project-route/project-route.js
                                       → ../common.js, ../interactions.js, ../../components/index.js (+ ./project-route.css)
-features/index.js                     → ./common.js, ./interactions.js, ./project-route/project-route.js
+features/runner/runner.js             → ../common.js, ../interactions.js, ../../components/index.js (+ ./runner.css, ./config.json)
+features/index.js                     → ./common.js, ./interactions.js, ./project-route/project-route.js,
+                                        ./runner/runner.js
 
 [Capa de aplicación — src/]
+src/styles.css                        → layout global de la app + variables :root
 src/core.js                           → (sin imports)
 src/domain.js                         → ./core.js
 src/editor.js                         → ./core.js, ./domain.js, ../components/index.js, ../features/index.js

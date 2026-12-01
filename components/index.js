@@ -1,10 +1,8 @@
 // components/index.js — ÚNICO punto de salida de components/ hacia features/ y src/.
 //
-// Re-exporta los servicios comunes, todos los componentes (por niveles internos)
-// y conecta el módulo autónomo runner/console.js con los servicios de common.js.
+// Re-exporta los servicios comunes y todos los componentes (por niveles internos).
 
 import {
-  THEMES_CSS_URL,
   $,
   escapeHtml,
   resolveHostElement,
@@ -44,25 +42,8 @@ import {
   createEditableLineChart,
   chartToPng
 } from './chart/chart.js';
-import {
-  initRunner as initRawRunner,
-  updateContext
-} from '../runner/console.js';
-
-/** Consola de pytest conectada con los servicios de interfaz de `components/common.js`. */
-export function initRunner(cfg = {}) {
-  return initRawRunner({
-    ...cfg,
-    ui: {
-      showToast,
-      copiarAlPortapapeles,
-      ...(cfg.ui || {})
-    }
-  });
-}
 
 export {
-  THEMES_CSS_URL,
   $,
   escapeHtml,
   resolveHostElement,
@@ -90,6 +71,5 @@ export {
   createLineChart,
   createBarChart,
   createEditableLineChart,
-  chartToPng,
-  updateContext
+  chartToPng
 };

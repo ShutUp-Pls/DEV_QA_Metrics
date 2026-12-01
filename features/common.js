@@ -20,6 +20,7 @@ import {
   getThemeAttr,
   setThemeAttr,
   setElementVisible,
+  createStyleManager,
   applyStyleAttr,
   syncStyleAttrs,
   applyColorMap
@@ -419,6 +420,7 @@ export {
   getThemeAttr,
   setThemeAttr,
   setElementVisible,
+  createStyleManager,
   applyStyleAttr,
   syncStyleAttrs,
   applyColorMap

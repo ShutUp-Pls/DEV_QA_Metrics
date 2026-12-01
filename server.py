@@ -598,21 +598,25 @@ def make_handler(runner: RunnerManager):
 
     return Handler
 
-
 def load_runner_cfg():
-    """Configuración del componente runner: runner/config.json.
+    """Configuración de la feature runner: features/runner/config.json.
 
-    Es la configuración propia del componente; la de la aplicación vive en
+    Es la configuración propia de la feature; la de la aplicación vive en
     config.json (raíz) y no tiene bloque RUNNER.
     """
-    for rel in (os.path.join("runner", "config.json"), "config.json"):
+    candidates = (
+        os.path.join("features", "runner", "config.json"),
+        os.path.join("runner", "config.json"),
+        "config.json",
+    )
+    for rel in candidates:
         cfg_path = os.path.join(APP_DIR, rel)
         if not os.path.isfile(cfg_path):
             continue
         try:
             with open(cfg_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            if rel.endswith(os.path.join("runner", "config.json")):
+            if rel != "config.json":
                 return data or {}
             return data.get("RUNNER", {}) or {}
         except Exception:
@@ -622,19 +626,19 @@ def load_runner_cfg():
 
 def main():
     rcfg = load_runner_cfg()
-    default_script = rcfg.get("script") or "runner/pytest_history_oev.sh"
+    default_script = rcfg.get("script") or os.path.join("features", "runner", "pytest_history_oev.sh")
     if not os.path.isabs(default_script):
         default_script = os.path.join(APP_DIR, default_script)
 
-    default_recover = rcfg.get("recoverScript") or "runner/recover_pytest_history.sh"
+    default_recover = rcfg.get("recoverScript") or os.path.join("features", "runner", "recover_pytest_history.sh")
     if not os.path.isabs(default_recover):
         default_recover = os.path.join(APP_DIR, default_recover)
 
     parser = argparse.ArgumentParser(description="Servidor local QA Métricas + Runner")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
-    parser.add_argument("--script", default=default_script, help="Ruta a pytest_history_oev.sh (en runner/)")
-    parser.add_argument("--recover-script", default=default_recover, help="Ruta a recover_pytest_history.sh (en runner/)")
+    parser.add_argument("--script", default=default_script, help="Ruta a pytest_history_oev.sh (en features/runner/)")
+    parser.add_argument("--recover-script", default=default_recover, help="Ruta a recover_pytest_history.sh (en features/runner/)")
     parser.add_argument("--repo", default=rcfg.get("repo", ""), help="Ruta al repo git (vacío = default del .sh)")
     args = parser.parse_args()
 
