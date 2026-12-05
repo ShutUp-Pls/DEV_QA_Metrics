@@ -19,8 +19,9 @@
 // componentes: prepara los datos (dominio) y consume js/app.js.
 //
 //   src/views.js ──► src/{core,domain,editor}.js, js/app.js
+// En src/views.js — bloque de imports completo
 
-import { CFG, state, $, fmt, rgb, label, escapeHtml, DUP } from './core.js';
+import { CFG, state, fmt, rgb, label, DUP } from './core.js';
 import {
   mdInfoDe, descDe, parseMd, upsertNotaEnMd, upsertDocCampoEnMd, normalizeDocDisplay,
   aplicarAlcanceMetricas, metricaOculta, normalizarEntradas,
@@ -31,14 +32,16 @@ import {
   planificarEstadoDiagnostico, validarAjusteMetrica
 } from './domain.js';
 import {
-  autoLoadCodeForCurrentTest, renderEditorForCurrentTest, renderMdEditorForCurrentTest,
+  getWorkspaceCtrl,
+  autoLoadCodeForCurrentTest,
+  renderMdEditorForCurrentTest,
   writeMdToDisk
 } from './editor.js';
 import {
-  renderButton, showToast, copiarAlPortapapeles,
+  $, escapeHtml, renderButton, showToast, copiarAlPortapapeles,
   createLineChart, createBarChart, createEditableLineChart,
   absoluteBands, evolutionBands,
-  createSectionedTable, createGroupedColumnsTable
+  createGroupedColumnsTable
 } from '../components/index.js';
 import { isProjectRouteConnected } from '../features/index.js';
 /* ══════════════════════════════════════════════════════════════════════
@@ -254,33 +257,20 @@ const DOC_SECTIONS = [
   ['teardown', 'Teardown']
 ];
 
-let ctxMenuEl = null;
-let ctxMetricCol = null;
-let detailTableCtrl = null;
-
-onTabShow('resumen', () => closeMetricMenu());
+onTabShow('resumen', () => getWorkspaceCtrl()?.closeSheetMenu());
 onTabShow('detalle', () => (state.report.data ? renderDetalleTab() : undefined));
 
-/** Cierra los editores abiertos del panel (nota, campo del .md, diagnóstico) y reinicia plegado del test. */
+/** Cierra los editores abiertos del panel (ficha + gráficos) y reinicia plegado del test. */
 function cerrarEditores() {
-  state.ui.noteOpen = false;
-  state.ui.docField = null;
   state.ui.diag = null;
   state.ui.chartEditCols.clear();
   state.ui.detailTableState = { sections: {}, inactive: {} };
-}
-
-/** Deja el editor sin archivo y lo refleja en la pantalla. */
-function limpiarEditor(reason) {
-  state.editor.activeKey = null;
-  state.editor.range = null;
-  state.editor.resolution = { ok: false, reason };
-  renderEditorForCurrentTest();
+  getWorkspaceCtrl()?.closeSheetEditors({ rerender: false });
 }
 
 /** Selecciona el test más problemático, prepara la lista y pre-carga reporte y código. */
 export async function iniciarDetalle() {
-  closeMetricMenu();
+  getWorkspaceCtrl()?.closeSheetMenu();
   if (!state.report.data?.tests.length) return;
   const R = state.report.data;
   const worst = R.tests.reduce(
@@ -303,7 +293,6 @@ export async function iniciarDetalle() {
 }
 
 /** Abre un test concreto en el panel de detalle (usado desde el mapa de calor). */
-/** Abre un test concreto en el panel de detalle (usado desde el mapa de calor). */
 export function abrirTestEnDetalle(idx) {
   if (!state.report.data?.tests[idx]) return;
   state.ui.testIdx = idx;
@@ -316,13 +305,13 @@ export function refrescarListaTests(keepCurrent = false, preserveUi = false, ren
 
   const sel = $('codeTestSel');
   if (!R.tests.length) {
-    closeMetricMenu();
+    getWorkspaceCtrl()?.closeSheetMenu();
     sel.innerHTML = '<option value="all">📋 Todos los tests (0)</option>';
     syncNavButtons();
     renderTestScoreBadge();
     if (renderNow && state.ui.tab === 'detalle') {
-      $('paneReport').innerHTML = '<p class="note">No hay tests cargados.</p>';
-      limpiarEditor('No hay tests cargados.');
+      renderCodeReportPanel();
+      getWorkspaceCtrl()?.clearCodeView('No hay tests cargados.');
       try { drawTestMetricCharts(); } catch (e) { console.error('[charts:test]', e); }
     }
     return;
@@ -364,7 +353,7 @@ export function moverTest(delta) {
   const curPos = state.ui.tab === 'resumen' ? -1 : state.ui.testIdx;
   const nextPos = curPos + delta;
   if (nextPos < -1 || nextPos >= total) return;
-  closeMetricMenu();
+  getWorkspaceCtrl()?.closeSheetMenu();
   $('codeTestSel').value = nextPos === -1 ? 'all' : String(nextPos);
   return seleccionarTest();
 }
@@ -372,7 +361,7 @@ export function moverTest(delta) {
 export async function seleccionarTest({ preserveUi = false } = {}) {
   const raw = $('codeTestSel').value;
   if (raw === 'all') {
-    closeMetricMenu();
+    getWorkspaceCtrl()?.closeSheetMenu();
     if (state.ui.tab !== 'resumen') {
       showTab('resumen');
     } else {
@@ -387,22 +376,15 @@ export async function seleccionarTest({ preserveUi = false } = {}) {
   state.ui.testIdx = val;
 
   if (state.ui.tab !== 'detalle') {
-    if (!preserveUi) {
-      closeMetricMenu();
-      cerrarEditores();
-    }
+    if (!preserveUi) cerrarEditores();
     showTab('detalle');
     return;
   }
 
-  if (!preserveUi) {
-    closeMetricMenu();
-    cerrarEditores();
-    state.mdEditor.diff = false;
-  }
+  if (!preserveUi) cerrarEditores();
   syncNavButtons();
   renderCodeReportPanel({ preserveMdScroll: preserveUi });
-  if (!preserveUi) $('paneReport').scrollTop = 0;
+  if (!preserveUi) getWorkspaceCtrl()?.setSheetScrollTop(0);
   drawTestMetricCharts();
   await autoLoadCodeForCurrentTest(false, { preserveView: preserveUi });
 }
@@ -416,11 +398,10 @@ export async function renderDetalleTab({ preserveUi = false } = {}) {
   }
 
   if (!R.tests.length) {
-    closeMetricMenu();
+    getWorkspaceCtrl()?.closeSheetMenu();
     renderTestScoreBadge();
-    $('paneReport').innerHTML = '<p class="note">No hay tests cargados.</p>';
-    limpiarEditor('No hay tests cargados.');
-    renderMdEditorForCurrentTest();
+    renderCodeReportPanel();
+    getWorkspaceCtrl()?.clearCodeView('No hay tests cargados.');
     requestAnimationFrame(() => {
       try { drawTestMetricCharts(); } catch (e) { console.error('[charts:test]', e); }
       try { drawGlobalCharts(); } catch (e) { console.error('[charts:global]', e); }
@@ -432,14 +413,10 @@ export async function renderDetalleTab({ preserveUi = false } = {}) {
     state.ui.testIdx = 0;
   }
   $('codeTestSel').value = String(state.ui.testIdx);
-  if (!preserveUi) {
-    closeMetricMenu();
-    cerrarEditores();
-    state.mdEditor.diff = false;
-  }
+  if (!preserveUi) cerrarEditores();
   syncNavButtons();
   renderCodeReportPanel({ preserveMdScroll: preserveUi });
-  if (!preserveUi) $('paneReport').scrollTop = 0;
+  if (!preserveUi) getWorkspaceCtrl()?.setSheetScrollTop(0);
 
   const codeLoad = autoLoadCodeForCurrentTest(false, { preserveView: preserveUi });
   requestAnimationFrame(() => {
@@ -450,7 +427,7 @@ export async function renderDetalleTab({ preserveUi = false } = {}) {
 }
 
 /* ══════════════════════════════════════════════════════════════════════
- * 4 · Detalle: panel del test seleccionado
+ * 4 · Detalle: ficha del test (descriptor agnóstico para <qa-sheet>)
  * ══════════════════════════════════════════════════════════════════════ */
 
 /** Actualiza la pill de salud global (Todos los tests) o del test activo en la barra superior. */
@@ -485,6 +462,19 @@ function renderTestScoreBadge(t) {
   el.style.background = rgb(CFG.COLOR[test.estado]);
   el.style.color = '#111827';
   el.classList.remove('hidden');
+}
+
+/** Texto de origen automático/manual para el menú contextual de una métrica. */
+function metricCtxSubText(m) {
+  if (!m) return '';
+  if (m.ignoredAuto) {
+    return m.ignoredReason
+      ? `Inactiva automáticamente (${m.ignoredReason})`
+      : 'Inactiva automáticamente';
+  }
+  if (m.ignored) return 'Inactiva manualmente (.md)';
+  if (m.forcedApply) return 'Activa manualmente (! en .md)';
+  return '';
 }
 
 /** Prepara el descriptor de la tabla de métricas por secciones para `<qa-table>`. */
@@ -522,7 +512,6 @@ export function metricsTableSpec(t, R = state.report.data) {
         id: c,
         inactive: hideBySkip,
         forceVisible: isEditingDiag,
-        selected: ctxMetricCol === c,
         cells: [
           { text: label(c), bold: true },
           { text: hideBySkip ? '—' : fmt(m.v) },
@@ -566,40 +555,8 @@ export function metricsTableSpec(t, R = state.report.data) {
       showInactive: n => `Mostrar ${n} ${n === 1 ? 'métrica sin uso' : 'métricas sin uso'}`,
       hideInactive: n => `Ocultar ${n} ${n === 1 ? 'métrica sin uso' : 'métricas sin uso'}`
     },
-    collapseState: state.ui.detailTableState,
-    onToggleSection: () => closeMetricMenu(),
-    onToggleInactive: () => closeMetricMenu(),
-    onRowClick: (col, evt) => {
-      evt.stopPropagation();
-      openMetricMenu(col, evt.clientX, evt.clientY);
-    },
-    onRowContextMenu: (col, evt) => {
-      openMetricMenu(col, evt.clientX, evt.clientY);
-    },
-    onCellEditSave: (col, _colKey, value) => {
-      const m = state.report.data?.tests?.[state.ui.testIdx]?.metrics?.[col];
-      if (m) actualizarEstadoDiagnostico(col, !m.ignored, value);
-    },
-    onCellEditCancel: () => cerrarEditorDiagnostico()
+    collapseState: state.ui.detailTableState
   };
-}
-
-/** Alterna el panel izquierdo entre la ficha estructurada ('vista') y el editor directo ('md'). */
-export function setDocViewMode(mode) {
-  const next = mode === 'md' ? 'md' : 'vista';
-  state.ui.docViewMode = next;
-  closeMetricMenu();
-
-  const isMd = next === 'md';
-  $('paneLeft')?.classList.toggle('is-md-mode', isMd);
-  $('paneReport')?.classList.toggle('hidden', isMd);
-  $('paneMdEditor')?.classList.toggle('hidden', !isMd);
-
-  if (isMd) {
-    renderMdEditorForCurrentTest({ jump: true });
-  } else {
-    renderCodeReportPanel({ skipMdEditor: true });
-  }
 }
 
 /**
@@ -630,26 +587,22 @@ export function sincronizarVistaDesdeMd() {
   }
 }
 
-/** Dibuja la ficha del test seleccionado y sincroniza el editor .md si corresponde. */
+/** Envía los datos del test activo a la ficha y sincroniza el editor .md de `<qa-workspace>`. */
 export function renderCodeReportPanel({
   skipMdEditor = false,
   preserveMdScroll = false,
   preserveMdFocusRange = false
 } = {}) {
-  const t = state.report.data?.tests?.[state.ui.testIdx];
-  renderTestScoreBadge(t || null);
+  const ws = getWorkspaceCtrl();
+  const R = state.report.data;
+  const t = R?.tests?.[state.ui.testIdx] || null;
+  renderTestScoreBadge(t);
 
-  const subEl = $('repSubtitle');
-  const tertEl = $('repTertiary');
+  if (!ws) return;
+
   if (!t) {
-    if (subEl) {
-      subEl.textContent = 'Sin caso vinculado en .md';
-      subEl.classList.add('empty');
-    }
-    if (tertEl) {
-      tertEl.textContent = '';
-      tertEl.classList.add('hidden');
-    }
+    ws.setHeader({ subtitle: '', tertiary: '' });
+    ws.setSheetData({ hasData: false, emptyText: 'No hay tests cargados.' }, { resetEditors: true });
     if (!skipMdEditor) renderMdEditorForCurrentTest();
     return;
   }
@@ -657,105 +610,79 @@ export function renderCodeReportPanel({
   const md = mdInfoDe(t);
   const dData = md?.data;
   const desc = descDe(t);
-  const noteCls = !desc ? 'empty' : t.skipping ? 'skip' : t.failing ? 'fail' : 'pass';
   const { main: mainTitle, tertiary: tertiaryTitle } = splitTitleParentheses(dData?.titulo);
   const docSubtitle = md ? `${md.labelId}${mainTitle ? ': ' + mainTitle : ''}` : '';
 
-  if (subEl) {
-    subEl.textContent = docSubtitle || 'Sin caso vinculado en .md';
-    subEl.classList.toggle('empty', !docSubtitle);
+  ws.setHeader({
+    title: '📋 Documentación:',
+    subtitle: docSubtitle,
+    tertiary: tertiaryTitle
+  });
+
+  const fields = DOC_SECTIONS.map(([key, title]) => ({
+    id: key,
+    title,
+    value: dData?.[key] || '',
+    emptyText: 'No especificado',
+    placeholder: `Escribe los puntos de ${title} (una línea por viñeta)...`
+  }));
+
+  const notices = [];
+  if (t.unexecuted) {
+    notices.push({
+      tone: 'pass',
+      title: '🆕 Test sin ejecuciones en el CSV:',
+      text: 'todavía no tiene métricas registradas. Completa su documentación/código y ejecútalo desde la Consola pytest para registrar sus resultados.'
+    });
+  } else if (t.absent) {
+    notices.push({
+      tone: 'skip',
+      title: '⚠ Ausente en el último commit:',
+      text: 'este test no figura en el último commit del CSV; las métricas corresponden a su última ejecución registrada.'
+    });
   }
-  if (tertEl) {
-    tertEl.textContent = tertiaryTitle;
-    tertEl.classList.toggle('hidden', !tertiaryTitle);
+  if (t.failing) {
+    notices.push({
+      kind: 'error',
+      title: `❌ Fallando (${t.errRatio} repeticiones)`,
+      code: t.errMsg || '',
+      text: t.errMsg ? '' : 'Sin mensaje de error en CSV.'
+    });
   }
 
-  const docItemsHtml = DOC_SECTIONS.map(([key, title]) => {
-    const val = dData?.[key] || '';
-    const isEditing = state.ui.docField === key;
-    return `<div class="doc-item">
-      <div class="doc-item-hd">
-        <b>${title}</b>
-        ${renderButton({
-          label: isEditing ? 'Cancelar' : '✏️ Editar',
-          variant: isEditing ? 'ghost' : 'default',
-          size: 'xs',
-          dataset: { action: 'toggle-doc', field: key }
-        })}
-      </div>
-      ${isEditing ? `
-        <div class="note-editor">
-          <textarea id="docEditArea" placeholder="Escribe los puntos de ${title} (una línea por viñeta)...">${escapeHtml(val)}</textarea>
-          <div class="row" style="margin-top:.45rem">
-            ${renderButton({
-              id: 'btnSaveDoc',
-              label: '💾 Guardar',
-              variant: 'primary',
-              size: 'xs',
-              dataset: { action: 'save-doc', field: key }
-            })}
-          </div>
-        </div>` : `<div class="doc-item-body${val ? '' : ' empty'}">${val ? escapeHtml(val) : 'No especificado'}</div>`}
-    </div>`;
-  }).join('');
-
-  detailTableCtrl?.destroy();
-  detailTableCtrl = null;
-
-  $('paneReport').innerHTML = `
-    <div class="doc-grid">${docItemsHtml}</div>
-
-    ${t.unexecuted
-      ? `<div class="note-box pass"><b>🆕 Test sin ejecuciones en el CSV:</b> todavía no tiene métricas registradas. Completa su documentación/código y ejecútalo desde la Consola pytest para registrar sus resultados.</div>`
-      : t.absent
-        ? `<div class="note-box skip"><b>⚠ Ausente en el último commit:</b> este test no figura en el último commit del CSV; las métricas corresponden a su última ejecución registrada.</div>`
-        : ''}
-
-    ${t.failing ? `<div class="rep-err"><b>❌ Fallando (${escapeHtml(t.errRatio)} repeticiones)</b>${t.errMsg ? `<pre>${escapeHtml(t.errMsg)}</pre>` : '<div>Sin mensaje de error en CSV.</div>'}</div>` : ''}
-
-    <div class="rep-sec">
-      <div class="rep-sec-hd">
-        <span>📊 Métricas del último commit</span>
-        <span class="note-inline">Clic en una fila para opciones</span>
-      </div>
-      <div class="rep-sec-bd compact">
-        <qa-table id="metricsTableMount" theme="light" variant="sectioned" density="compact"></qa-table>
-      </div>
-    </div>
-
-    <div class="rep-sec">
-      <div class="rep-sec-hd">
-        <span>📝 Nota (.md)</span>
-        ${renderButton({
-          label: state.ui.noteOpen ? 'Cancelar' : '✏️ Editar',
-          variant: state.ui.noteOpen ? 'ghost' : 'default',
-          size: 'xs',
-          dataset: { action: 'toggle-note' }
-        })}
-      </div>
-      <div class="rep-sec-bd">
-        ${state.ui.noteOpen ? `
-          <div class="note-editor">
-            <textarea id="noteEditArea" placeholder="Escribe la nota del caso de prueba (se guarda en ##### Notas: dentro del .md)...">${escapeHtml(desc)}</textarea>
-            <div class="row" style="margin-top:.45rem">
-              ${renderButton({
-                id: 'btnSaveNote',
-                label: '💾 Guardar',
-                variant: 'primary',
-                size: 'xs',
-                dataset: { action: 'save-note' }
-              })}
-            </div>
-          </div>` : `<div class="note-box ${noteCls}">${desc ? escapeHtml(desc) : 'Sin descripción registrada en el .md.'}</div>`}
-      </div>
-    </div>
-  `;
-
-  detailTableCtrl = createSectionedTable($('metricsTableMount'), metricsTableSpec(t, state.report.data));
+  ws.setSheetData({
+    hasData: true,
+    fields,
+    notices,
+    tableSection: {
+      title: '📊 Métricas del último commit',
+      hint: 'Clic en una fila para opciones',
+      table: metricsTableSpec(t, R),
+      contextMenu: {
+        getMenu: col => {
+          const freshM = state.report.data?.tests?.[state.ui.testIdx]?.metrics?.[col];
+          if (!freshM) return null;
+          return {
+            title: label(col),
+            subtitle: metricCtxSubText(freshM),
+            toggles: [{ id: 'aplica', label: '¿Aplica?', checked: !freshM.ignored }],
+            actions: [{ id: 'edit-diag', label: '✏️ Editar diagnóstico' }]
+          };
+        }
+      }
+    },
+    note: {
+      title: '📝 Nota (.md)',
+      value: desc,
+      tone: t.skipping ? 'skip' : t.failing ? 'fail' : 'pass',
+      emptyText: 'Sin descripción registrada en el .md.',
+      placeholder: 'Escribe la nota del caso de prueba (se guarda en ##### Notas: dentro del .md)...'
+    }
+  });
 
   if (!skipMdEditor) {
     renderMdEditorForCurrentTest({
-      jump: !preserveMdScroll && state.ui.docViewMode === 'md',
+      jump: !preserveMdScroll && ws.docViewMode === 'md',
       preserveScroll: preserveMdScroll,
       preserveFocusRange: preserveMdFocusRange
     });
@@ -763,162 +690,57 @@ export function renderCodeReportPanel({
 }
 
 /* ══════════════════════════════════════════════════════════════════════
- * 5 · Detalle: menú contextual de una métrica
+ * 5 · Detalle: handlers de edición de la ficha (.md y diagnóstico)
  * ══════════════════════════════════════════════════════════════════════ */
 
-/** Texto de origen automático/manual: visible únicamente en el menú contextual. */
-function metricCtxSubText(m) {
-  if (!m) return '';
-  if (m.ignoredAuto) {
-    return m.ignoredReason
-      ? `Inactiva automáticamente (${m.ignoredReason})`
-      : 'Inactiva automáticamente';
-  }
-  if (m.ignored) return 'Inactiva manualmente (.md)';
-  if (m.forcedApply) return 'Activa manualmente (! en .md)';
-  return '';
-}
-
-function ensureMetricMenuEl() {
-  if (ctxMenuEl) return ctxMenuEl;
-  ctxMenuEl = document.createElement('div');
-  ctxMenuEl.id = 'metricCtxMenu';
-  ctxMenuEl.className = 'metric-ctx-menu hidden';
-  ctxMenuEl.setAttribute('role', 'menu');
-  document.body.appendChild(ctxMenuEl);
-
-  ctxMenuEl.addEventListener('change', async e => {
-    if (e.target.id !== 'ctxAplicaChk' || !ctxMetricCol) return;
-    const chk = e.target;
-    const col = ctxMetricCol;
-    const aplica = chk.checked;
-    const t = state.report.data?.tests?.[state.ui.testIdx];
-    const m = t?.metrics?.[col];
-    if (!m) return;
-
-    let texto = '';
-    if (state.ui.diag === col && detailTableCtrl?.hasActiveEditor()) {
-      texto = detailTableCtrl.getActiveEditorValue();
-    } else if (aplica) {
-      texto = m.ignoredAuto ? (m.diag || '') : (m.ignored ? m.ignoredReason : m.diag);
-    } else {
-      texto = m.autoCandidate ? '' : (m.ignored ? m.ignoredReason : m.diag);
-    }
-
-    chk.disabled = true;
-    const ok = await actualizarEstadoDiagnostico(col, aplica, texto);
-    if (!ok) chk.checked = !aplica;
-    if (ctxMetricCol === col) {
-      chk.disabled = false;
-      const fresh = state.report.data?.tests?.[state.ui.testIdx]?.metrics?.[col];
-      const subEl = ctxMenuEl.querySelector('.ctx-sub');
-      if (subEl && fresh) {
-        const subTxt = metricCtxSubText(fresh);
-        subEl.textContent = subTxt;
-        subEl.classList.toggle('hidden', !subTxt);
-      }
-    }
-  });
-
-  ctxMenuEl.addEventListener('click', e => {
-    const btn = e.target.closest('[data-ctx-action="edit-diag"]');
-    if (!btn || !ctxMetricCol) return;
-    const col = ctxMetricCol;
-    closeMetricMenu();
-    abrirEditorDiagnostico(col);
-  });
-
-  return ctxMenuEl;
-}
-
-function openMetricMenu(col, clientX, clientY) {
-  const t = state.report.data?.tests?.[state.ui.testIdx];
-  const m = t?.metrics?.[col];
-  if (!m) return;
-
-  const menu = ensureMetricMenuEl();
-  ctxMetricCol = col;
-  detailTableCtrl?.setSelectedRow(col);
-
-  const aplica = !m.ignored;
-  const subTxt = metricCtxSubText(m);
-
-  menu.innerHTML = `
-    <div class="ctx-head">
-      <div>${escapeHtml(label(col))}</div>
-      <div class="ctx-sub${subTxt ? '' : ' hidden'}">${escapeHtml(subTxt)}</div>
-    </div>
-    <label class="ctx-item ctx-check">
-      <input type="checkbox" id="ctxAplicaChk"${aplica ? ' checked' : ''}>
-      <span>¿Aplica?</span>
-    </label>
-    <div class="ctx-sep"></div>
-    <button type="button" class="ctx-item ctx-btn" data-ctx-action="edit-diag">✏️ Editar diagnóstico</button>
-  `;
-
-  menu.classList.remove('hidden');
-  menu.style.left = '0px';
-  menu.style.top = '0px';
-
-  const rect = menu.getBoundingClientRect();
-  const pad = 8;
-  const left = Math.max(pad, Math.min(clientX, window.innerWidth - rect.width - pad));
-  const top = Math.max(pad, Math.min(clientY, window.innerHeight - rect.height - pad));
-  menu.style.left = `${left}px`;
-  menu.style.top = `${top}px`;
-}
-
-export function closeMetricMenu() {
-  if (!ctxMetricCol && (!ctxMenuEl || ctxMenuEl.classList.contains('hidden'))) return;
-  ctxMetricCol = null;
-  ctxMenuEl?.classList.add('hidden');
-  detailTableCtrl?.setSelectedRow(null);
-}
-
-/* ══════════════════════════════════════════════════════════════════════
- * 6 · Detalle: edición del .md (nota, documentación y diagnóstico)
- * ══════════════════════════════════════════════════════════════════════ */
-
-function abrirEditorDiagnostico(col) {
+export function abrirEditorDiagnostico(col) {
   state.ui.diag = col;
-  state.ui.noteOpen = false;
-  state.ui.docField = null;
+  getWorkspaceCtrl()?.closeSheetInlineEditors({ rerender: false });
   renderCodeReportPanel();
-  detailTableCtrl?.focusActiveEditor();
+  getWorkspaceCtrl()?.focusSheetTableEditor();
 }
 
-function cerrarEditorDiagnostico() {
+export function cerrarEditorDiagnostico() {
   state.ui.diag = null;
   renderCodeReportPanel();
 }
 
-export function toggleEditNote() {
-  closeMetricMenu();
-  state.ui.noteOpen = !state.ui.noteOpen;
-  if (state.ui.noteOpen) { state.ui.docField = null; state.ui.diag = null; }
-  renderCodeReportPanel();
-  if (state.ui.noteOpen) $('noteEditArea')?.focus();
+export function onSheetInlineEditorToggle({ open }) {
+  if (open && state.ui.diag !== null) {
+    state.ui.diag = null;
+    renderCodeReportPanel({ skipMdEditor: true });
+  }
 }
 
-export function toggleEditDocField(campo) {
-  closeMetricMenu();
-  state.ui.docField = state.ui.docField === campo ? null : campo;
-  if (state.ui.docField) { state.ui.noteOpen = false; state.ui.diag = null; }
-  renderCodeReportPanel();
-  if (state.ui.docField) $('docEditArea')?.focus();
+export async function onSheetMetricToggle({ rowId: col, toggleId, checked: aplica, activeEditorValue }) {
+  if (toggleId !== 'aplica') return true;
+  const t = state.report.data?.tests?.[state.ui.testIdx];
+  const m = t?.metrics?.[col];
+  if (!m) return false;
+
+  let texto = '';
+  if (state.ui.diag === col && activeEditorValue != null) {
+    texto = activeEditorValue;
+  } else if (aplica) {
+    texto = m.ignoredAuto ? (m.diag || '') : (m.ignored ? m.ignoredReason : m.diag);
+  } else {
+    texto = m.autoCandidate ? '' : (m.ignored ? m.ignoredReason : m.diag);
+  }
+
+  return actualizarEstadoDiagnostico(col, aplica, texto);
 }
 
-export async function guardarNotaEnInforme() {
-  const t = state.report.data.tests[state.ui.testIdx];
-  const ta = $('noteEditArea');
+export function onSheetMetricAction({ rowId: col, actionId }) {
+  if (actionId === 'edit-diag') abrirEditorDiagnostico(col);
+}
+
+export async function guardarNotaEnInforme(rawNota) {
+  const t = state.report.data?.tests?.[state.ui.testIdx];
   const info = mdInfoDe(t);
   if (!info) return showToast('El test no tiene ID tipo ACx_yyy en su nombre.', 'warn');
 
-  const btn = $('btnSaveNote');
-  if (btn) btn.disabled = true;
-
   const { id, labelId } = info;
-  const newDesc = ta.value.trim();
+  const newDesc = String(rawNota ?? '').trim();
   const doc = (state.md.docs[id] ||= {});
   doc.descripcion = newDesc;
   doc.hasNotasBlock = true;
@@ -931,22 +753,16 @@ export async function guardarNotaEnInforme() {
   });
 
   state.md.dirty = true;
-  state.ui.noteOpen = false;
   render();
   await guardarMdActualizado();
 }
 
-export async function guardarDocCampoEnInforme(campo) {
-  const t = state.report.data.tests[state.ui.testIdx];
-  const ta = $('docEditArea');
+export async function guardarDocCampoEnInforme(campo, rawVal) {
+  const t = state.report.data?.tests?.[state.ui.testIdx];
   const info = mdInfoDe(t);
   if (!info) return showToast('El test no tiene ID tipo ACx_yyy en su nombre.', 'warn');
 
-  const btn = $('btnSaveDoc');
-  if (btn) btn.disabled = true;
-
   const { id, labelId } = info;
-  const rawVal = ta.value;
   const doc = (state.md.docs[id] ||= {});
   doc[campo] = normalizeDocDisplay(rawVal);
 
@@ -959,25 +775,11 @@ export async function guardarDocCampoEnInforme(campo) {
   });
 
   state.md.dirty = true;
-  state.ui.docField = null;
   state.ui.diag = null;
   render();
   await guardarMdActualizado();
 }
 
-/**
- * Sincroniza en el .md la aplicabilidad y el diagnóstico de una métrica,
- * respetando la detección automática de métricas de BD:
- *   - Si `aplica` es true:
- *       · si coincide con una regla automática → escribe `!col` en sección 5.
- *       · si no → quita `col` de sección 5.
- *       · escribe el texto (si existe) en sección 6 (Diagnóstico).
- *   - Si `aplica` es false:
- *       · si coincide con una regla automática y no hay motivo personalizado → quita `col`
- *         de sección 5 para que rija la detección automática sin ensuciar el .md.
- *       · en caso contrario → escribe `col[: motivo]` en sección 5.
- *       · quita `col` de sección 6.
- */
 export async function actualizarEstadoDiagnostico(col, aplica, texto = '') {
   const R = state.report.data;
   const t = R?.tests?.[state.ui.testIdx];
@@ -987,7 +789,7 @@ export async function actualizarEstadoDiagnostico(col, aplica, texto = '') {
     return false;
   }
 
-  detailTableCtrl?.setEditorBusy(true);
+  getWorkspaceCtrl()?.setSheetTableEditorBusy(true);
 
   const { info: { labelId }, doc, plan } = res;
   let cambio = false;
@@ -1015,6 +817,10 @@ export async function actualizarEstadoDiagnostico(col, aplica, texto = '') {
   await guardarMdActualizado();
   return true;
 }
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 6 · Detalle: ajustes de gráficos y persistencia del .md
+ * ══════════════════════════════════════════════════════════════════════ */
 
 /**
  * Sincroniza en el .md (sección 7) los parámetros manuales de una métrica.
@@ -1106,9 +912,8 @@ async function aplicarAjustePorArrastre(col, key, nextVal) {
   return res;
 }
 
-/** Escribe el .md actualizado en disco (restaurando estructura protegida si fue borrada). */
-export async function guardarMdActualizado({ skipIntegrity = false, silentToast = false } = {}) {
-  const res = await writeMdToDisk({ skipIntegrity });
+export function notificarMdGuardado(res, { silentToast = false } = {}) {
+  if (!res) return;
 
   if (res.createdNow && res.pair) {
     const statusEl = $('pairStatus');
@@ -1131,7 +936,11 @@ export async function guardarMdActualizado({ skipIntegrity = false, silentToast 
     }
   }
 
-  renderCodeReportPanel({ preserveMdScroll: !res.restored, preserveMdFocusRange: !res.restored });
+  renderCodeReportPanel({
+    skipMdEditor: true,
+    preserveMdScroll: !res.restored,
+    preserveMdFocusRange: !res.restored
+  });
 
   if (silentToast) return;
   if (res.ok) {
@@ -1148,37 +957,10 @@ export async function guardarMdActualizado({ skipIntegrity = false, silentToast 
   }
 }
 
-/* ══════════════════════════════════════════════════════════════════════
- * 7 · Detalle: cableado del panel (delegación de acciones)
- * ══════════════════════════════════════════════════════════════════════ */
-
-/** Registra los escuchas del panel de detalle. */
-export function initDetalle() {
-  const pane = $('paneReport');
-
-  pane.addEventListener('click', e => {
-    const btn = e.target.closest('[data-action]');
-    if (!btn) return;
-    const field = btn.dataset.field;
-    switch (btn.dataset.action) {
-      case 'toggle-note': toggleEditNote(); return;
-      case 'save-note':   guardarNotaEnInforme(); return;
-      case 'toggle-doc':  toggleEditDocField(field); return;
-      case 'save-doc':    guardarDocCampoEnInforme(field); return;
-    }
-  });
-
-  // Cerrar menú al hacer clic fuera, presionar Esc, hacer scroll o redimensionar
-  document.addEventListener('click', e => {
-    if (!ctxMetricCol) return;
-    if (ctxMenuEl?.contains(e.target)) return;
-    closeMetricMenu();
-  });
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && ctxMetricCol) closeMetricMenu();
-  });
-  pane.addEventListener('scroll', () => closeMetricMenu());
-  window.addEventListener('resize', () => closeMetricMenu());
+/** Escribe el .md actualizado en disco (restaurando estructura protegida si fue borrada). */
+export async function guardarMdActualizado({ skipIntegrity = false, silentToast = false } = {}) {
+  const res = await writeMdToDisk({ skipIntegrity });
+  notificarMdGuardado(res, { silentToast });
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -1877,7 +1659,7 @@ function ensureExportModalEl() {
 export function openExportDialog(format, onConfirm) {
   const R = state.report.data;
   if (!R?.tests?.length) return;
-  closeMetricMenu();
+  getWorkspaceCtrl()?.closeSheetMenu();
 
   ensureExportModalEl();
   exportDlg.open = true;
@@ -2191,7 +1973,7 @@ function ensureAddTestModalEl() {
  */
 export function openAddTestDialog({ usHint = '' } = {}, onConfirm) {
   if (!state.pairs.activeKey) return;
-  closeMetricMenu();
+  getWorkspaceCtrl()?.closeSheetMenu();
 
   ensureAddTestModalEl();
   addDlg.open = true;

@@ -1,60 +1,17 @@
-// components/chart/chart.js — COMPONENTE NIVEL 1: gráficos (<qa-chart>).
-//
-// Hereda directamente <qa-switch> y <qa-button> (Nivel 0) y consume ../common.js.
-// Por defecto (theme="default" u omitido) usa ./chart.css (placeholder).
-// Con cualquier otro theme (ej. "light", "dark") carga components/themes.css
-// y propaga el tema a sus componentes hijos.
+// Cabecera e imports de components/chart/chart.js
 
 import {
   escapeHtml,
   createStyleManager,
-  resolveHostElement,
+  setupFactory,
   getThemeAttr,
-  setThemeAttr,
-  applyStyleAttr,
-  syncStyleAttrs,
-  applyColorMap
+  setThemeAttr
 } from '../common.js';
 import { createSegmentedSwitch } from '../switch/switch.js';
 import { renderButton } from '../button/button.js';
 
 const TAG_NAME = 'qa-chart';
 const CSS_URL = new URL('./chart.css', import.meta.url).href;
-
-const STYLE_ATTR_MAP = {
-  bg: '--ch-bg',
-  color: '--ch-color',
-  muted: '--ch-muted',
-  'border-color': '--ch-border',
-  accent: '--ch-accent',
-  'accent-hover': '--ch-accent-hover',
-  'chart-bg': '--ch-chart-bg',
-  'panel-bg': '--ch-panel-bg',
-  'custom-bg': '--ch-custom-bg',
-  'custom-border': '--ch-custom-border',
-  'custom-color': '--ch-custom-color',
-  radius: '--ch-radius',
-  height: '--ch-height'
-};
-
-const COLOR_PROP_MAP = {
-  bg: '--ch-bg',
-  color: '--ch-color',
-  muted: '--ch-muted',
-  border: '--ch-border',
-  borderColor: '--ch-border',
-  accent: '--ch-accent',
-  accentHover: '--ch-accent-hover',
-  chartBg: '--ch-chart-bg',
-  panelBg: '--ch-panel-bg',
-  inputBg: '--ch-input-bg',
-  inputBorder: '--ch-input-border',
-  customBg: '--ch-custom-bg',
-  customBorder: '--ch-custom-border',
-  customColor: '--ch-custom-color',
-  radius: '--ch-radius',
-  height: '--ch-height'
-};
 
 /* ══════════════════════════════════════════════════════════════════════
  * 1 · Paleta y geometría de bandas
@@ -737,31 +694,13 @@ function fmtInputNum(v) {
   return String(Number(v.toPrecision(6)));
 }
 
-function parseListAttr(raw, numeric = false) {
-  const s = String(raw ?? '').trim();
-  if (!s) return [];
-  let arr;
-  if (s.startsWith('[')) {
-    try { arr = JSON.parse(s); } catch (_) { arr = []; }
-  } else {
-    arr = s.split('|').map(x => x.trim()).filter(Boolean);
-  }
-  if (!Array.isArray(arr)) return [];
-  return numeric ? arr.map(Number).filter(Number.isFinite) : arr;
-}
-
 /* ══════════════════════════════════════════════════════════════════════
  * 5 · Custom Element <qa-chart>
  * ══════════════════════════════════════════════════════════════════════ */
 
 export class QaChart extends HTMLElement {
   static get observedAttributes() {
-    return [
-      'type', 'mode', 'editable', 'title', 'subtitle', 'theme', 'disabled',
-      'chart-label', 'edit-label',
-      'labels', 'values', 'colors',
-      ...Object.keys(STYLE_ATTR_MAP)
-    ];
+    return ['type', 'mode', 'editable', 'title', 'subtitle', 'theme', 'disabled', 'height', 'chart-label', 'edit-label'];
   }
 
   constructor() {
@@ -844,12 +783,11 @@ export class QaChart extends HTMLElement {
 
   connectedCallback() {
     this._syncTheme();
-    syncStyleAttrs(this, STYLE_ATTR_MAP);
+    this._syncHeight();
     if (this.hasAttribute('type')) this._type = this.getAttribute('type') === 'bar' ? 'bar' : 'line';
     if (this.hasAttribute('mode')) this._mode = this.getAttribute('mode') === 'edit' ? 'edit' : 'chart';
     if (this.hasAttribute('title') && !this._title) this._title = this.getAttribute('title') || '';
 
-    this._syncDeclarativeData();
     this._renderHeader();
     this._renderEditForm();
     this._applyModeVisual(this._mode, { focus: false });
@@ -861,68 +799,37 @@ export class QaChart extends HTMLElement {
 
   attributeChangedCallback(name, oldVal, newVal) {
     if (oldVal === newVal) return;
-
-    if (name === 'theme') {
-      this._syncTheme();
-      return;
-    }
-
-    if (name in STYLE_ATTR_MAP) {
-      applyStyleAttr(this, STYLE_ATTR_MAP, name, newVal);
-      if ((name === 'chart-bg' || name === 'muted') && this._chartInst && this._mode === 'chart') {
-        this._mountChart();
-      }
-      return;
-    }
-
+    if (name === 'theme') return void this._syncTheme();
+    if (name === 'height') return void this._syncHeight();
     if (name === 'type') {
       this._type = newVal === 'bar' ? 'bar' : 'line';
       if (this.isConnected && this._mode === 'chart' && this._chartCfg) this._mountChart();
       return;
     }
-
     if (name === 'mode' && !this._reflecting) {
-      this.setMode(newVal === 'edit' ? 'edit' : 'chart', { silent: true });
-      return;
+      return void this.setMode(newVal === 'edit' ? 'edit' : 'chart', { silent: true });
     }
-
     if (name === 'editable') {
       this._renderHeader();
-      if (!this.editable && this._mode === 'edit') {
-        this._applyModeVisual('chart', { focus: false });
-      }
+      if (!this.editable && this._mode === 'edit') this._applyModeVisual('chart', { focus: false });
       return;
     }
-
     if (name === 'title') {
       this._title = newVal || '';
       this._renderHeader();
       return;
     }
-
-    if (name === 'subtitle') {
-      if (this._chartCfg) {
-        this._chartCfg = { ...this._chartCfg, subtitle: newVal || '' };
-        if (this.isConnected && this._mode === 'chart') this._mountChart();
-      }
+    if (name === 'subtitle' && this._chartCfg) {
+      this._chartCfg = { ...this._chartCfg, subtitle: newVal || '' };
+      if (this.isConnected && this._mode === 'chart') this._mountChart();
       return;
     }
-
     if (name === 'chart-label' || name === 'edit-label') {
       this._modeSwitch?.setOptions(this._getModeOptions());
       this._syncModeControl(this._mode);
       return;
     }
-
-    if (name === 'disabled') {
-      this._syncModeControl(this._mode);
-      return;
-    }
-
-    if (name === 'labels' || name === 'values' || name === 'colors') {
-      this._syncDeclarativeData();
-      if (this.isConnected && this._mode === 'chart') this._mountChart();
-    }
+    if (name === 'disabled') this._syncModeControl(this._mode);
   }
 
   /* ── Propiedades públicas ── */
@@ -964,8 +871,7 @@ export class QaChart extends HTMLElement {
     if (cfg.reason !== undefined) this._reason = cfg.reason;
     if (cfg.hasCustom !== undefined) this._hasCustom = Boolean(cfg.hasCustom);
     if (cfg.theme !== undefined) this.theme = cfg.theme;
-    if (cfg.height !== undefined) this.setColors({ height: cfg.height });
-    if (cfg.colors !== undefined) this.setColors(cfg.colors);
+    if (cfg.height !== undefined) this.setAttribute('height', String(cfg.height));
     if (cfg.modeLabels) {
       if (cfg.modeLabels.chart) this.setAttribute('chart-label', cfg.modeLabels.chart);
       if (cfg.modeLabels.edit) this.setAttribute('edit-label', cfg.modeLabels.edit);
@@ -1018,28 +924,8 @@ export class QaChart extends HTMLElement {
     }
   }
 
-  setColors(colors = {}) {
-    if (!colors) return;
-    const rest = {};
-    for (const [k, v] of Object.entries(colors)) {
-      if (k === 'tickColor' || k === 'gridColor' || k === 'titleColor' || k === 'subtitleColor') {
-        this._canvasThemeOverride[k] = v;
-      } else {
-        rest[k] = v;
-      }
-    }
-    applyColorMap(this, COLOR_PROP_MAP, rest);
-    if (this.isConnected && this._mode === 'chart' && this._chartCfg) {
-      this._mountChart();
-    }
-  }
-
   getChart() { return this._chartInst; }
   getCanvas() { return this._canvas; }
-
-  destroy() {
-    this._destroyChart();
-  }
 
   /* ── Internos: tema y canvas ── */
 
@@ -1050,10 +936,20 @@ export class QaChart extends HTMLElement {
     ];
   }
 
+  _onDestroy() {
+    this._destroyChart();
+  }
+
+  _syncHeight() {
+    const h = this.getAttribute('height');
+    if (h) this.style.setProperty('--ch-height', h);
+    else this.style.removeProperty('--ch-height');
+  }
+
   _syncTheme() {
     const t = this.theme;
     this._styles.setTheme(t);
-    this._modeSwitch?.setTheme(t);
+    if (this._modeSwitch) this._modeSwitch.theme = t;
     this._editWrap?.querySelectorAll('qa-button').forEach(b => { b.theme = t; });
   }
 
@@ -1061,46 +957,13 @@ export class QaChart extends HTMLElement {
     const cs = getComputedStyle(this);
     const read = name => cs.getPropertyValue(name).trim();
     const dark = this.theme === 'dark';
-
     return {
       bgColor: read('--ch-chart-bg') || read('--_ch-chart-bg') || (dark ? '#18181b' : '#ffffff'),
-      titleColor: this._canvasThemeOverride.titleColor || read('--ch-color') || read('--_ch-color') || (dark ? '#f3f4f6' : '#111827'),
-      subtitleColor: this._canvasThemeOverride.subtitleColor || read('--ch-muted') || read('--_ch-muted') || (dark ? '#9ca3af' : '#4b5563'),
-      tickColor: this._canvasThemeOverride.tickColor || (dark ? '#cbd5e1' : undefined),
-      gridColor: this._canvasThemeOverride.gridColor || (dark ? 'rgba(148, 163, 184, 0.16)' : undefined)
+      titleColor: read('--ch-color') || read('--_ch-color') || (dark ? '#f3f4f6' : '#111827'),
+      subtitleColor: read('--ch-muted') || read('--_ch-muted') || (dark ? '#9ca3af' : '#4b5563'),
+      tickColor: dark ? '#cbd5e1' : undefined,
+      gridColor: dark ? 'rgba(148, 163, 184, 0.16)' : undefined
     };
-  }
-
-  _syncDeclarativeData() {
-    if (this._chartCfg) return;
-    const labels = parseListAttr(this.getAttribute('labels'), false);
-    const values = parseListAttr(this.getAttribute('values'), true);
-    if (!labels.length && !values.length) return;
-    const colors = parseListAttr(this.getAttribute('colors'), false);
-
-    if (this._type === 'bar') {
-      this._chartCfg = {
-        type: 'bar',
-        labels,
-        values,
-        colors,
-        title: this.editable ? '' : this._title
-      };
-    } else {
-      this._chartCfg = {
-        type: 'line',
-        labels,
-        datasets: [{
-          label: this._title || 'Serie',
-          data: values,
-          borderColor: colors[0] || this.getAttribute('accent') || '#2563eb',
-          tension: 0.2,
-          borderWidth: 2
-        }],
-        title: this.editable ? '' : this._title,
-        subtitle: this.getAttribute('subtitle') || ''
-      };
-    }
   }
 
   /* ── Internos: header y switch heredado ── */
@@ -1108,7 +971,6 @@ export class QaChart extends HTMLElement {
   _renderHeader() {
     const showHead = Boolean(this.editable || this._title || this._badge || this._customBadge);
     this._head.classList.toggle('hidden', !showHead);
-
     this._titleEl.textContent = this._title || '';
     this._titleEl.title = this._title || '';
 
@@ -1130,7 +992,7 @@ export class QaChart extends HTMLElement {
     }
 
     this._modeWrap.classList.toggle('hidden', !this.editable);
-    this._modeSwitch?.el.setAttribute('aria-label', `Modo de vista para ${this._title || 'gráfico'}`);
+    this._modeSwitch?.setAttribute('aria-label', `Modo de vista para ${this._title || 'gráfico'}`);
     this._syncModeControl(this._mode);
   }
 
@@ -1364,24 +1226,13 @@ export class QaChart extends HTMLElement {
       return false;
     }
     if (!st.changed) {
-      const prev = this._mode;
-      this._applyModeVisual('chart', { focus: false });
-      this._reflectModeAttr();
-      if (prev !== 'chart') this._emitModeChange('chart', prev);
+      this.setMode('chart');
       return true;
     }
 
-    this.dispatchEvent(new CustomEvent('apply', {
-      bubbles: true,
-      composed: true,
-      detail: st
-    }));
-
+    this.dispatchEvent(new CustomEvent('apply', { bubbles: true, composed: true, detail: st }));
     if (typeof this._callbacks.onApply !== 'function') {
-      const prev = this._mode;
-      this._applyModeVisual('chart', { focus: false });
-      this._reflectModeAttr();
-      if (prev !== 'chart') this._emitModeChange('chart', prev);
+      this.setMode('chart');
       return true;
     }
 
@@ -1389,21 +1240,12 @@ export class QaChart extends HTMLElement {
     this._setError('');
     try {
       const res = await this._callbacks.onApply(st);
-      if (res === false) {
+      if (res === false || (typeof res === 'string' && res)) {
+        if (typeof res === 'string') this._setError(res);
         this._syncModeControl('edit');
         return false;
       }
-      if (typeof res === 'string' && res) {
-        this._setError(res);
-        this._syncModeControl('edit');
-        return false;
-      }
-      if (this.isConnected && this._mode === 'edit') {
-        const prev = this._mode;
-        this._applyModeVisual('chart', { focus: false });
-        this._reflectModeAttr();
-        this._emitModeChange('chart', prev);
-      }
+      if (this.isConnected && this._mode === 'edit') this.setMode('chart');
       return true;
     } finally {
       this._busy = false;
@@ -1413,16 +1255,11 @@ export class QaChart extends HTMLElement {
   async _handleReset() {
     if (this._busy) return;
     this.dispatchEvent(new CustomEvent('reset', { bubbles: true, composed: true }));
-
     if (typeof this._callbacks.onReset !== 'function') {
       this._resetFormInputsToInitial();
-      const prev = this._mode;
-      this._applyModeVisual('chart', { focus: false });
-      this._reflectModeAttr();
-      if (prev !== 'chart') this._emitModeChange('chart', prev);
+      this.setMode('chart');
       return;
     }
-
     this._busy = true;
     this._setError('');
     try {
@@ -1434,13 +1271,7 @@ export class QaChart extends HTMLElement {
 
   async _handleModeSwitchRequest(nextMode) {
     if (nextMode === this._mode) return;
-    if (nextMode === 'edit') {
-      const prev = this._mode;
-      this._applyModeVisual('edit', { focus: true });
-      this._reflectModeAttr();
-      this._emitModeChange('edit', prev);
-      return;
-    }
+    if (nextMode === 'edit') return void this.setMode('edit');
     const ok = await this._handleApply();
     if (!ok) this._syncModeControl('edit');
   }
@@ -1524,48 +1355,25 @@ if (!customElements.get(TAG_NAME)) {
  * 6 · Fábricas JS (compatibles con <qa-chart>, contenedores y <canvas>)
  * ══════════════════════════════════════════════════════════════════════ */
 
-function makeController(el, mountedInside) {
-  return {
-    el,
-    setMode: (m, opts) => el.setMode(m, opts),
-    setChart: c => el.setChart(c),
-    setTheme: next => { el.theme = next; },
-    setColors: map => el.setColors(map),
-    getChart: () => el.getChart(),
-    destroy() {
-      el.destroy();
-      if (mountedInside) el.remove();
-    }
-  };
-}
-
 export function createChart(target = null, cfg = {}) {
-  const { el, mountedInside, notFound } = resolveHostElement(target, TAG_NAME);
-  if (notFound) return null;
+  const el = setupFactory(target, TAG_NAME);
+  if (!el) return null;
   el.configure(cfg);
-  return makeController(el, mountedInside);
+  return el;
 }
 
 export function createLineChart(target, cfg = {}) {
-  if (target instanceof HTMLCanvasElement) {
-    return renderLineOnCanvas(target, cfg);
-  }
+  if (target instanceof HTMLCanvasElement) return renderLineOnCanvas(target, cfg);
   return createChart(target, { type: 'line', editable: false, chart: cfg });
 }
 
 export function createBarChart(target, cfg = {}) {
-  if (target instanceof HTMLCanvasElement) {
-    return renderBarOnCanvas(target, cfg);
-  }
+  if (target instanceof HTMLCanvasElement) return renderBarOnCanvas(target, cfg);
   return createChart(target, { type: 'bar', editable: false, chart: cfg });
 }
 
 export function createEditableLineChart(target = null, cfg = {}) {
-  return createChart(target, {
-    ...cfg,
-    type: 'line',
-    editable: true
-  });
+  return createChart(target, { ...cfg, type: 'line', editable: true });
 }
 
 export const chartToPng = (canvasOrEl, chart) => {

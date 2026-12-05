@@ -1,26 +1,6 @@
-// src/app.js — la aplicación: arranque, flujo del proyecto y coordinación.
-//
-// Es el módulo de entrada (lo carga qa-metricas.html). No implementa lógica de
-// negocio: coordina lo que ya saben hacer los demás módulos.
-//
-// CAPA: aplicación (src/). Los componentes se usan SIEMPRE a través de su capa
-// de composición (js/app.js); nunca se importa de components/, charts/ o runner/.
-//
-//   1 · Datos       — carga y recarga del CSV/.md del par activo.
-//   2 · Proyecto    — pares x-us-yy: detección y selección.
-//   3 · Ruta        — ruta explícita del proyecto, bloqueo y config.json.
-//   4 · Eventos     — cableado de la página.
-//   5 · Arranque    — carga config, hidrata la ruta guardada y arranca.
-//
-// La consola de pytest NO vive aquí: es un componente autónomo en runner/,
-// ya mezclado con UI en js/app.js. Este módulo solo le entrega el contexto de
-// dominio y los callbacks de la aplicación.
-//
-//   src/app.js ──► src/{core,domain,views,editor,export}.js
-//                  js/app.js
-
+// En src/app.js — bloque de imports y variables de módulo completo
 import {
-  CFG, state, $, escapeHtml, SKIP_DIRS, PAIR_RE, loadConfig, rgb
+  CFG, state, SKIP_DIRS, PAIR_RE, loadConfig, rgb
 } from './core.js';
 import {
   analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
@@ -31,19 +11,22 @@ import {
 } from './domain.js';
 import {
   render, showTab, onTabShow, iniciarDetalle,
-  refrescarListaTests, seleccionarTest, moverTest, initDetalle, drawGlobalCharts,
-  destroyAllCharts, openExportDialog, openAddTestDialog, setDocViewMode,
-  sincronizarVistaDesdeMd, guardarMdActualizado
+  refrescarListaTests, seleccionarTest, moverTest, drawGlobalCharts,
+  destroyAllCharts, openExportDialog, openAddTestDialog,
+  sincronizarVistaDesdeMd, guardarMdActualizado, notificarMdGuardado,
+  guardarDocCampoEnInforme, guardarNotaEnInforme,
+  onSheetInlineEditorToggle, onSheetMetricToggle, onSheetMetricAction,
+  actualizarEstadoDiagnostico, cerrarEditorDiagnostico, renderCodeReportPanel
 } from './views.js';
 import {
-  initEditors, getEditorsScroll, restoreEditorsScroll,
-  renderEditorForCurrentTest, autoLoadCodeForCurrentTest,
-  reloadCleanEditorFiles, collectTestsCode, addTestToPyFile, removeTestFromPyFile,
-  renderMdEditorForCurrentTest
+  initWorkspace, resetWorkspace, flushWorkspaceMdSync,
+  getWorkspaceScroll, restoreWorkspaceScroll, hasUnsavedWorkspaceChanges,
+  autoLoadCodeForCurrentTest, reloadCleanEditorFiles,
+  collectTestsCode, addTestToPyFile, removeTestFromPyFile
 } from './editor.js';
 import { buildPDF, buildMarkdown } from './export.js';
 import {
-  createSegmentedSwitch, showToast, copiarAlPortapapeles
+  $, escapeHtml, createSegmentedSwitch, showToast, copiarAlPortapapeles
 } from '../components/index.js';
 import {
   createProjectRoute,
@@ -61,8 +44,6 @@ const csvDynamicTyping = col => !TEXT_CSV_COLS.has(col);
 let projectRouteCtrl = null;
 let runnerCtrl = null;
 let refModeSwitch = null;
-let docViewSwitch = null;
-let mdSyncTimer = null;
 
 /* ══════════════════════════════════════════════════════════════════════
  * 1 · Datos del par activo: carga y recarga
@@ -80,17 +61,6 @@ function parseCsvAsync(csvText) {
   });
 }
 
-/** Reinicia el estado de los editores. `clearFiles` vacía además la caché de archivos abiertos. */
-function resetEditor({ clearFiles = true } = {}) {
-  if (clearFiles) state.editor.files.clear();
-  state.editor.activeKey = null;
-  state.editor.range = null;
-  state.editor.resolution = null;
-  state.editor.diff = false;
-  state.mdEditor.range = null;
-  state.mdEditor.diff = false;
-}
-
 /** Refleja en la etiqueta el estado de carga del par activo. */
 function setPairStatus(pair) {
   $('pairStatus').textContent = pair.mdHandle ? '✔ CSV + MD cargados' : '✔ CSV cargado (sin .md)';
@@ -101,6 +71,7 @@ function setPairStatus(pair) {
  * Recarga CSV, MD y archivos limpios del editor desde disco sin reiniciar
  * pestañas, filtros, test seleccionado, filas expandidas, scroll ni consola.
  */
+// En src/app.js — actualizarDatosSinReiniciar() completo
 async function actualizarDatosSinReiniciar() {
   const { dirHandle } = getProjectRouteState();
   if (!dirHandle && !state.pairs.activeKey) {
@@ -113,8 +84,7 @@ async function actualizarDatosSinReiniciar() {
   const prevTab = state.ui.tab;
   const prevTestName = state.report.data?.tests?.[state.ui.testIdx]?.name || null;
   const prevExpanded = new Set(state.ui.expandedTests);
-  const prevReportScroll = $('paneReport')?.scrollTop || 0;
-  const prevEditorScrolls = getEditorsScroll();
+  const prevScroll = getWorkspaceScroll();
 
   try {
     if (dirHandle) {
@@ -165,10 +135,7 @@ async function actualizarDatosSinReiniciar() {
     await refrescarListaTests(true, true);
     if (prevTab === 'detalle') {
       drawGlobalCharts();
-      requestAnimationFrame(() => {
-        if ($('paneReport')) $('paneReport').scrollTop = prevReportScroll;
-        restoreEditorsScroll(prevEditorScrolls);
-      });
+      requestAnimationFrame(() => restoreWorkspaceScroll(prevScroll));
     }
 
     syncRunner(false);
@@ -279,11 +246,12 @@ async function analizarParCsv(pair) {
 }
 
 /** Carga el .md y el .csv del par activo y genera el informe. */
+// En src/app.js — cargarParActivo(), alDesconectarProyecto() y alConectarProyecto() completos
 async function cargarParActivo(key) {
   const pair = state.pairs.map.get(key);
   if (!pair || !pair.csvHandle) return;
   state.pairs.activeKey = key;
-  resetEditor({ clearFiles: false });
+  resetWorkspace({ clearFiles: false });
   resetRegistry();
   state.ui.chartEditCols.clear();
   state.ui.sessionAjustes.clear();
@@ -312,13 +280,7 @@ async function cargarParActivo(key) {
   }
 }
 
-/* ══════════════════════════════════════════════════════════════════════
- * 3 · Integración con la feature de ruta del proyecto (features/index.js)
- * ══════════════════════════════════════════════════════════════════════ */
-
 function alDesconectarProyecto() {
-  clearTimeout(mdSyncTimer);
-  mdSyncTimer = null;
   state.pairs.map.clear();
   state.pairs.activeKey = '';
   state.md.docs = {};
@@ -330,15 +292,14 @@ function alDesconectarProyecto() {
   state.md.dirty = false;
   extraerRutaDocumentoMd('');
   resetRegistry();
-  resetEditor();
+  resetWorkspace({ clearFiles: true });
   state.ui.chartEditCols.clear();
   state.ui.sessionAjustes.clear();
   state.ui.heatmapTableState = { sections: {}, inactive: {} };
   state.ui.detailTableState = { sections: {}, inactive: {} };
   state.report.data = null;
   destroyAllCharts();
-  renderEditorForCurrentTest();
-  renderMdEditorForCurrentTest();
+  renderCodeReportPanel();
   $('pairSelectorWrap').classList.add('hidden');
   $('res').classList.add('hidden');
   $('err').textContent = '';
@@ -346,7 +307,7 @@ function alDesconectarProyecto() {
 }
 
 async function alConectarProyecto({ dirHandle }) {
-  resetEditor();
+  resetWorkspace({ clearFiles: true });
   await cargarCarpetaPares(dirHandle);
   if (state.report.data && state.ui.tab === 'detalle') {
     await autoLoadCodeForCurrentTest(true);
@@ -507,26 +468,8 @@ async function eliminarTestSeleccionado() {
  * 4 · Cableado de los eventos de la página
  * ══════════════════════════════════════════════════════════════════════ */
 
+// En src/app.js — bindEvents() e initApp() completos
 function bindEvents() {
-  // Sincronización en vivo desde el editor .md hacia toda la página
-  const runMdLiveSync = () => {
-    sincronizarVistaDesdeMd();
-    syncRunner(false);
-  };
-  const scheduleMdLiveSync = () => {
-    clearTimeout(mdSyncTimer);
-    mdSyncTimer = setTimeout(() => {
-      mdSyncTimer = null;
-      runMdLiveSync();
-    }, 180);
-  };
-  const flushMdLiveSync = (force = false) => {
-    const hadPending = mdSyncTimer !== null;
-    clearTimeout(mdSyncTimer);
-    mdSyncTimer = null;
-    if (hadPending || force) runMdLiveSync();
-  };
-
   // Feature: ruta del proyecto (<qa-project-route>)
   projectRouteCtrl = createProjectRoute('projectRoute', {
     theme: 'light',
@@ -559,6 +502,30 @@ function bindEvents() {
     runnerCtrl?.toggle();
   });
 
+  // Feature: espacio de trabajo del test (<qa-workspace>: ficha + editor .md + editor .py)
+  initWorkspace({
+    onMdSync: () => {
+      sincronizarVistaDesdeMd();
+      syncRunner(false);
+    },
+    onMdSaved: res => {
+      if (res.source === 'editor') {
+        notificarMdGuardado(res);
+      }
+    },
+    onFieldSave: ({ fieldId, value }) => guardarDocCampoEnInforme(fieldId, value),
+    onFieldToggle: detail => onSheetInlineEditorToggle(detail),
+    onNoteSave: ({ value }) => guardarNotaEnInforme(value),
+    onNoteToggle: detail => onSheetInlineEditorToggle(detail),
+    onTableToggle: detail => onSheetMetricToggle(detail),
+    onTableAction: detail => onSheetMetricAction(detail),
+    onTableEditSave: (col, _colKey, value) => {
+      const m = state.report.data?.tests?.[state.ui.testIdx]?.metrics?.[col];
+      if (m) actualizarEstadoDiagnostico(col, !m.ignored, value);
+    },
+    onTableEditCancel: () => cerrarEditorDiagnostico()
+  });
+
   $('pairSelect').addEventListener('change', e => cargarParActivo(e.target.value));
 
   // Switch de referencia (Mediana / Promedio) — declarado en HTML
@@ -575,26 +542,6 @@ function bindEvents() {
     }
   });
 
-  // Switch flotante del panel izquierdo (Ficha / Editor .md) — declarado en HTML
-  docViewSwitch = createSegmentedSwitch('segDocViewMode', {
-    value: state.ui.docViewMode,
-    onChange: nextMode => {
-      flushMdLiveSync();
-      setDocViewMode(nextMode);
-    }
-  });
-
-  // Inicializar ambos componentes <qa-editor> (código .py y documentación .md)
-  initEditors({
-    onBeforeMdModeChange: () => flushMdLiveSync(),
-    onMdInput: () => scheduleMdLiveSync(),
-    onMdBlur: () => flushMdLiveSync(),
-    onMdSave: async () => {
-      flushMdLiveSync();
-      await guardarMdActualizado();
-    }
-  });
-
   // Exportación: menú previo de selección y opción 1 a 1
   const esperarDescarga = () => new Promise(resolve => setTimeout(resolve, 150));
 
@@ -604,7 +551,7 @@ function bindEvents() {
 
     btn.addEventListener('click', () => {
       if (!state.report.data) return;
-      flushMdLiveSync();
+      flushWorkspaceMdSync();
 
       openExportDialog(format, ({ mode, indices, includeCharts, includeCode, separateReports }) => {
         const R = state.report.data;
@@ -666,49 +613,22 @@ function bindEvents() {
   });
 
   // Navegación del selector de vista / test y alta/baja de tests
-  $('codeTestSel').addEventListener('change', async () => { flushMdLiveSync(); await seleccionarTest(); syncRunner(false); });
-  $('btnPrevTest').addEventListener('click', async () => { flushMdLiveSync(); await moverTest(-1); syncRunner(false); });
-  $('btnNextTest').addEventListener('click', async () => { flushMdLiveSync(); await moverTest(1); syncRunner(false); });
+  $('codeTestSel').addEventListener('change', async () => { flushWorkspaceMdSync(); await seleccionarTest(); syncRunner(false); });
+  $('btnPrevTest').addEventListener('click', async () => { flushWorkspaceMdSync(); await moverTest(-1); syncRunner(false); });
+  $('btnNextTest').addEventListener('click', async () => { flushWorkspaceMdSync(); await moverTest(1); syncRunner(false); });
   $('btnAddTest').addEventListener('click', () => {
     if (!state.pairs.activeKey) return;
-    flushMdLiveSync();
+    flushWorkspaceMdSync();
     openAddTestDialog({ usHint: inferUsMarker() }, spec => anadirNuevoTest(spec));
   });
   $('btnDeleteTest').addEventListener('click', async () => {
-    flushMdLiveSync();
+    flushWorkspaceMdSync();
     await eliminarTestSeleccionado();
   });
 
-  // Resize del panel dividido (CSS Grid)
-  const handle = $('splitHandle');
-  if (handle) {
-    let dragging = false;
-    handle.addEventListener('mousedown', () => {
-      dragging = true;
-      handle.classList.add('dragging');
-      document.body.style.cursor = 'col-resize';
-      document.body.style.userSelect = 'none';
-    });
-    window.addEventListener('mousemove', e => {
-      if (!dragging) return;
-      const wrap = $('splitWrap');
-      const rect = wrap.getBoundingClientRect();
-      const pct = Math.max(25, Math.min(72, ((e.clientX - rect.left) / rect.width) * 100));
-      wrap.style.gridTemplateColumns = `minmax(300px, ${pct.toFixed(1)}%) 8px minmax(320px, 1fr)`;
-    });
-    window.addEventListener('mouseup', () => {
-      if (!dragging) return;
-      dragging = false;
-      handle.classList.remove('dragging');
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-    });
-  }
-
   // Aviso al salir con cambios sin guardar
   window.addEventListener('beforeunload', e => {
-    const hasUnsavedCode = [...state.editor.files.values()].some(f => f.content !== f.savedContent);
-    if (hasUnsavedCode || state.md.dirty) {
+    if (hasUnsavedWorkspaceChanges()) {
       e.preventDefault();
       e.returnValue = '';
     }
@@ -769,7 +689,6 @@ function syncRunner(resetPairDefaults = false) {
 
 async function initApp() {
   bindEvents();
-  initDetalle();
   onTabShow('resumen', () => syncRunner(false));
   onTabShow('detalle', () => syncRunner(false));
 

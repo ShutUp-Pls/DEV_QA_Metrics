@@ -1,15 +1,4 @@
 // components/common.js — NEXO COMÚN de components/ (0 imports).
-//
-// Coordina a todos los componentes de la carpeta entregando:
-//   1 · Utilidades DOM/texto compartidas ($, escapeHtml, resolveHostElement)
-//   2 · Gestión de estilos y temas (createStyleManager, getThemeAttr, setThemeAttr, setElementVisible, applyStyleAttr, syncStyleAttrs, applyColorMap)
-//   3 · Servicios globales de interfaz (showToast, descargarBlob, copiarAlPortapapeles)
-
-export const THEMES_CSS_URL = new URL('./themes.css', import.meta.url).href;
-
-/* ══════════════════════════════════════════════════════════════════════
- * 1 · Utilidades compartidas entre componentes
- * ══════════════════════════════════════════════════════════════════════ */
 
 export const $ = id => document.getElementById(id);
 
@@ -17,22 +6,14 @@ export const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, m => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 }[m]));
 
-/**
- * Resuelve o monta un Custom Element en una fábrica `create*(target, cfg)`.
- *  - Si `target` ya es el elemento `tagName` (o su ID), lo reutiliza.
- *  - Si `target` es otro contenedor, monta el elemento dentro.
- *  - Si `target` es null/undefined, crea un elemento desacoplado listo para insertar.
- */
 export function resolveHostElement(target, tagName) {
   const host = typeof target === 'string' ? $(target) : target;
   if (typeof target === 'string' && !host) {
     return { host: null, el: null, mountedInside: false, notFound: true };
   }
-
   if (host && host.tagName === tagName.toUpperCase()) {
     return { host, el: host, mountedInside: false, notFound: false };
   }
-
   const el = document.createElement(tagName);
   let mountedInside = false;
   if (host) {
@@ -43,23 +24,38 @@ export function resolveHostElement(target, tagName) {
   return { host, el, mountedInside, notFound: false };
 }
 
-/* ══════════════════════════════════════════════════════════════════════
- * 2 · Gestor de estilos por tema y mapeo de tokens CSS
- * ══════════════════════════════════════════════════════════════════════ */
+/**
+ * Hidrata o monta un Custom Element, enlaza sus listeners y adjunta `el.destroy()`.
+ * Limpia automáticamente listeners previos si el mismo `host` se re-hidrata.
+ */
+export function setupFactory(target, tagName, events = {}, registry = null) {
+  const { host, el, mountedInside, notFound } = resolveHostElement(target, tagName);
+  if (notFound) return null;
 
-/** Normaliza el nombre del tema (`''` o `'default'` → `'default'`). */
-export function normalizeTheme(raw) {
-  const val = String(raw ?? '').trim();
-  return val || 'default';
+  if (host && registry) registry.get(host)?.();
+
+  const bound = Object.entries(events).filter(([, fn]) => typeof fn === 'function');
+  for (const [ev, fn] of bound) el.addEventListener(ev, fn);
+
+  const cleanup = () => {
+    for (const [ev, fn] of bound) el.removeEventListener(ev, fn);
+    if (mountedInside) el.remove();
+    if (host && registry?.get(host) === cleanup) registry.delete(host);
+  };
+  if (host && registry) registry.set(host, cleanup);
+
+  el.destroy = () => {
+    el._onDestroy?.();
+    cleanup();
+  };
+  return el;
 }
 
-export function getThemeAttr(el, fallback = 'default') {
-  return el.getAttribute('theme') || fallback;
-}
+export const normalizeTheme = raw => String(raw ?? '').trim() || 'default';
+export const getThemeAttr = (el, fallback = 'default') => el.getAttribute('theme') || fallback;
 
 export function setThemeAttr(el, val) {
-  if (val && val !== 'default') el.setAttribute('theme', val);
-  else if (val === 'default') el.setAttribute('theme', 'default');
+  if (val) el.setAttribute('theme', val);
   else el.removeAttribute('theme');
 }
 
@@ -68,11 +64,6 @@ export function setElementVisible(el, visible) {
   el.classList.toggle('hidden', !visible);
 }
 
-/**
- * Inyecta el CSS propio del componente/feature dentro de su Shadow DOM
- * (que contiene tanto el modo `default` como los temas `light`/`dark`)
- * y notifica al cargar o cambiar de tema.
- */
 export function createStyleManager(shadowRoot, componentCssUrl, { onLoad = null } = {}) {
   let currentTheme = 'default';
 
@@ -90,48 +81,13 @@ export function createStyleManager(shadowRoot, componentCssUrl, { onLoad = null 
       const next = normalizeTheme(rawTheme);
       const prev = currentTheme;
       currentTheme = next;
-
-      if (prev !== next && typeof onLoad === 'function') {
-        onLoad(currentTheme);
-      }
+      if (prev !== next && typeof onLoad === 'function') onLoad(currentTheme);
     }
   };
 }
 
-/** Aplica un atributo HTML mapeado a una custom property CSS en el host. */
-export function applyStyleAttr(el, attrMap, attr, val) {
-  const cssVar = attrMap[attr];
-  if (!cssVar) return;
-  if (val == null || val === '') el.style.removeProperty(cssVar);
-  else el.style.setProperty(cssVar, String(val));
-}
-
-/** Sincroniza todos los atributos de estilo declarados en un host al conectarse. */
-export function syncStyleAttrs(el, attrMap) {
-  for (const attr of Object.keys(attrMap)) {
-    if (el.hasAttribute(attr)) {
-      applyStyleAttr(el, attrMap, attr, el.getAttribute(attr));
-    }
-  }
-}
-
-/** Aplica un diccionario de colores/tokens (`setColors()`) a un host. */
-export function applyColorMap(el, propMap, colors = {}) {
-  for (const [k, v] of Object.entries(colors || {})) {
-    const cssVar = k.startsWith('--') ? k : propMap[k];
-    if (!cssVar) continue;
-    if (v == null || v === '') el.style.removeProperty(cssVar);
-    else el.style.setProperty(cssVar, String(v));
-  }
-}
-
-/* ══════════════════════════════════════════════════════════════════════
- * 3 · Servicios globales de interfaz
- * ══════════════════════════════════════════════════════════════════════ */
-
 let toastTimer = null;
 
-/** Aviso efímero en la esquina inferior. `kind`: 'ok' | 'warn' | 'err'. */
 export function showToast(msg, kind = 'ok') {
   const el = $('toast');
   if (!el) return;
@@ -141,7 +97,6 @@ export function showToast(msg, kind = 'ok') {
   toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
 }
 
-/** Descarga un blob con el nombre indicado. */
 export function descargarBlob(blob, nombre) {
   const url = URL.createObjectURL(blob);
   const a = Object.assign(document.createElement('a'), { href: url, download: nombre });
@@ -151,7 +106,6 @@ export function descargarBlob(blob, nombre) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** Copia texto al portapapeles (con respaldo para navegadores sin API asíncrona). */
 export async function copiarAlPortapapeles(texto, mensaje = 'Copiado al portapapeles') {
   const s = texto == null ? '' : String(texto);
   if (!s) return showToast('Nada que copiar', 'warn');

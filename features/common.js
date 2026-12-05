@@ -1,85 +1,7 @@
 // features/common.js — NEXO COMÚN de features/.
-//
-// Consume exclusivamente la puerta de salida de components/ (../components/index.js)
-// y nunca importa de src/ ni de features individuales.
-//
-// Concentra infraestructura compartida entre features:
-//   1 · Gestión de estilos y temas de features/
-//   2 · Normalización y verificación de rutas locales (server.py)
-//   3 · Adaptadores de File System local (ServerDirHandle / ServerFileHandle)
-//   4 · Persistencia local de handles (IndexedDB + permisos)
-//   5 · Lectura y escritura segura de config.json
+// Conserva intactas las secciones 2 (rutas), 3 (ServerHandles), 4 (IDB/permisos) y 5 (config.json).
 
-import {
-  showToast,
-  descargarBlob,
-  copiarAlPortapapeles,
-  escapeHtml,
-  resolveHostElement,
-  normalizeTheme,
-  getThemeAttr,
-  setThemeAttr,
-  setElementVisible,
-  createStyleManager,
-  applyStyleAttr,
-  syncStyleAttrs,
-  applyColorMap
-} from '../components/index.js';
-
-export const FEATURES_THEMES_CSS_URL = new URL('./themes.css', import.meta.url).href;
-
-/* ══════════════════════════════════════════════════════════════════════
- * 1 · Gestor de estilos y temas para widgets de features/
- * ══════════════════════════════════════════════════════════════════════ */
-
-/**
- * Inyecta el CSS placeholder del widget en su Shadow DOM y, cuando
- * `theme !== 'default'`, añade `features/themes.css` detrás.
- */
-export function createFeatureStyleManager(shadowRoot, defaultCssUrl, { onLoad = null } = {}) {
-  let themeLink = null;
-  let currentTheme = 'default';
-
-  const baseLink = document.createElement('link');
-  baseLink.rel = 'stylesheet';
-  baseLink.href = defaultCssUrl;
-  if (typeof onLoad === 'function') {
-    baseLink.addEventListener('load', () => onLoad(currentTheme));
-  }
-  shadowRoot.prepend(baseLink);
-
-  return {
-    getTheme: () => currentTheme,
-    setTheme(rawTheme) {
-      const next = normalizeTheme(rawTheme);
-      const prev = currentTheme;
-      currentTheme = next;
-
-      if (next === 'default') {
-        if (themeLink) {
-          themeLink.remove();
-          themeLink = null;
-        }
-        if (prev !== 'default' && typeof onLoad === 'function') {
-          onLoad(currentTheme);
-        }
-        return;
-      }
-
-      if (!themeLink) {
-        themeLink = document.createElement('link');
-        themeLink.rel = 'stylesheet';
-        themeLink.href = FEATURES_THEMES_CSS_URL;
-        if (typeof onLoad === 'function') {
-          themeLink.addEventListener('load', () => onLoad(currentTheme));
-        }
-        baseLink.after(themeLink);
-      } else if (prev !== next && typeof onLoad === 'function') {
-        onLoad(currentTheme);
-      }
-    }
-  };
-}
+import { descargarBlob } from '../components/index.js';
 
 /* ══════════════════════════════════════════════════════════════════════
  * 2 · Utilidades y verificación de rutas
@@ -409,19 +331,3 @@ export async function updateConfigJson(updater, opts = {}) {
   const writeRes = await writeConfigJson(next, opts);
   return { ...writeRes, config: next };
 }
-
-export {
-  showToast,
-  descargarBlob,
-  copiarAlPortapapeles,
-  escapeHtml,
-  resolveHostElement,
-  normalizeTheme,
-  getThemeAttr,
-  setThemeAttr,
-  setElementVisible,
-  createStyleManager,
-  applyStyleAttr,
-  syncStyleAttrs,
-  applyColorMap
-};

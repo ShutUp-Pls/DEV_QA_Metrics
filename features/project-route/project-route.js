@@ -6,15 +6,8 @@
 //   · Nunca importa de src/, de features/index.js ni de otras features.
 //   · Administra el estado global `projectRoute` en ../interactions.js.
 
+// Imports y constantes de features/project-route/project-route.js
 import {
-  createStyleManager,
-  resolveHostElement,
-  getThemeAttr,
-  setThemeAttr,
-  setElementVisible,
-  applyStyleAttr,
-  syncStyleAttrs,
-  applyColorMap,
   cleanInputPath,
   extractDefaultProjectRoute,
   verifyDirectoryPath,
@@ -23,8 +16,7 @@ import {
   IDB,
   ensurePermission,
   readConfigJson,
-  updateConfigJson,
-  showToast
+  updateConfigJson
 } from '../common.js';
 import {
   PROJECT_ROUTE_INITIAL_STATE,
@@ -34,49 +26,25 @@ import {
   bindFeatureController,
   unbindFeatureController
 } from '../interactions.js';
-import '../../components/index.js';
+import {
+  createStyleManager,
+  setupFactory,
+  getThemeAttr,
+  setThemeAttr,
+  setElementVisible,
+  showToast
+} from '../../components/index.js';
 
 const TAG_NAME = 'qa-project-route';
 const FEATURE_NAME = 'projectRoute';
 const CSS_URL = new URL('./project-route.css', import.meta.url).href;
-
-const STYLE_ATTR_MAP = {
-  bg: '--pr-bg',
-  color: '--pr-color',
-  'border-color': '--pr-border',
-  'box-bg': '--pr-box-bg',
-  'connected-bg': '--pr-connected-bg',
-  'connected-border': '--pr-connected-border',
-  accent: '--pr-pri',
-  radius: '--pr-radius'
-};
-
-const COLOR_PROP_MAP = {
-  bg: '--pr-bg',
-  color: '--pr-color',
-  border: '--pr-border',
-  borderColor: '--pr-border',
-  boxBg: '--pr-box-bg',
-  connectedBg: '--pr-connected-bg',
-  connectedBorder: '--pr-connected-border',
-  inputBg: '--pr-input-bg',
-  bannerBg: '--pr-banner-bg',
-  bannerBorder: '--pr-banner-bd',
-  bannerColor: '--pr-banner-color',
-  accent: '--pr-pri',
-  radius: '--pr-radius'
-};
-
 const controllers = new WeakMap();
 
 registerFeatureState(FEATURE_NAME, PROJECT_ROUTE_INITIAL_STATE);
 
 export class QaProjectRoute extends HTMLElement {
   static get observedAttributes() {
-    return [
-      'theme', 'placeholder', 'show-refresh', 'auto-hydrate', 'disabled',
-      ...Object.keys(STYLE_ATTR_MAP)
-    ];
+    return ['theme', 'placeholder', 'show-refresh', 'auto-hydrate', 'disabled'];
   }
 
   constructor() {
@@ -163,61 +131,30 @@ export class QaProjectRoute extends HTMLElement {
     this._btnRefresh = q('btnRefresh');
     this._btnToggleLock = q('btnToggleLock');
 
-    this._featureApi = {
-      el: this,
-      getState: () => this.getState(),
-      hydrateFromConfig: () => this.hydrateFromConfig(),
-      connectPath: raw => this.connectPath(raw),
-      selectDirectory: () => this.selectDirectory(),
-      toggleLock: () => this.toggleLock(),
-      clearDefaultRoute: () => this.clearDefaultRoute(),
-      resumeDefaultRoute: () => this.resumeDefaultRoute(),
-      disconnect: opts => this.disconnect(opts),
-      setRefreshing: flag => this.setRefreshing(flag)
-    };
-
     this._bindEvents();
   }
 
   connectedCallback() {
     this._syncTheme();
-    syncStyleAttrs(this, STYLE_ATTR_MAP);
     this._syncPlaceholder();
     this._syncShowRefresh();
     this._renderUI();
-    bindFeatureController(FEATURE_NAME, this._featureApi);
-
+    bindFeatureController(FEATURE_NAME, this);
     if (this.hasAttribute('auto-hydrate') && !this._hydrated) {
       this.hydrateFromConfig();
     }
   }
 
   disconnectedCallback() {
-    unbindFeatureController(FEATURE_NAME, this._featureApi);
+    unbindFeatureController(FEATURE_NAME, this);
   }
 
   attributeChangedCallback(name, oldVal, newVal) {
     if (oldVal === newVal) return;
-
-    if (name === 'theme') {
-      this._syncTheme();
-      return;
-    }
-    if (name in STYLE_ATTR_MAP) {
-      applyStyleAttr(this, STYLE_ATTR_MAP, name, newVal);
-      return;
-    }
-    if (name === 'placeholder') {
-      this._syncPlaceholder();
-      return;
-    }
-    if (name === 'show-refresh') {
-      this._syncShowRefresh();
-      return;
-    }
-    if (name === 'disabled') {
-      this._renderUI();
-    }
+    if (name === 'theme') return void this._syncTheme();
+    if (name === 'placeholder') return void this._syncPlaceholder();
+    if (name === 'show-refresh') return void this._syncShowRefresh();
+    if (name === 'disabled') this._renderUI();
   }
 
   /* ── Propiedades estándar ── */
@@ -244,10 +181,6 @@ export class QaProjectRoute extends HTMLElement {
 
   getState() {
     return getFeatureState(FEATURE_NAME);
-  }
-
-  setColors(colors = {}) {
-    applyColorMap(this, COLOR_PROP_MAP, colors);
   }
 
   setVisible(visible) {
@@ -752,64 +685,30 @@ export function getProjectRouteState() {
   return getFeatureState(FEATURE_NAME);
 }
 
-/** Fábrica JS para montar o hidratar `<qa-project-route>`. */
+// Fábrica createProjectRoute simplificada
 export function createProjectRoute(target = null, {
   theme,
   placeholder,
   showRefresh,
   disabled,
-  colors,
   onConnect = null,
   onDisconnect = null,
   onRefresh = null,
   onLockChange = null,
   onConfigChange = null
 } = {}) {
-  const { host, el, mountedInside, notFound } = resolveHostElement(target, TAG_NAME);
-  if (notFound) return null;
-
-  if (host) controllers.get(host)?.destroy();
+  const el = setupFactory(target, TAG_NAME, {
+    'project-connect': onConnect ? e => onConnect(e.detail) : null,
+    'project-disconnect': onDisconnect ? e => onDisconnect(e.detail) : null,
+    'project-refresh': onRefresh ? e => onRefresh(e.detail) : null,
+    'project-lock-change': onLockChange ? e => onLockChange(e.detail) : null,
+    'project-config-change': onConfigChange ? e => onConfigChange(e.detail) : null
+  }, controllers);
+  if (!el) return null;
 
   if (theme !== undefined) el.theme = theme;
   if (placeholder !== undefined) el.setAttribute('placeholder', String(placeholder));
   if (showRefresh !== undefined) el.showRefresh = Boolean(showRefresh);
   if (disabled !== undefined) el.disabled = Boolean(disabled);
-  if (colors) el.setColors(colors);
-
-  const listeners = [];
-  const bind = (ev, fn) => {
-    if (typeof fn !== 'function') return;
-    el.addEventListener(ev, fn);
-    listeners.push([ev, fn]);
-  };
-
-  if (onConnect) bind('project-connect', e => onConnect(e.detail));
-  if (onDisconnect) bind('project-disconnect', e => onDisconnect(e.detail));
-  if (onRefresh) bind('project-refresh', e => onRefresh(e.detail));
-  if (onLockChange) bind('project-lock-change', e => onLockChange(e.detail));
-  if (onConfigChange) bind('project-config-change', e => onConfigChange(e.detail));
-
-  const ctrl = {
-    el,
-    getState: () => el.getState(),
-    hydrateFromConfig: () => el.hydrateFromConfig(),
-    connectPath: (raw, opts) => el.connectPath(raw, opts),
-    selectDirectory: () => el.selectDirectory(),
-    toggleLock: () => el.toggleLock(),
-    clearDefaultRoute: () => el.clearDefaultRoute(),
-    resumeDefaultRoute: () => el.resumeDefaultRoute(),
-    disconnect: opts => el.disconnect(opts),
-    setRefreshing: flag => el.setRefreshing(flag),
-    setTheme: next => { el.theme = next; },
-    setColors: map => el.setColors(map),
-    setVisible: flag => el.setVisible(flag),
-    destroy() {
-      for (const [ev, fn] of listeners) el.removeEventListener(ev, fn);
-      if (mountedInside) el.remove();
-      if (host && controllers.get(host) === ctrl) controllers.delete(host);
-    }
-  };
-
-  if (host) controllers.set(host, ctrl);
-  return ctrl;
+  return el;
 }

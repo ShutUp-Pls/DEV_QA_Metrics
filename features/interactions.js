@@ -1,15 +1,4 @@
-// features/interactions.js — ESTADO GLOBAL E INTERACCIONES ENTRE FEATURES (0 imports).
-//
-// Responsabilidades:
-//   1 · Administrar el estado global de cada feature montada o registrada.
-//   2 · Declarar y ejecutar interacciones entre features (el estado de la feature 1
-//       evoca cambios de estado o acciones sobre la feature 2) sin acoplarlas
-//       directamente entre sí ni crear dependencias circulares.
-//   3 · Exponer selectores y conectores semánticos (ej. disponibilidad de ruta).
-
-/* ══════════════════════════════════════════════════════════════════════
- * 1 · Estados globales iniciales y almacenes internos
- * ══════════════════════════════════════════════════════════════════════ */
+// features/interactions.js — Estado global e interacciones entre features (0 imports).
 
 export const PROJECT_ROUTE_INITIAL_STATE = Object.freeze({
   connected: false,
@@ -20,7 +9,7 @@ export const PROJECT_ROUTE_INITIAL_STATE = Object.freeze({
   locked: false,
   refreshing: false,
   pendingResume: false,
-  status: 'idle' // 'idle' | 'connected' | 'missing' | 'pending' | 'error'
+  status: 'idle'
 });
 
 export const RUNNER_INITIAL_STATE = Object.freeze({
@@ -29,282 +18,130 @@ export const RUNNER_INITIAL_STATE = Object.freeze({
   serverAvailable: false,
   recoverAvailable: false,
   repo: '',
-  status: 'idle' // 'idle' | 'ready' | 'running' | 'error' | 'offline'
+  status: 'idle'
+});
+
+export const WORKSPACE_INITIAL_STATE = Object.freeze({
+  docViewMode: 'vista',
+  codeMode: 'full',
+  mdMode: 'full',
+  projectConnected: false,
+  activeCodePath: '',
+  activeMdFile: '',
+  codeDirty: false,
+  mdDirty: false,
+  splitPct: 46,
+  status: 'idle'
 });
 
 const states = new Map([
   ['projectRoute', { ...PROJECT_ROUTE_INITIAL_STATE }],
-  ['runner', { ...RUNNER_INITIAL_STATE }]
+  ['runner', { ...RUNNER_INITIAL_STATE }],
+  ['workspace', { ...WORKSPACE_INITIAL_STATE }]
 ]);
+const controllers = new Map();
+const interactions = new Map();
 
-const subscribers = new Map();     // featureName -> Set<fn(next, prev, meta)>
-const controllers = new Map();     // featureName -> controller API
-const interactions = new Map();    // interactionId -> rule
-const activeInteractions = new Set();
+export const registerFeatureState = (name, init = {}) => {
+  if (name && !states.has(name)) states.set(name, { ...init });
+};
 
-function shallowEqual(a, b) {
-  if (a === b) return true;
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
-  const ka = Object.keys(a);
-  const kb = Object.keys(b);
-  if (ka.length !== kb.length) return false;
-  for (const k of ka) {
-    if (!Object.is(a[k], b[k])) return false;
-  }
-  return true;
+export const getFeatureState = name => (states.has(name) ? { ...states.get(name) } : null);
+
+function runRule(rule, next, prev) {
+  if (rule.when && !rule.when(next, prev)) return;
+  const target = rule.target || null;
+  rule.effect({
+    sourceState: { ...next },
+    prevSourceState: { ...prev },
+    targetController: target ? controllers.get(target) || null : null,
+    setTargetState: patch => (target ? setFeatureState(target, patch) : null)
+  });
 }
 
-function cloneState(obj) {
-  return obj && typeof obj === 'object' ? { ...obj } : obj;
-}
+export function setFeatureState(name, patch = {}) {
+  const prev = states.get(name) || {};
+  const next = { ...prev, ...(typeof patch === 'function' ? patch(prev) : patch) };
+  if (Object.keys(next).every(k => Object.is(prev[k], next[k]))) return { ...next };
 
-/* ══════════════════════════════════════════════════════════════════════
- * 2 · Store global de features
- * ══════════════════════════════════════════════════════════════════════ */
-
-/** Registra una nueva feature con su estado inicial (si aún no existe). */
-export function registerFeatureState(featureName, initialState = {}) {
-  if (!featureName) return;
-  if (!states.has(featureName)) {
-    states.set(featureName, { ...initialState });
-  }
-}
-
-/** Devuelve una copia superficial del estado global actual de una feature. */
-export function getFeatureState(featureName) {
-  const cur = states.get(featureName);
-  return cur ? cloneState(cur) : null;
-}
-
-/** Devuelve una fotografía inmutable del estado global de todas las features. */
-export function getAllFeatureStates() {
-  const out = {};
-  for (const [name, st] of states.entries()) {
-    out[name] = cloneState(st);
-  }
-  return out;
-}
-
-/**
- * Actualiza el estado global de una feature, notifica a sus suscriptores
- * y ejecuta todas las interacciones declaradas que dependen de ella.
- */
-export function setFeatureState(featureName, patchOrUpdater, meta = {}) {
-  if (!featureName) return null;
-  const prev = states.get(featureName) ? cloneState(states.get(featureName)) : {};
-  const patch = typeof patchOrUpdater === 'function' ? patchOrUpdater(prev) : (patchOrUpdater || {});
-  const next = { ...prev, ...patch };
-
-  if (shallowEqual(prev, next)) {
-    return next;
-  }
-
-  states.set(featureName, next);
-
-  if (!meta.silent) {
-    const subs = subscribers.get(featureName);
-    if (subs) {
-      for (const fn of [...subs]) {
-        try {
-          fn(cloneState(next), cloneState(prev), meta);
-        } catch (err) {
-          console.error(`[features:subscribe:${featureName}]`, err);
-        }
-      }
-    }
-    runInteractionsForSource(featureName, next, prev, meta);
-  }
-
-  return cloneState(next);
-}
-
-/** Suscribe un callback a los cambios de estado de una feature. Devuelve `unsubscribe()`. */
-export function subscribeFeature(featureName, listener, { immediate = false } = {}) {
-  if (!featureName || typeof listener !== 'function') return () => {};
-  let set = subscribers.get(featureName);
-  if (!set) {
-    set = new Set();
-    subscribers.set(featureName, set);
-  }
-  set.add(listener);
-
-  if (immediate && states.has(featureName)) {
-    const cur = getFeatureState(featureName);
-    try { listener(cur, cur, { source: 'immediate' }); } catch (err) {
-      console.error(`[features:subscribe:${featureName}:immediate]`, err);
-    }
-  }
-
-  return () => {
-    set.delete(listener);
-    if (set.size === 0) subscribers.delete(featureName);
-  };
-}
-
-/* ══════════════════════════════════════════════════════════════════════
- * 3 · Motor de interacciones (Estado Widget 1 ──► evoca Estado Widget 2)
- * ══════════════════════════════════════════════════════════════════════ */
-
-function executeInteraction(rule, sourceState, prevSourceState, trigger = 'change') {
-  if (!rule || activeInteractions.has(rule.id)) return;
-  const allStates = getAllFeatureStates();
-
-  if (typeof rule.when === 'function') {
-    let shouldRun = false;
-    try {
-      shouldRun = Boolean(rule.when(cloneState(sourceState), cloneState(prevSourceState), allStates));
-    } catch (err) {
-      console.error(`[features:interaction:${rule.id}:when]`, err);
-      return;
-    }
-    if (!shouldRun) return;
-  }
-
-  activeInteractions.add(rule.id);
-  try {
-    const targetName = rule.target || null;
-    rule.effect({
-      source: rule.source,
-      target: targetName,
-      sourceState: cloneState(sourceState),
-      prevSourceState: cloneState(prevSourceState),
-      targetState: targetName ? getFeatureState(targetName) : null,
-      targetController: targetName ? (controllers.get(targetName) || null) : null,
-      setTargetState: (patch, extraMeta = {}) => {
-        if (!targetName) return null;
-        return setFeatureState(targetName, patch, {
-          ...extraMeta,
-          source: `interaction:${rule.id}`
-        });
-      },
-      allStates,
-      trigger
-    });
-  } catch (err) {
-    console.error(`[features:interaction:${rule.id}:effect]`, err);
-  } finally {
-    activeInteractions.delete(rule.id);
-  }
-}
-
-function runInteractionsForSource(sourceName, nextState, prevState, meta = {}) {
+  states.set(name, next);
   for (const rule of interactions.values()) {
-    if (rule.source !== sourceName) continue;
-    executeInteraction(rule, nextState, prevState, meta.source || 'state-change');
+    if (rule.source === name) runRule(rule, next, prev);
   }
+  return { ...next };
 }
 
-/**
- * Enlaza la API pública de un widget montado para que las interacciones
- * puedan evocar acciones sobre él y sincronizar su estado inicial.
- */
-export function bindFeatureController(featureName, controller) {
-  if (!featureName || !controller) return;
-  controllers.set(featureName, controller);
-
+export function bindFeatureController(name, controller) {
+  if (!name || !controller) return;
+  controllers.set(name, controller);
   for (const rule of interactions.values()) {
-    if (rule.target === featureName && rule.runOnBind && states.has(rule.source)) {
-      const cur = getFeatureState(rule.source);
-      executeInteraction(rule, cur, cur, 'bind');
+    if (rule.target === name && rule.runOnBind && states.has(rule.source)) {
+      const cur = states.get(rule.source);
+      runRule(rule, cur, cur);
     }
   }
 }
 
-export function unbindFeatureController(featureName, controller) {
-  if (controllers.get(featureName) === controller) {
-    controllers.delete(featureName);
-  }
+export function unbindFeatureController(name, controller) {
+  if (controllers.get(name) === controller) controllers.delete(name);
 }
 
-/**
- * Registra una regla declarativa de interacción entre dos features.
- * Cuando cambia el estado de `source` y cumple `when(...)`, se evoca `effect(...)`
- * sobre `target` (modificando su estado o llamando a su controlador).
- */
-export function defineInteraction({
-  id,
-  source,
-  target = null,
-  when = null,
-  effect,
-  runOnBind = true
-} = {}) {
-  if (!source || typeof effect !== 'function') {
-    throw new Error('defineInteraction requiere al menos `source` y `effect`.');
-  }
+export function defineInteraction({ id, source, target = null, when = null, effect, runOnBind = true }) {
   const ruleId = id || `${source}->${target || 'any'}#${interactions.size + 1}`;
-  const rule = { id: ruleId, source, target, when, effect, runOnBind: Boolean(runOnBind) };
+  const rule = { id: ruleId, source, target, when, effect, runOnBind };
   interactions.set(ruleId, rule);
-
   if (runOnBind && states.has(source) && (!target || controllers.has(target))) {
-    const cur = getFeatureState(source);
-    executeInteraction(rule, cur, cur, 'register');
+    const cur = states.get(source);
+    runRule(rule, cur, cur);
   }
-
-  return () => removeInteraction(ruleId);
+  return () => interactions.delete(ruleId);
 }
 
-export function removeInteraction(id) {
-  return interactions.delete(id);
-}
+export const isProjectRouteConnected = (st = getFeatureState('projectRoute')) =>
+  Boolean(st?.connected && st?.dirHandle);
 
-export function listInteractions() {
-  return [...interactions.values()].map(({ id, source, target }) => ({ id, source, target }));
-}
-
-/* ══════════════════════════════════════════════════════════════════════
- * 4 · Selectores e interacciones de disponibilidad de ruta del proyecto
- * ══════════════════════════════════════════════════════════════════════ */
-
-/** Indica si la feature `projectRoute` tiene actualmente una ruta válida cargada. */
-export function isProjectRouteConnected(routeState = getFeatureState('projectRoute')) {
-  return Boolean(routeState?.connected && routeState?.dirHandle);
-}
-
-/**
- * Conector estándar para que cualquier otra feature reaccione automáticamente
- * cuando la feature de ruta del proyecto carga o descarga una ruta.
- *
- * Ejemplo de uso al incorporar una nueva feature:
- *   onProjectRouteAvailability('otraFeature', {
- *     onLoaded: ({ sourceState, setTargetState, targetController }) => { ... },
- *     onUnloaded: ({ setTargetState, targetController }) => { ... }
- *   });
- */
-export function onProjectRouteAvailability(
-  targetFeature,
-  { id = '', onLoaded = null, onUnloaded = null, runOnBind = true } = {}
-) {
+export function onProjectRouteAvailability(targetFeature, { id = '', onLoaded, onUnloaded, runOnBind = true } = {}) {
   return defineInteraction({
     id: id || `projectRoute:availability->${targetFeature}`,
     source: 'projectRoute',
     target: targetFeature,
     runOnBind,
-    when: (next, prev, _all) => {
-      const nextLoaded = isProjectRouteConnected(next);
-      const prevLoaded = isProjectRouteConnected(prev);
-      return nextLoaded !== prevLoaded || (nextLoaded && next.path !== prev.path);
+    when: (next, prev) => {
+      const a = isProjectRouteConnected(next), b = isProjectRouteConnected(prev);
+      return a !== b || (a && next.path !== prev.path);
     },
-    effect: ctx => {
-      if (isProjectRouteConnected(ctx.sourceState)) {
-        onLoaded?.(ctx);
-      } else {
-        onUnloaded?.(ctx);
-      }
-    }
+    effect: ctx => (isProjectRouteConnected(ctx.sourceState) ? onLoaded?.(ctx) : onUnloaded?.(ctx))
   });
 }
 
-// Reacción declarativa: sincroniza el repositorio de `runner` con la ruta del proyecto.
 onProjectRouteAvailability('runner', {
   id: 'projectRoute:syncRepo->runner',
   onLoaded: ({ sourceState, setTargetState, targetController }) => {
-    const repoPath = sourceState.isServerHandle ? (sourceState.path || '') : '';
-    setTargetState({ repo: repoPath });
-    targetController?.setRepo?.(repoPath);
+    const repo = sourceState.isServerHandle ? (sourceState.path || '') : '';
+    setTargetState({ repo });
+    targetController?.setRepo?.(repo);
   },
   onUnloaded: ({ setTargetState, targetController }) => {
     setTargetState({ repo: '' });
     targetController?.setRepo?.('');
+  }
+});
+
+onProjectRouteAvailability('workspace', {
+  id: 'projectRoute:syncDir->workspace',
+  onLoaded: ({ sourceState, setTargetState, targetController }) => {
+    setTargetState({ projectConnected: true });
+    targetController?.setProjectDir?.(sourceState.dirHandle, sourceState.path);
+  },
+  onUnloaded: ({ setTargetState, targetController }) => {
+    setTargetState({
+      projectConnected: false,
+      activeCodePath: '',
+      activeMdFile: '',
+      codeDirty: false,
+      mdDirty: false,
+      status: 'idle'
+    });
+    targetController?.setProjectDir?.(null, '');
   }
 });

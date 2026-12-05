@@ -1,18 +1,10 @@
-// components/editor/editor.js — COMPONENTE NIVEL 1: editor de texto/código (<qa-editor>).
-//
-// Hereda directamente <qa-switch> (Nivel 0) para el selector de modo y usa ../common.js.
-// Con theme="default" (o sin atributo) usa ./editor.css (placeholder); con cualquier
-// otro tema (ej. "dark", "light") carga components/themes.css y propaga el tema a su <qa-switch>.
-
+// Cabecera e imports de components/editor/editor.js
 import {
   createStyleManager,
-  resolveHostElement,
+  setupFactory,
   getThemeAttr,
   setThemeAttr,
-  setElementVisible,
-  applyStyleAttr,
-  syncStyleAttrs,
-  applyColorMap
+  setElementVisible
 } from '../common.js';
 import { createSegmentedSwitch } from '../switch/switch.js';
 import '../button/button.js';
@@ -20,38 +12,11 @@ import '../button/button.js';
 const TAG_NAME = 'qa-editor';
 const CSS_URL = new URL('./editor.css', import.meta.url).href;
 const LINE_HEIGHT = 20;
-
-const STYLE_ATTR_MAP = {
-  bg: '--ed-bg',
-  color: '--ed-color',
-  'border-color': '--ed-border',
-  'status-bg': '--ed-status-bg',
-  accent: '--ed-accent',
-  radius: '--ed-radius'
-};
-
-const COLOR_PROP_MAP = {
-  bg: '--ed-bg',
-  color: '--ed-color',
-  border: '--ed-border',
-  borderColor: '--ed-border',
-  toolbarBg: '--ed-toolbar-bg',
-  subbarBg: '--ed-subbar-bg',
-  statusBg: '--ed-status-bg',
-  statusColor: '--ed-status-color',
-  accent: '--ed-accent',
-  radius: '--ed-radius'
-};
-
 const controllers = new WeakMap();
 
 export class QaEditor extends HTMLElement {
   static get observedAttributes() {
-    return [
-      'search-placeholder', 'empty-text', 'empty-status', 'aria-label',
-      'theme', 'flat', 'readonly',
-      ...Object.keys(STYLE_ATTR_MAP)
-    ];
+    return ['search-placeholder', 'empty-text', 'empty-status', 'aria-label', 'theme', 'flat', 'readonly'];
   }
 
   constructor() {
@@ -64,6 +29,7 @@ export class QaEditor extends HTMLElement {
       value: '',
       lineOffset: 0,
       highlightRange: null,
+      rangeLabel: 'Rango',
       emptyText: 'Sin archivo cargado.',
       emptyStatus: 'Sin archivo',
       searchPlaceholder: 'Buscar...',
@@ -157,9 +123,7 @@ export class QaEditor extends HTMLElement {
 
   connectedCallback() {
     this._syncTheme();
-    syncStyleAttrs(this, STYLE_ATTR_MAP);
     this._syncAriaLabel();
-
     if (this.hasAttribute('search-placeholder')) {
       this._state.searchPlaceholder = this.getAttribute('search-placeholder') || 'Buscar...';
     }
@@ -170,25 +134,13 @@ export class QaEditor extends HTMLElement {
       this._state.emptyStatus = this.getAttribute('empty-status') || 'Sin archivo';
     }
     this._ta.readOnly = this.hasAttribute('readonly');
-
     this._renderAll({ updateModeOptions: true });
   }
 
   attributeChangedCallback(name, oldVal, newVal) {
     if (oldVal === newVal) return;
-
-    if (name === 'theme') {
-      this._syncTheme();
-      return;
-    }
-    if (name in STYLE_ATTR_MAP) {
-      applyStyleAttr(this, STYLE_ATTR_MAP, name, newVal);
-      return;
-    }
-    if (name === 'aria-label') {
-      this._syncAriaLabel();
-      return;
-    }
+    if (name === 'theme') return void this._syncTheme();
+    if (name === 'aria-label') return void this._syncAriaLabel();
     if (name === 'search-placeholder') {
       this._state.searchPlaceholder = newVal || 'Buscar...';
       this._searchInput.placeholder = this._state.searchPlaceholder;
@@ -204,9 +156,7 @@ export class QaEditor extends HTMLElement {
       if (!this._state.hasDocument) this._statusLeft.textContent = this._state.emptyStatus;
       return;
     }
-    if (name === 'readonly') {
-      this._ta.readOnly = this.hasAttribute('readonly');
-    }
+    if (name === 'readonly') this._ta.readOnly = this.hasAttribute('readonly');
   }
 
   /* ── Propiedades reflejadas ── */
@@ -251,6 +201,11 @@ export class QaEditor extends HTMLElement {
     const val = Math.max(0, Number(top) || 0);
     this._ta.scrollTop = val;
     this._gutter.scrollTop = val;
+  }
+
+  // En components/editor/editor.js — añadir junto a hasFocus()
+  focus(options) {
+    if (this._state.hasDocument) this._ta.focus(options);
   }
 
   hasFocus() { return this.shadowRoot.activeElement === this._ta; }
@@ -323,10 +278,6 @@ export class QaEditor extends HTMLElement {
     return true;
   }
 
-  setColors(colors = {}) {
-    applyColorMap(this, COLOR_PROP_MAP, colors);
-  }
-
   setVisible(visible) { setElementVisible(this, visible); }
 
   /* ── Internos ── */
@@ -334,7 +285,7 @@ export class QaEditor extends HTMLElement {
   _syncTheme() {
     const t = this.theme;
     this._styles.setTheme(t);
-    this._modeSwitch?.setTheme(t);
+    if (this._modeSwitch) this._modeSwitch.theme = t;
     this._searchToggle.theme = t;
     this._searchPrev.theme = t;
     this._searchNext.theme = t;
@@ -403,24 +354,28 @@ export class QaEditor extends HTMLElement {
       this._modeSwitch.setVisible(false);
       return;
     }
-
     this._modeSwitch.setVisible(true);
     if (updateOptions) {
-      if (this._state.modeAriaLabel) {
-        this._modeSwitch.el.setAttribute('aria-label', this._state.modeAriaLabel);
-      }
+      if (this._state.modeAriaLabel) this._modeSwitch.setAttribute('aria-label', this._state.modeAriaLabel);
       this._modeSwitch.setOptions(opts);
     }
-
-    if (this._state.mode) {
-      this._modeSwitch.setValue(this._state.mode, { silent: true });
-    }
+    if (this._state.mode) this._modeSwitch.setValue(this._state.mode, { silent: true });
     for (const opt of opts) {
       const disabled = !this._state.hasDocument || Boolean(this._state.modeDisabled?.[opt.value]);
       this._modeSwitch.setOptionDisabled(opt.value, disabled);
     }
   }
 
+  _commitInputValue() {
+    const normalized = this._ta.value.replace(/\r\n/g, '\n');
+    this._state.value = normalized;
+    this._renderGutter(normalized.split('\n').length, this._state.lineOffset || 0);
+    this._gutter.scrollTop = this._ta.scrollTop;
+    this._updateCursorStatus();
+    this._emit('editor-input', { value: normalized });
+  }
+
+  // En components/editor/editor.js — método _updateCursorStatus() completo
   _updateCursorStatus() {
     if (!this._state.hasDocument) {
       this._statusLeft.textContent = this._state.emptyStatus;
@@ -435,8 +390,9 @@ export class QaEditor extends HTMLElement {
     if (range && Number.isInteger(range.startLine) && Number.isInteger(range.endLine)) {
       const start = range.startLine + 1;
       const end = range.endLine + 1;
+      const lbl = this._state.rangeLabel || 'Rango';
       this._statusLeft.textContent = `Ln ${ln} - (${start}-${end})`;
-      this._statusLeft.title = `Línea seleccionada: ${ln} · Rango del test: ${start}-${end}`;
+      this._statusLeft.title = `Línea seleccionada: ${ln} · ${lbl}: ${start}-${end}`;
     } else {
       this._statusLeft.textContent = `Ln ${ln}`;
       this._statusLeft.title = `Línea seleccionada: ${ln}`;
@@ -490,29 +446,17 @@ export class QaEditor extends HTMLElement {
         this.focusSearch();
         return;
       }
-
       if (e.key === 'Escape' && this._searchOpen) {
         e.preventDefault();
         this.setSearchOpen(false, { focusEditor: true });
       }
     });
 
-    this._ta.addEventListener('input', () => {
-      const normalized = this._ta.value.replace(/\r\n/g, '\n');
-      this._state.value = normalized;
-      this._renderGutter(normalized.split('\n').length, this._state.lineOffset || 0);
-      this._gutter.scrollTop = this._ta.scrollTop;
-      this._updateCursorStatus();
-      this._emit('editor-input', { value: normalized });
-    });
-
-    this._ta.addEventListener('blur', () => {
-      this._emit('editor-blur', { value: this._ta.value });
-    });
-
-    this._ta.addEventListener('scroll', () => {
-      this._gutter.scrollTop = this._ta.scrollTop;
-    });
+    this._ta.addEventListener('input', () => this._commitInputValue());
+    this._ta.addEventListener('blur', () => this._emit('editor-blur', { value: this._ta.value }));
+    this._ta.addEventListener('scroll', () => { this._gutter.scrollTop = this._ta.scrollTop; });
+    this._ta.addEventListener('click', () => this._updateCursorStatus());
+    this._ta.addEventListener('keyup', () => this._updateCursorStatus());
 
     this._gutter.addEventListener('wheel', e => {
       if (!this._state.hasDocument) return;
@@ -521,26 +465,16 @@ export class QaEditor extends HTMLElement {
       this._gutter.scrollTop = this._ta.scrollTop;
     }, { passive: false });
 
-    this._ta.addEventListener('click', () => this._updateCursorStatus());
-    this._ta.addEventListener('keyup', () => this._updateCursorStatus());
-
     this._ta.addEventListener('keydown', e => {
       if (e.key === 'Tab' && !this._ta.readOnly) {
         e.preventDefault();
         const s = this._ta.selectionStart;
-        const end = this._ta.selectionEnd;
         const tab = this._state.tabSpaces || '    ';
-        this._ta.value = this._ta.value.slice(0, s) + tab + this._ta.value.slice(end);
+        this._ta.value = this._ta.value.slice(0, s) + tab + this._ta.value.slice(this._ta.selectionEnd);
         this._ta.setSelectionRange(s + tab.length, s + tab.length);
-        const normalized = this._ta.value.replace(/\r\n/g, '\n');
-        this._state.value = normalized;
-        this._renderGutter(normalized.split('\n').length, this._state.lineOffset || 0);
-        this._gutter.scrollTop = this._ta.scrollTop;
-        this._updateCursorStatus();
-        this._emit('editor-input', { value: normalized });
+        this._commitInputValue();
         return;
       }
-
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         this._emit('editor-save', { value: this._ta.value });
@@ -548,16 +482,12 @@ export class QaEditor extends HTMLElement {
     });
 
     this._saveBtn.addEventListener('click', () => {
-      if (!this._state.dirty) return;
-      this._emit('editor-save', { value: this._ta.value });
+      if (this._state.dirty) this._emit('editor-save', { value: this._ta.value });
     });
-
     this._searchToggle.addEventListener('click', () => {
       this.setSearchOpen(!this._searchOpen, { focusEditor: this._searchOpen });
     });
-    this._searchClose.addEventListener('click', () => {
-      this.setSearchOpen(false, { focusEditor: true });
-    });
+    this._searchClose.addEventListener('click', () => this.setSearchOpen(false, { focusEditor: true }));
     this._searchPrev.addEventListener('click', () => this.search(-1));
     this._searchNext.addEventListener('click', () => this.search(1));
     this._searchInput.addEventListener('keydown', e => {
@@ -574,65 +504,28 @@ if (!customElements.get(TAG_NAME)) {
 }
 
 export function createEditor(target = null, cfg = {}) {
-  const { host, el: editorEl, mountedInside, notFound } = resolveHostElement(target, TAG_NAME);
-  if (notFound) return null;
-
-  if (host) controllers.get(host)?.destroy();
-
   const {
     onInput = null,
     onBlur = null,
     onSave = null,
     onModeChange = null,
     onSearchMiss = null,
-    theme,
-    flat,
-    readOnly,
-    colors,
+    theme, flat, readOnly,
     ...initialState
   } = cfg;
+
+  const editorEl = setupFactory(target, TAG_NAME, {
+    'editor-input': onInput ? e => onInput(e.detail.value) : null,
+    'editor-blur': onBlur ? e => onBlur(e.detail.value) : null,
+    'editor-save': onSave ? e => onSave(e.detail.value) : null,
+    'editor-mode-change': onModeChange ? e => onModeChange(e.detail.value, e.detail.prev) : null,
+    'editor-search-miss': onSearchMiss ? e => onSearchMiss(e.detail.query) : null
+  }, controllers);
+  if (!editorEl) return null;
 
   if (theme !== undefined) editorEl.theme = theme;
   if (flat !== undefined) editorEl.flat = Boolean(flat);
   if (readOnly !== undefined) editorEl.readOnly = Boolean(readOnly);
-  if (colors) editorEl.setColors(colors);
-
   editorEl.setState(initialState);
-
-  const listeners = [];
-  const bind = (eventName, fn) => {
-    if (typeof fn !== 'function') return;
-    editorEl.addEventListener(eventName, fn);
-    listeners.push([eventName, fn]);
-  };
-
-  if (onInput) bind('editor-input', e => onInput(e.detail.value));
-  if (onBlur) bind('editor-blur', e => onBlur(e.detail.value));
-  if (onSave) bind('editor-save', e => onSave(e.detail.value));
-  if (onModeChange) bind('editor-mode-change', e => onModeChange(e.detail.value, e.detail.prev));
-  if (onSearchMiss) bind('editor-search-miss', e => onSearchMiss(e.detail.query));
-
-  const ctrl = {
-    el: editorEl,
-    setState: patch => editorEl.setState(patch),
-    getValue: () => editorEl.getValue(),
-    getScrollTop: () => editorEl.getScrollTop(),
-    setScrollTop: top => editorEl.setScrollTop(top),
-    hasFocus: () => editorEl.hasFocus(),
-    setSearchOpen: (open, opts) => editorEl.setSearchOpen(open, opts),
-    focusSearch: () => editorEl.focusSearch(),
-    scrollToLine: (absLine, opts) => editorEl.scrollToLine(absLine, opts),
-    search: (dir, query) => editorEl.search(dir, query),
-    setTheme: next => { editorEl.theme = next; },
-    setColors: map => editorEl.setColors(map),
-    setVisible: flag => editorEl.setVisible(flag),
-    destroy() {
-      for (const [ev, fn] of listeners) editorEl.removeEventListener(ev, fn);
-      if (mountedInside) editorEl.remove();
-      if (host && controllers.get(host) === ctrl) controllers.delete(host);
-    }
-  };
-
-  if (host) controllers.set(host, ctrl);
-  return ctrl;
+  return editorEl;
 }

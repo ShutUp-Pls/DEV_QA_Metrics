@@ -26,6 +26,8 @@ Toda pieza reutilizable vive autocontenida en su propia carpeta (`components/<no
   - `components/table/` (`<qa-table>`) → hereda `<qa-button>`
   - `components/editor/` (`<qa-editor>`) → hereda `<qa-switch>`, `<qa-button>`
   - `components/chart/` (`<qa-chart>`) → hereda `<qa-switch>`, `<qa-button>`
+- **Nivel 2** *(heredan al menos un componente de Nivel 1)*:
+  - `components/sheet/` (`<qa-sheet>`) → hereda `<qa-button>`, `<qa-table>`
 - **Nivel $N$**: cualquier componente que herede de un componente de Nivel $k$ adquiere el nivel $\max(k) + 1$.
 
 ### Único punto de salida
@@ -36,9 +38,10 @@ Toda pieza reutilizable vive autocontenida en su propia carpeta (`components/<no
 ## 3. Jerarquía interna de `features/`
 
 - **`features/common.js`**: importa solo desde `../components/index.js`. Concentra utilidades compartidas entre features (verificación de rutas locales, selector nativo, adaptadores `ServerDirHandle`/`ServerFileHandle`, `IDB`, permisos y lectura/escritura de `config.json`).
-- **`features/interactions.js`**: cero imports. Administra el estado global de cada feature y las reacciones declarativas entre widgets (`defineInteraction`, `onProjectRouteAvailability`, incluyendo la sincronización automática de `repo` entre `projectRoute` y `runner`).
+- **`features/interactions.js`**: cero imports. Administra el estado global de cada feature y las reacciones declarativas entre widgets (`defineInteraction`, `onProjectRouteAvailability`, incluyendo la sincronización automática de `repo` entre `projectRoute` y `runner` y del `dirHandle` entre `projectRoute` y `workspace`).
 - **`features/project-route/`** (`<qa-project-route>` / `createProjectRoute()`): búsqueda, validación, carga, bloqueo y persistencia de la ruta del proyecto en `config.json`, con sus temas integrados en `./project-route.css`.
 - **`features/runner/`** (`<qa-runner>` / `createRunner()`): orquestación de `pytest_history_oev.sh` y `recover_pytest_history.sh`, su configuración propia (`config.json`), selectores de tests/commits, vista previa CLI y terminal SSE con sus temas integrados en `./runner.css`.
+- **`features/workspace/`** (`<qa-workspace>` / `createWorkspace()`): espacio de trabajo dividido del test que integra la ficha (`<qa-sheet>`), el editor de documentación Markdown (`<qa-editor>`), el switch flotante Ficha/Editor `.md` (`<qa-switch>`), el divisor ajustable y el editor de código Python (`<qa-editor>`), junto con la resolución, localización y persistencia de archivos `.py`/`.md`.
 - **`features/index.js`**: único punto de salida autorizado hacia `src/`.
 
 ---
@@ -57,9 +60,13 @@ components/table/table.js             → ../common.js, ../button/button.js (+ .
 components/editor/editor.js           → ../common.js, ../switch/switch.js, ../button/button.js (+ ./editor.css)
 components/chart/chart.js             → ../common.js, ../switch/switch.js, ../button/button.js (+ ./chart.css)
 
+[Nivel 2 — Componentes compuestos de Nivel 1]
+components/sheet/sheet.js             → ../common.js, ../button/button.js, ../table/table.js (+ ./sheet.css)
+
 [Puerta única de components/]
 components/index.js                   → ./common.js, ./button/button.js, ./switch/switch.js,
-                                        ./table/table.js, ./editor/editor.js, ./chart/chart.js
+                                        ./table/table.js, ./editor/editor.js, ./sheet/sheet.js,
+                                        ./chart/chart.js
 
 [Capa de features — features/]
 features/common.js                    → ../components/index.js
@@ -67,18 +74,9 @@ features/interactions.js              → (sin imports) ✓ autónomo
 features/project-route/project-route.js
                                       → ../common.js, ../interactions.js, ../../components/index.js (+ ./project-route.css)
 features/runner/runner.js             → ../common.js, ../interactions.js, ../../components/index.js (+ ./runner.css, ./config.json)
+features/workspace/workspace.js       → ../common.js, ../interactions.js, ../../components/index.js (+ ./workspace.css)
 features/index.js                     → ./common.js, ./interactions.js, ./project-route/project-route.js,
-                                        ./runner/runner.js
-
-[Capa de aplicación — src/]
-src/styles.css                        → layout global de la app + variables :root
-src/core.js                           → (sin imports)
-src/domain.js                         → ./core.js
-src/editor.js                         → ./core.js, ./domain.js, ../components/index.js, ../features/index.js
-src/views.js                          → ./core.js, ./domain.js, ./editor.js, ../components/index.js, ../features/index.js
-src/export.js                         → ./core.js, ./domain.js, ./views.js, ../components/index.js
-src/app.js                            → ./core.js, ./domain.js, ./views.js, ./editor.js, ./export.js,
-                                        ../components/index.js, ../features/index.js
+                                        ./runner/runner.js, ./workspace/workspace.js
 
 ## 5. Reglas inviolables
 

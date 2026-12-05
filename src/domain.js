@@ -16,7 +16,7 @@
 
 import {
   CFG, state, median, mean, clamp, estadoDe, piso, label, DUP, ABSOLUTE,
-  isFail, isSkip, escapeRegExp, approxEq, fmt, normalizeRelPath, stripParamSuffix
+  isFail, isSkip, escapeRegExp, approxEq, fmt, normalizeRelPath
 } from './core.js';
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -565,18 +565,6 @@ export const metricasIgnoradasManualDe = (t, cols) =>
 /** Métricas forzadas manualmente a aplicar (`!`) en el .md: Set(columna). */
 export const metricasForzadasDe = (t, cols) =>
   resolverAlcanceManual(mdInfoDe(t)?.data?.metricas, cols).forced;
-
-/** Métricas efectivas no aplicables al test (manuales + automáticas no forzadas): Map(columna → motivo). */
-export function metricasIgnoradasDe(t, cols) {
-  const { ignored: manualIgn, forced } = resolverAlcanceManual(mdInfoDe(t)?.data?.metricas, cols);
-  const autoIgn = metricasAutoNoAplicablesDe(t, cols);
-  const out = new Map();
-  for (const c of cols) {
-    if (manualIgn.has(c)) out.set(c, manualIgn.get(c));
-    else if (autoIgn.has(c) && !forced.has(c)) out.set(c, autoIgn.get(c));
-  }
-  return out;
-}
 
 /** Diagnóstico escrito en el .md para cada métrica del test: Map(columna → detalle). */
 export const diagnosticosDe = (t, cols) => resolverEntradas(mdInfoDe(t)?.data?.diagnostico, cols);

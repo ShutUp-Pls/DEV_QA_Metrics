@@ -1,25 +1,4 @@
-// features/runner/runner.js — FEATURE: consola de ejecución de scripts pytest
-// (<qa-runner> / createRunner()).
-//
-// Reglas:
-//   · Bebe solo de ../common.js, ../interactions.js y ../../components/index.js.
-//   · Nunca importa de src/, de features/index.js ni de otras features.
-//   · Administra el estado global `runner` en ../interactions.js y recibe la ruta
-//     del repositorio reactivamente vía `projectRoute:syncRepo->runner`.
-
-import {
-  escapeHtml,
-  createStyleManager,
-  resolveHostElement,
-  getThemeAttr,
-  setThemeAttr,
-  setElementVisible,
-  applyStyleAttr,
-  syncStyleAttrs,
-  applyColorMap,
-  showToast,
-  copiarAlPortapapeles
-} from '../common.js';
+// Imports y constantes de features/runner/runner.js
 import {
   RUNNER_INITIAL_STATE,
   registerFeatureState,
@@ -28,15 +7,26 @@ import {
   bindFeatureController,
   unbindFeatureController
 } from '../interactions.js';
-import '../../components/index.js';
+import {
+  escapeHtml,
+  createStyleManager,
+  setupFactory,
+  getThemeAttr,
+  setThemeAttr,
+  setElementVisible,
+  showToast,
+  copiarAlPortapapeles
+} from '../../components/index.js';
 
 const TAG_NAME = 'qa-runner';
 const FEATURE_NAME = 'runner';
 const CSS_URL = new URL('./runner.css', import.meta.url).href;
 const CONFIG_URL = new URL('./config.json', import.meta.url).href;
-
 const PREFS_KEY = 'qa_runner_prefs_v1';
 const CONSOLE_BOTTOM_EPS = 4;
+const controllers = new WeakMap();
+
+registerFeatureState(FEATURE_NAME, RUNNER_INITIAL_STATE);
 
 const DEFAULT_CONFIG = Object.freeze({
   script: 'features/runner/pytest_history_oev.sh',
@@ -48,36 +38,6 @@ const DEFAULT_CONFIG = Object.freeze({
   venv: '',
   timeout: 0
 });
-
-const STYLE_ATTR_MAP = {
-  bg: '--rn-bg',
-  color: '--rn-color',
-  'border-color': '--rn-border',
-  'step-bg': '--rn-step-bg',
-  'term-bg': '--rn-term-bg',
-  'term-color': '--rn-term-color',
-  accent: '--rn-pri',
-  radius: '--rn-radius'
-};
-
-const COLOR_PROP_MAP = {
-  bg: '--rn-bg',
-  color: '--rn-color',
-  border: '--rn-border',
-  borderColor: '--rn-border',
-  stepBg: '--rn-step-bg',
-  inputBg: '--rn-input-bg',
-  termBg: '--rn-term-bg',
-  termBar: '--rn-term-bar',
-  termBorder: '--rn-term-border',
-  termColor: '--rn-term-color',
-  accent: '--rn-pri',
-  radius: '--rn-radius'
-};
-
-const controllers = new WeakMap();
-
-registerFeatureState(FEATURE_NAME, RUNNER_INITIAL_STATE);
 
 function shellQuote(arg) {
   const s = String(arg);
@@ -91,10 +51,7 @@ function loadPrefs() {
 
 export class QaRunner extends HTMLElement {
   static get observedAttributes() {
-    return [
-      'open', 'theme', 'disabled',
-      ...Object.keys(STYLE_ATTR_MAP)
-    ];
+    return ['open', 'theme', 'disabled'];
   }
 
   constructor() {
@@ -323,61 +280,30 @@ export class QaRunner extends HTMLElement {
       this._btnCopyCmd, this._btnRun, this._btnStop, this._btnClear, this._btnPin
     ];
 
-    this._featureApi = {
-      el: this,
-      getState: () => this.getState(),
-      ready: () => this.ready(),
-      open: () => this.setOpen(true),
-      close: () => this.setOpen(false),
-      toggle: force => this.toggle(force),
-      setOpen: (flag, opts) => this.setOpen(flag, opts),
-      updateContext: (ctx, opts) => this.updateContext(ctx, opts),
-      setRepo: path => this.setRepo(path),
-      checkServer: () => this.checkServer(),
-      run: () => this.run(),
-      recover: () => this.recover(),
-      stop: () => this.stop(),
-      clearConsole: () => this.clearConsole(),
-      copyCommand: () => this.copyCommand(),
-      getCommand: () => this.getCommand()
-    };
-
     this._bindEvents();
   }
 
   connectedCallback() {
     this._syncTheme();
-    syncStyleAttrs(this, STYLE_ATTR_MAP);
     this._open = this.hasAttribute('open');
     this._panel.classList.toggle('hidden', !this._open);
     this._syncRunningUI();
-    bindFeatureController(FEATURE_NAME, this._featureApi);
+    bindFeatureController(FEATURE_NAME, this);
     this.ready();
   }
 
   disconnectedCallback() {
     this._closeStream();
-    unbindFeatureController(FEATURE_NAME, this._featureApi);
+    unbindFeatureController(FEATURE_NAME, this);
   }
 
   attributeChangedCallback(name, oldVal, newVal) {
     if (oldVal === newVal) return;
-
-    if (name === 'theme') {
-      this._syncTheme();
-      return;
-    }
-    if (name in STYLE_ATTR_MAP) {
-      applyStyleAttr(this, STYLE_ATTR_MAP, name, newVal);
-      return;
-    }
+    if (name === 'theme') return void this._syncTheme();
     if (name === 'open' && !this._reflecting) {
-      this.setOpen(this.hasAttribute('open'), { silent: true });
-      return;
+      return void this.setOpen(this.hasAttribute('open'), { silent: true });
     }
-    if (name === 'disabled') {
-      this._syncRunningUI();
-    }
+    if (name === 'disabled') this._syncRunningUI();
   }
 
   /* ── Propiedades estándar ── */
@@ -405,10 +331,6 @@ export class QaRunner extends HTMLElement {
       this._readyPromise = this._hydrateConfig();
     }
     return this._readyPromise;
-  }
-
-  setColors(colors = {}) {
-    applyColorMap(this, COLOR_PROP_MAP, colors);
   }
 
   setVisible(visible) {
@@ -1271,17 +1193,11 @@ if (!customElements.get(TAG_NAME)) {
   customElements.define(TAG_NAME, QaRunner);
 }
 
-/** Estado global actual de la feature runner. */
-export function getRunnerState() {
-  return getFeatureState(FEATURE_NAME);
-}
-
-/** Fábrica JS para montar o hidratar `<qa-runner>`. */
+// Fábrica createRunner simplificada
 export function createRunner(target = null, {
   theme,
   open,
   disabled,
-  colors,
   context = null,
   onRunSuccess = null,
   onRunStart = null,
@@ -1289,57 +1205,18 @@ export function createRunner(target = null, {
   onRunError = null,
   onToggle = null
 } = {}) {
-  const { host, el, mountedInside, notFound } = resolveHostElement(target, TAG_NAME);
-  if (notFound) return null;
-
-  if (host) controllers.get(host)?.destroy();
+  const el = setupFactory(target, TAG_NAME, {
+    'runner-success': onRunSuccess ? e => onRunSuccess(e.detail) : null,
+    'runner-start': onRunStart ? e => onRunStart(e.detail) : null,
+    'runner-done': onRunDone ? e => onRunDone(e.detail) : null,
+    'runner-error': onRunError ? e => onRunError(e.detail) : null,
+    'runner-toggle': onToggle ? e => onToggle(e.detail) : null
+  }, controllers);
+  if (!el) return null;
 
   if (theme !== undefined) el.theme = theme;
   if (open !== undefined) el.setOpen(Boolean(open), { silent: true });
   if (disabled !== undefined) el.disabled = Boolean(disabled);
-  if (colors) el.setColors(colors);
   if (context) el.updateContext(context);
-
-  const listeners = [];
-  const bind = (ev, fn) => {
-    if (typeof fn !== 'function') return;
-    el.addEventListener(ev, fn);
-    listeners.push([ev, fn]);
-  };
-
-  if (onRunSuccess) bind('runner-success', e => onRunSuccess(e.detail));
-  if (onRunStart) bind('runner-start', e => onRunStart(e.detail));
-  if (onRunDone) bind('runner-done', e => onRunDone(e.detail));
-  if (onRunError) bind('runner-error', e => onRunError(e.detail));
-  if (onToggle) bind('runner-toggle', e => onToggle(e.detail));
-
-  const ctrl = {
-    el,
-    ready: () => el.ready(),
-    getState: () => el.getState(),
-    open: () => el.setOpen(true),
-    close: () => el.setOpen(false),
-    toggle: force => el.toggle(force),
-    setOpen: (flag, opts) => el.setOpen(flag, opts),
-    updateContext: (ctx, opts) => el.updateContext(ctx, opts),
-    setRepo: path => el.setRepo(path),
-    checkServer: () => el.checkServer(),
-    run: () => el.run(),
-    recover: () => el.recover(),
-    stop: () => el.stop(),
-    clearConsole: () => el.clearConsole(),
-    copyCommand: () => el.copyCommand(),
-    getCommand: () => el.getCommand(),
-    setTheme: next => { el.theme = next; },
-    setColors: map => el.setColors(map),
-    setVisible: flag => el.setVisible(flag),
-    destroy() {
-      for (const [ev, fn] of listeners) el.removeEventListener(ev, fn);
-      if (mountedInside) el.remove();
-      if (host && controllers.get(host) === ctrl) controllers.delete(host);
-    }
-  };
-
-  if (host) controllers.set(host, ctrl);
-  return ctrl;
+  return el;
 }

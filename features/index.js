@@ -1,9 +1,6 @@
 // features/index.js — ÚNICO punto de salida de features/ hacia src/.
-//
-// Expone las features, sus servicios comunes reutilizables y el motor de
-// estado global / interacciones entre features.
 
-import {
+export {
   cleanInputPath,
   joinFsPath,
   extractDefaultProjectRoute,
@@ -17,63 +14,28 @@ import {
   writeConfigJson,
   updateConfigJson
 } from './common.js';
-import {
+export {
   PROJECT_ROUTE_INITIAL_STATE,
   RUNNER_INITIAL_STATE,
+  WORKSPACE_INITIAL_STATE,
   registerFeatureState,
   getFeatureState,
-  getAllFeatureStates,
   setFeatureState,
-  subscribeFeature,
   defineInteraction,
-  removeInteraction,
-  listInteractions,
   isProjectRouteConnected,
   onProjectRouteAvailability
 } from './interactions.js';
-import {
+export {
   createProjectRoute,
   getProjectRouteState
 } from './project-route/project-route.js';
-import {
-  createRunner,
-  getRunnerState
-} from './runner/runner.js';
-
+export { createRunner } from './runner/runner.js';
 export {
-  // Servicios comunes de features/
-  cleanInputPath,
-  joinFsPath,
-  extractDefaultProjectRoute,
-  verifyDirectoryPath,
-  pickDirectoryNative,
-  ServerDirHandle,
-  ServerFileHandle,
-  IDB,
-  ensurePermission,
-  readConfigJson,
-  writeConfigJson,
-  updateConfigJson,
-
-  // Estado global e interacciones entre features
-  PROJECT_ROUTE_INITIAL_STATE,
-  RUNNER_INITIAL_STATE,
-  registerFeatureState,
-  getFeatureState,
-  getAllFeatureStates,
-  setFeatureState,
-  subscribeFeature,
-  defineInteraction,
-  removeInteraction,
-  listInteractions,
-  isProjectRouteConnected,
-  onProjectRouteAvailability,
-
-  // Feature: Ruta del proyecto (<qa-project-route>)
-  createProjectRoute,
-  getProjectRouteState,
-
-  // Feature: Consola de ejecución (<qa-runner>)
-  createRunner,
-  getRunnerState
-};
+  createWorkspace,
+  getWorkspaceState,
+  locatePythonTest,
+  locateMdTestCase,
+  findDefHeaderEndLine,
+  pythonFuncHasBody,
+  indentLen
+} from './workspace/workspace.js';

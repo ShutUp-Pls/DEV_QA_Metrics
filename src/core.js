@@ -178,37 +178,17 @@ export const state = {
     acs: new Map(),
     tests: new Map()
   },
-  // Estado de la interfaz: pestaña activa, selección, ediciones y plegado de tablas.
+  // Estado de la interfaz: pestaña activa, selección, edición de diagnóstico y plegado de tablas.
   ui: {
     tab: 'resumen',
     refMode: 'mediana',
-    docViewMode: 'vista',
     expandedTests: new Set(),
     heatmapTableState: { sections: {}, inactive: {} },
     detailTableState: { sections: {}, inactive: {} },
-    noteOpen: false,
-    docField: null,
     diag: null,
     chartEditCols: new Set(),
     sessionAjustes: new Map(),
     testIdx: 0
-  },
-  // Editor de código: archivos abiertos, vista activa, rango de la función y diff.
-  editor: {
-    mode: 'full',
-    diff: false,
-    range: null,
-    offset: 0,
-    files: new Map(),
-    activeKey: null,
-    resolution: null
-  },
-  // Editor directo de documentación .md (panel izquierdo).
-  mdEditor: {
-    mode: 'full',
-    diff: false,
-    range: null,
-    offset: 0
   }
 };
 
@@ -226,7 +206,6 @@ export const SKIP_DIRS = new Set(['.git','node_modules','.venv','venv','__pycach
  * 4 · Utilidades puras
  * ══════════════════════════════════════════════════════════════════════ */
 
-export const $ = id => document.getElementById(id);
 export const label = c => CFG.SHORT[c] || c.replace(/_/g, ' ');
 export const piso  = c => CFG.PISO[c] || 0;
 export const median = a => { const s = [...a].sort((x,y)=>x-y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m-1]+s[m])/2; };
@@ -235,7 +214,6 @@ export const clamp = (x,a,b) => Math.max(a, Math.min(b, x));
 export const approxEq = (a, b) => a != null && b != null && Math.abs(a - b) <= Math.max(1e-9, Math.abs(b) * 1e-6);
 export const estadoDe = s => s>=80?'Saludable':s>=60?'Aceptable':s>=40?'En riesgo':'Crítica';
 export const rgb = c => `rgb(${(c||[229,231,235]).join(',')})`;
-export const escapeHtml = s => String(s??'').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 export const escapeRegExp = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const fmt = v => v==null?'-':v===0?'0':Math.abs(v)<0.0001?v.toExponential(1):String(Number(v.toPrecision(3)));
 
@@ -243,152 +221,5 @@ export const isSkip = r => String(r?.resultado_final||'').trim().toUpperCase()==
 export const isPass = r => String(r?.resultado_final||'').trim().toUpperCase()==='PASSED';
 export const isFail = r => !isSkip(r) && !isPass(r);
 
-export const normalizeLineEndings = s => String(s ?? '').replace(/\r\n?/g, '\n');
-
 export const normalizeRelPath = p =>
   String(p || '').replace(/\\/g, '/').replace(/^\/+|^\.\//g, '').trim();
-
-export const stripParamSuffix = s =>
-  String(s || '').replace(/\[.*\]$/, '').trim();
-
-/* ══════════════════════════════════════════════════════════════════════
- * 5 · Persistencia local (IndexedDB)
- * ══════════════════════════════════════════════════════════════════════ */
-
-export const IDB = {
-  open() {
-    return new Promise((res, rej) => {
-      const req = indexedDB.open('qa_metricas_routes_v1', 1);
-      req.onupgradeneeded = () => req.result.createObjectStore('kv');
-      req.onsuccess = () => res(req.result);
-      req.onerror = () => rej(req.error);
-    });
-  },
-  async get(key) {
-    const db = await this.open();
-    return new Promise((res, rej) => {
-      const req = db.transaction('kv', 'readonly').objectStore('kv').get(key);
-      req.onsuccess = () => res(req.result ?? null);
-      req.onerror = () => rej(req.error);
-    });
-  },
-  async set(key, val) {
-    const db = await this.open();
-    return new Promise((res, rej) => {
-      const tx = db.transaction('kv', 'readwrite');
-      tx.objectStore('kv').put(val, key);
-      tx.oncomplete = () => res();
-      tx.onerror = () => rej(tx.error);
-    });
-  },
-  async del(key) {
-    const db = await this.open();
-    return new Promise((res, rej) => {
-      const tx = db.transaction('kv', 'readwrite');
-      tx.objectStore('kv').delete(key);
-      tx.oncomplete = () => res();
-      tx.onerror = () => rej(tx.error);
-    });
-  }
-};
-
-/** Verifica (y opcionalmente solicita) permiso de lectura/escritura sobre un handle. */
-export async function ensurePermission(handle, ask = false) {
-  if (!handle) return false;
-  try {
-    const opts = { mode: 'readwrite' };
-    if (await handle.queryPermission(opts) === 'granted') return true;
-    if (ask && await handle.requestPermission(opts) === 'granted') return true;
-  } catch (_) {
-    return false;
-  }
-  return false;
-}
-
-/* ══════════════════════════════════════════════════════════════════════
- * 6 · Adaptador de handles locales vía server.py (rutas explícitas)
- * ══════════════════════════════════════════════════════════════════════ */
-
-function joinFsPath(base, name) {
-  if (!base) return name;
-  const sep = base.includes('\\') && !base.includes('/') ? '\\' : '/';
-  return base.replace(/[\\/]+$/, '') + sep + name;
-}
-
-export class ServerFileHandle {
-  constructor(fullPath, name) {
-    this.kind = 'file';
-    this.fullPath = fullPath;
-    this.name = name || fullPath.split(/[\\/]/).filter(Boolean).pop() || fullPath;
-    this.isServerHandle = true;
-  }
-  async queryPermission() { return 'granted'; }
-  async requestPermission() { return 'granted'; }
-  async getFile() {
-    const resp = await fetch(`/api/fs/read?path=${encodeURIComponent(this.fullPath)}`, { cache: 'no-store' });
-    const data = await resp.json();
-    if (!resp.ok || !data.ok) throw new Error(data.error || `No se pudo leer ${this.name}`);
-    const content = data.content ?? '';
-    return { name: this.name, text: async () => content };
-  }
-  async createWritable() {
-    let buffer = '';
-    const targetPath = this.fullPath;
-    return {
-      async write(chunk) {
-        buffer += typeof chunk === 'string' ? chunk : String(chunk ?? '');
-      },
-      async close() {
-        const resp = await fetch('/api/fs/write', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: targetPath, content: buffer })
-        });
-        const data = await resp.json();
-        if (!resp.ok || !data.ok) throw new Error(data.error || 'No se pudo escribir el archivo');
-      }
-    };
-  }
-}
-
-export class ServerDirHandle {
-  constructor(fullPath, name) {
-    this.kind = 'directory';
-    this.fullPath = fullPath;
-    this.name = name || fullPath.split(/[\\/]/).filter(Boolean).pop() || fullPath;
-    this.isServerHandle = true;
-  }
-  async queryPermission() { return 'granted'; }
-  async requestPermission() { return 'granted'; }
-  async *entries() {
-    const resp = await fetch(`/api/fs/list?path=${encodeURIComponent(this.fullPath)}`, { cache: 'no-store' });
-    const data = await resp.json();
-    if (!resp.ok || !data.ok) throw new Error(data.error || 'No se pudo listar la carpeta');
-    for (const item of data.entries || []) {
-      const h = item.kind === 'directory'
-        ? new ServerDirHandle(item.path, item.name)
-        : new ServerFileHandle(item.path, item.name);
-      yield [item.name, h];
-    }
-  }
-  async getDirectoryHandle(name, opts = {}) {
-    const target = joinFsPath(this.fullPath, name);
-    if (opts?.create) {
-      return new ServerDirHandle(target, name);
-    }
-    const resp = await fetch(`/api/fs/stat?path=${encodeURIComponent(target)}&kind=directory`, { cache: 'no-store' });
-    const data = await resp.json();
-    if (!resp.ok || !data.ok || !data.exists) throw new Error(`No existe el directorio: ${name}`);
-    return new ServerDirHandle(data.path, data.name);
-  }
-  async getFileHandle(name, opts = {}) {
-    const target = joinFsPath(this.fullPath, name);
-    if (opts?.create) {
-      return new ServerFileHandle(target, name);
-    }
-    const resp = await fetch(`/api/fs/stat?path=${encodeURIComponent(target)}&kind=file`, { cache: 'no-store' });
-    const data = await resp.json();
-    if (!resp.ok || !data.ok || !data.exists) throw new Error(`No existe el archivo: ${name}`);
-    return new ServerFileHandle(data.path, data.name);
-  }
-}
