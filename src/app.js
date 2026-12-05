@@ -1,16 +1,13 @@
 // En src/app.js — bloque de imports y variables de módulo completo
 import {
-  CFG, state, SKIP_DIRS, PAIR_RE, loadConfig, rgb
-} from './core.js';
-import {
-  analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
+  state, analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
   filtrarInformePorTests, mdInfoDe, paresValidos, inferUsMarker, testStatusIcon,
   testScoreLabel, testNeedsAttention, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
   addTestCaseToMd, removeTestCaseFromMd, removeTestFromCsvText
 } from './domain.js';
 import {
-  render, showTab, onTabShow, iniciarDetalle,
+  render, showTab, onTabShow, iniciarDetalle, resetDetalleUiState,
   refrescarListaTests, seleccionarTest, moverTest, drawGlobalCharts,
   destroyAllCharts, openExportDialog, openAddTestDialog,
   sincronizarVistaDesdeMd, guardarMdActualizado, notificarMdGuardado,
@@ -26,9 +23,10 @@ import {
 } from './editor.js';
 import { buildPDF, buildMarkdown } from './export.js';
 import {
-  $, escapeHtml, createSegmentedSwitch, showToast, copiarAlPortapapeles
+  $, escapeHtml, rgb, createSegmentedSwitch, showToast, copiarAlPortapapeles
 } from '../components/index.js';
 import {
+  CFG, setCFG, loadConfig, SKIP_DIRS, PAIR_RE,
   createProjectRoute,
   getProjectRouteState,
   createRunner,
@@ -83,7 +81,6 @@ async function actualizarDatosSinReiniciar() {
   const prevPairKey = state.pairs.activeKey;
   const prevTab = state.ui.tab;
   const prevTestName = state.report.data?.tests?.[state.ui.testIdx]?.name || null;
-  const prevExpanded = new Set(state.ui.expandedTests);
   const prevScroll = getWorkspaceScroll();
 
   try {
@@ -119,7 +116,7 @@ async function actualizarDatosSinReiniciar() {
     $('err').textContent = '';
 
     const validNames = new Set(newReport.tests.map(t => t.name));
-    state.ui.expandedTests = new Set([...prevExpanded].filter(n => validNames.has(n)));
+    $('heat')?.pruneExpandedRows(validNames);
 
     const sameIdx = prevTestName ? newReport.tests.findIndex(t => t.name === prevTestName) : -1;
     if (sameIdx >= 0) state.ui.testIdx = sameIdx;
@@ -253,10 +250,9 @@ async function cargarParActivo(key) {
   state.pairs.activeKey = key;
   resetWorkspace({ clearFiles: false });
   resetRegistry();
-  state.ui.chartEditCols.clear();
+  resetDetalleUiState();
   state.ui.sessionAjustes.clear();
-  state.ui.heatmapTableState = { sections: {}, inactive: {} };
-  state.ui.detailTableState = { sections: {}, inactive: {} };
+  $('heat')?.resetViewState();
   $('err').textContent = '';
 
   resetMd(pair);
@@ -268,7 +264,6 @@ async function cargarParActivo(key) {
   try {
     state.report.data = await analizarParCsv(pair);
     syncRegistryFromState(state.report.data, { usMarker: inferUsMarker() });
-    state.ui.expandedTests.clear();
     destroyAllCharts();
     setPairStatus(pair);
     render();
@@ -293,10 +288,9 @@ function alDesconectarProyecto() {
   extraerRutaDocumentoMd('');
   resetRegistry();
   resetWorkspace({ clearFiles: true });
-  state.ui.chartEditCols.clear();
+  resetDetalleUiState();
   state.ui.sessionAjustes.clear();
-  state.ui.heatmapTableState = { sections: {}, inactive: {} };
-  state.ui.detailTableState = { sections: {}, inactive: {} };
+  $('heat')?.resetViewState();
   state.report.data = null;
   destroyAllCharts();
   renderCodeReportPanel();
@@ -427,7 +421,7 @@ async function eliminarTestSeleccionado() {
     // 5) Recargar informe desde disco y reajustar vista
     const newReport = await analizarParCsv(pair);
     state.report.data = newReport;
-    state.ui.expandedTests.delete(t.name);
+    $('heat')?.deleteExpandedRow(t.name);
 
     if (!newReport.tests.length) {
       state.ui.testIdx = 0;
@@ -471,6 +465,7 @@ async function eliminarTestSeleccionado() {
 // En src/app.js — bindEvents() e initApp() completos
 function bindEvents() {
   // Feature: ruta del proyecto (<qa-project-route>)
+  // Feature: ruta del proyecto (<qa-project-route>)
   projectRouteCtrl = createProjectRoute('projectRoute', {
     theme: 'light',
     showRefresh: true,
@@ -478,9 +473,7 @@ function bindEvents() {
     onDisconnect: () => alDesconectarProyecto(),
     onRefresh: () => actualizarDatosSinReiniciar(),
     onConfigChange: ({ config }) => {
-      if (config?.RUTAS_DEFECTO) {
-        CFG.RUTAS_DEFECTO = { ...CFG.RUTAS_DEFECTO, ...config.RUTAS_DEFECTO };
-      }
+      if (config) setCFG(config);
     }
   });
 

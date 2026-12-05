@@ -1,23 +1,63 @@
-// src/domain.js — modelo de dominio, sin DOM: motor de salud de métricas y
-// documentación .md.
+// src/domain.js — base de src/: estado compartido, motor de salud de métricas
+// y modelo de documentación .md (sin DOM).
 //
-// CAPA: aplicación (src/). No toca el DOM ni conoce los componentes.
+// CAPA: aplicación (src/). No toca el DOM ni conoce los componentes visuales.
+// Es la base del grafo interno de src/:
 //
-// Todo lo que "calcula" la aplicación vive aquí; las pantallas y los
-// controladores solo consumen estos resultados. Mantiene el grafo de
-// dependencias en una sola dirección.
-//
-// Dos bloques independientes:
-//
-//   1 · Motor de salud  — cómo se puntúa cada métrica y cada test.
-//   2 · Modelo del .md  — cómo se lee y se reescribe la documentación.
-//
-//   src/domain.js ──► src/core.js
+//   src/domain.js  ──► components/index.js (utilidades puras), features/index.js (config/constantes QA)
+//   src/editor.js  ──► src/domain.js
+//   src/views.js   ──► src/{domain,editor}.js
+//   src/export.js  ──► src/{domain,views}.js
+//   src/app.js     ──► src/{domain,editor,views,export}.js
 
 import {
-  CFG, state, median, mean, clamp, estadoDe, piso, label, DUP, ABSOLUTE,
-  isFail, isSkip, escapeRegExp, approxEq, fmt, normalizeRelPath
-} from './core.js';
+  median, mean, clamp, approxEq, escapeRegExp, fmt
+} from '../components/index.js';
+import {
+  CFG, label, piso, DUP, ABSOLUTE, estadoDe, isFail, isSkip, normalizeRelPath
+} from '../features/index.js';
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 0 · Estado compartido de la aplicación en src/
+ * ══════════════════════════════════════════════════════════════════════ */
+
+export const state = {
+  // Pares x-us-yy detectados y par activo.
+  pairs: {
+    map: new Map(),
+    activeKey: ''
+  },
+  // Resultado del análisis del CSV (el "informe" en memoria).
+  report: {
+    data: null
+  },
+  // Documentación .md del par activo.
+  md: {
+    docs: {},
+    usTitle: '',
+    usStory: '',
+    raw: '',
+    savedRaw: '',
+    fileName: '',
+    dirty: false,
+    ruta: ''
+  },
+  // Registro canónico de tests y ACs del par activo (metadatos protegidos al guardar).
+  registry: {
+    usTitle: '',
+    usStory: '',
+    ruta: '',
+    acs: new Map(),
+    tests: new Map()
+  },
+  // Estado global de navegación/análisis de la aplicación.
+  ui: {
+    tab: 'resumen',
+    refMode: 'mediana',
+    sessionAjustes: new Map(),
+    testIdx: 0
+  }
+};
 
 /* ══════════════════════════════════════════════════════════════════════
  * 1 · Motor de salud de métricas

@@ -1,29 +1,12 @@
 // src/views.js — las dos pantallas del análisis: "Resumen" y "Detalle".
 //
-// CAPA: aplicación (src/). Este módulo dibuja la interfaz y es el único que
-// conoce el HTML del documento. Contiene:
+// CAPA: aplicación (src/). Prepara los descriptores de datos del dominio y
+// consume components/index.js y features/index.js.
 //
-//   1 · Pestañas              — switch Resumen/Detalle y sus callbacks.
-//   2 · Resumen               — KPIs y mapa de calor.
-//   3 · Detalle: navegación   — filtro, lista de tests y ir al anterior/siguiente.
-//   4 · Detalle: panel        — ficha del test seleccionado (estado, métricas, .md).
-//   5 · Detalle: menú        — menú contextual de una métrica (¿aplica? / diagnóstico).
-//   6 · Detalle: edición .md — nota, documentación funcional y diagnóstico.
-//   7 · Gráficos              — montaje de los canvas de Chart.js.
-//
-// La tabla del mapa de calor y los KPIs exponen `data-action` en lugar de
-// `onclick` inline: las acciones se resuelven por delegación desde app.js, así
-// el documento nunca necesita JavaScript embebido ni variables en `window`.
-//
-// Este módulo NO sabe cómo se dibuja un gráfico ni cómo se mezclan los
-// componentes: prepara los datos (dominio) y consume js/app.js.
-//
-//   src/views.js ──► src/{core,domain,editor}.js, js/app.js
-// En src/views.js — bloque de imports completo
+//   src/views.js ──► src/{domain,editor}.js, components/index.js, features/index.js
 
-import { CFG, state, fmt, rgb, label, DUP } from './core.js';
 import {
-  mdInfoDe, descDe, parseMd, upsertNotaEnMd, upsertDocCampoEnMd, normalizeDocDisplay,
+  state, mdInfoDe, descDe, parseMd, upsertNotaEnMd, upsertDocCampoEnMd, normalizeDocDisplay,
   aplicarAlcanceMetricas, metricaOculta, normalizarEntradas,
   editarAjusteMetrica, normalizarAjustes, agruparColumnasPorSeccion,
   listarCriteriosAceptacion, calcularSiguienteSerieAc, slugifyTestSuffix,
@@ -38,12 +21,13 @@ import {
   writeMdToDisk
 } from './editor.js';
 import {
-  $, escapeHtml, renderButton, showToast, copiarAlPortapapeles,
+  $, escapeHtml, fmt, rgb, renderButton, showToast, copiarAlPortapapeles,
   createLineChart, createBarChart, createEditableLineChart,
   absoluteBands, evolutionBands,
   createGroupedColumnsTable
 } from '../components/index.js';
-import { isProjectRouteConnected } from '../features/index.js';
+import { CFG, label, DUP, isProjectRouteConnected } from '../features/index.js';
+
 /* ══════════════════════════════════════════════════════════════════════
  * 1 · Pestañas (controladas desde el selector de tests)
  * ══════════════════════════════════════════════════════════════════════ */
@@ -78,6 +62,7 @@ export function showTab(n) {
  * 2 · Resumen: KPIs y mapa de calor
  * ══════════════════════════════════════════════════════════════════════ */
 
+/** Prepara el descriptor del mapa de calor para `<qa-table>`. */
 /** Prepara el descriptor del mapa de calor para `<qa-table>`. */
 export function heatmapTableSpec(R = state.report.data) {
   const sections = agruparColumnasPorSeccion(R.cols);
@@ -156,7 +141,6 @@ export function heatmapTableSpec(R = state.report.data) {
         dataset: { action: 'open-test', idx }
       },
       expandable: Boolean(desc),
-      expanded: Boolean(desc && state.ui.expandedTests.has(t.name)),
       detailTone: t.skipping ? 'skip' : t.failing ? 'fail' : 'pass',
       detailPrefix: desc ? 'Descripción:' : '',
       detailText: desc || '',
@@ -178,12 +162,6 @@ export function heatmapTableSpec(R = state.report.data) {
     ],
     columnGroups,
     rows,
-    collapseState: state.ui.heatmapTableState,
-    onToggleRow: (name, expanded) => {
-      if (!name) return;
-      if (expanded) state.ui.expandedTests.add(name);
-      else state.ui.expandedTests.delete(name);
-    },
     onAction: (action, dataset) => {
       if (action === 'open-test') abrirTestEnDetalle(+dataset.idx);
     }
@@ -257,39 +235,21 @@ const DOC_SECTIONS = [
   ['teardown', 'Teardown']
 ];
 
+let diagEditCol = null;
+const chartEditCols = new Set();
+
 onTabShow('resumen', () => getWorkspaceCtrl()?.closeSheetMenu());
 onTabShow('detalle', () => (state.report.data ? renderDetalleTab() : undefined));
 
 /** Cierra los editores abiertos del panel (ficha + gráficos) y reinicia plegado del test. */
-function cerrarEditores() {
-  state.ui.diag = null;
-  state.ui.chartEditCols.clear();
-  state.ui.detailTableState = { sections: {}, inactive: {} };
-  getWorkspaceCtrl()?.closeSheetEditors({ rerender: false });
+export function resetDetalleUiState() {
+  diagEditCol = null;
+  chartEditCols.clear();
+  getWorkspaceCtrl()?.closeSheetEditors({ rerender: false, resetTable: true });
 }
 
-/** Selecciona el test más problemático, prepara la lista y pre-carga reporte y código. */
-export async function iniciarDetalle() {
-  getWorkspaceCtrl()?.closeSheetMenu();
-  if (!state.report.data?.tests.length) return;
-  const R = state.report.data;
-  const worst = R.tests.reduce(
-    (a, t, i) =>
-      t.failing
-        ? ((a < 0 || !R.tests[a].failing) ? i : a)
-        : t.skipping
-          ? a
-          : ((a < 0 || (!R.tests[a].failing && t.score < R.tests[a].score)) ? i : a),
-    -1
-  );
-  state.ui.testIdx = worst >= 0 ? worst : 0;
-  refrescarListaTests(true, false, false);
-
-  if (state.ui.tab !== 'detalle' && R.tests.length) {
-    cerrarEditores();
-    renderCodeReportPanel();
-    await autoLoadCodeForCurrentTest(false);
-  }
+function cerrarEditores() {
+  resetDetalleUiState();
 }
 
 /** Abre un test concreto en el panel de detalle (usado desde el mapa de calor). */
@@ -478,6 +438,7 @@ function metricCtxSubText(m) {
 }
 
 /** Prepara el descriptor de la tabla de métricas por secciones para `<qa-table>`. */
+/** Prepara el descriptor de la tabla de métricas por secciones para `<qa-table>`. */
 export function metricsTableSpec(t, R = state.report.data) {
   const colSections = agruparColumnasPorSeccion(R.cols);
 
@@ -506,7 +467,7 @@ export function metricsTableSpec(t, R = state.report.data) {
         ? 'No aplica'
         : hideBySkip ? 'Omitido' : m.estado;
       const diagTxt = (m.ignored ? m.ignoredReason : m.diag) || '';
-      const isEditingDiag = state.ui.diag === c;
+      const isEditingDiag = diagEditCol === c;
 
       return {
         id: c,
@@ -554,8 +515,7 @@ export function metricsTableSpec(t, R = state.report.data) {
     labels: {
       showInactive: n => `Mostrar ${n} ${n === 1 ? 'métrica sin uso' : 'métricas sin uso'}`,
       hideInactive: n => `Ocultar ${n} ${n === 1 ? 'métrica sin uso' : 'métricas sin uso'}`
-    },
-    collapseState: state.ui.detailTableState
+    }
   };
 }
 
@@ -694,20 +654,20 @@ export function renderCodeReportPanel({
  * ══════════════════════════════════════════════════════════════════════ */
 
 export function abrirEditorDiagnostico(col) {
-  state.ui.diag = col;
+  diagEditCol = col;
   getWorkspaceCtrl()?.closeSheetInlineEditors({ rerender: false });
   renderCodeReportPanel();
   getWorkspaceCtrl()?.focusSheetTableEditor();
 }
 
 export function cerrarEditorDiagnostico() {
-  state.ui.diag = null;
+  diagEditCol = null;
   renderCodeReportPanel();
 }
 
 export function onSheetInlineEditorToggle({ open }) {
-  if (open && state.ui.diag !== null) {
-    state.ui.diag = null;
+  if (open && diagEditCol !== null) {
+    diagEditCol = null;
     renderCodeReportPanel({ skipMdEditor: true });
   }
 }
@@ -719,7 +679,7 @@ export async function onSheetMetricToggle({ rowId: col, toggleId, checked: aplic
   if (!m) return false;
 
   let texto = '';
-  if (state.ui.diag === col && activeEditorValue != null) {
+  if (diagEditCol === col && activeEditorValue != null) {
     texto = activeEditorValue;
   } else if (aplica) {
     texto = m.ignoredAuto ? (m.diag || '') : (m.ignored ? m.ignoredReason : m.diag);
@@ -775,7 +735,7 @@ export async function guardarDocCampoEnInforme(campo, rawVal) {
   });
 
   state.md.dirty = true;
-  state.ui.diag = null;
+  diagEditCol = null;
   render();
   await guardarMdActualizado();
 }
@@ -803,7 +763,7 @@ export async function actualizarEstadoDiagnostico(col, aplica, texto = '') {
     cambio = true;
   }
 
-  state.ui.diag = null;
+  diagEditCol = null;
   if (!cambio) {
     renderCodeReportPanel();
     return true;
@@ -839,7 +799,7 @@ export async function actualizarAjusteMetrica(col, payload = null) {
   if (!validated.ok) return validated.error;
 
   const { params: cleanParams, reason: cleanReason } = validated;
-  state.ui.chartEditCols.delete(col);
+  chartEditCols.delete(col);
   const info = mdInfoDe(t);
 
   // Fallback en memoria si el test no tiene ID tipo ACx_yyy
@@ -1367,7 +1327,7 @@ export function drawTestMetricCharts() {
             title: m.customReason ? `Ajuste manual: ${m.customReason}` : 'Parámetros ajustados manualmente'
           }
         : null,
-      mode: state.ui.chartEditCols.has(c) ? 'edit' : 'chart',
+      mode: chartEditCols.has(c) ? 'edit' : 'chart',
       chart: { ...spec, title: '', draggableLines },
       stats,
       params,
@@ -1378,8 +1338,8 @@ export function drawTestMetricCharts() {
       },
       hasCustom: m.isCustom,
       onModeChange: nextMode => {
-        if (nextMode === 'edit') state.ui.chartEditCols.add(c);
-        else state.ui.chartEditCols.delete(c);
+        if (nextMode === 'edit') chartEditCols.add(c);
+        else chartEditCols.delete(c);
       },
       onApply: payload => actualizarAjusteMetrica(c, payload),
       onReset: () => actualizarAjusteMetrica(c, null)

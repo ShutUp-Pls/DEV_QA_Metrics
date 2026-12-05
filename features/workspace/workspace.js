@@ -6,7 +6,7 @@
 //   · Nunca importa de src/, de features/index.js ni de otras features.
 //   · Administra el estado global `workspace` en ../interactions.js y reacciona a `projectRoute`.
 
-import { ensurePermission } from '../common.js';
+import { ensurePermission, SKIP_DIRS, normalizeRelPath } from '../common.js';
 import {
   WORKSPACE_INITIAL_STATE,
   registerFeatureState,
@@ -16,6 +16,7 @@ import {
   unbindFeatureController
 } from '../interactions.js';
 import {
+  escapeRegExp,
   createStyleManager,
   setupFactory,
   getThemeAttr,
@@ -31,10 +32,6 @@ import {
 const TAG_NAME = 'qa-workspace';
 const FEATURE_NAME = 'workspace';
 const CSS_URL = new URL('./workspace.css', import.meta.url).href;
-const SKIP_DIRS = new Set([
-  '.git', 'node_modules', '.venv', 'venv', '__pycache__',
-  '.pytest_cache', 'dist', 'build', '.mypy_cache', '.tox', 'migrations'
-]);
 const MD_SYNC_DEBOUNCE_MS = 180;
 const controllers = new WeakMap();
 
@@ -288,7 +285,7 @@ export function locateMdTestCase(content, { labelId = '', funcNames = [] } = {})
 
 async function getFileHandleByPath(rootDirHandle, relPath) {
   if (!rootDirHandle || !relPath) return null;
-  const clean = String(relPath).replace(/\\/g, '/').replace(/^\/+|^\.\//g, '').trim();
+  const clean = normalizeRelPath(relPath);
   if (!clean) return null;
 
   const trySegments = async parts => {
@@ -314,7 +311,7 @@ async function getFileHandleByPath(rootDirHandle, relPath) {
 
 async function ensureFileHandleForWrite(rootDirHandle, relPath) {
   if (!rootDirHandle || !relPath) return null;
-  const clean = String(relPath).replace(/\\/g, '/').replace(/^\/+|^\.\//g, '').trim();
+  const clean = normalizeRelPath(relPath);
   const parts = clean.split('/').filter(Boolean);
   if (!parts.length) return null;
 
@@ -687,7 +684,7 @@ export class QaWorkspace extends HTMLElement {
       this._md.pair = null;
     }
 
-    this._sheetEl.closeEditors({ rerender: false });
+    this._sheetEl.closeEditors({ rerender: false, resetTable: true });
     this._renderCodeEditor();
     this._renderMdEditor();
     this._publishState({
@@ -1088,7 +1085,7 @@ export class QaWorkspace extends HTMLElement {
     if (!this._dirHandle) {
       return { ok: false, error: 'No hay carpeta de proyecto conectada.' };
     }
-    const cleanPath = String(relPath || '').replace(/\\/g, '/').replace(/^\/+|^\.\//g, '').trim();
+    const cleanPath = normalizeRelPath(relPath);
     if (!cleanPath) {
       return { ok: false, error: 'No se especificó la ruta del archivo .py.' };
     }

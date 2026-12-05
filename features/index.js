@@ -1,6 +1,9 @@
 // features/index.js — ÚNICO punto de salida de features/ hacia src/.
 
 export {
+  PAIR_RE,
+  SKIP_DIRS,
+  normalizeRelPath,
   cleanInputPath,
   joinFsPath,
   extractDefaultProjectRoute,
@@ -10,9 +13,21 @@ export {
   ServerFileHandle,
   IDB,
   ensurePermission,
+  FALLBACK_CFG,
+  CFG,
+  setCFG,
   readConfigJson,
+  loadConfig,
   writeConfigJson,
-  updateConfigJson
+  updateConfigJson,
+  DUP,
+  ABSOLUTE,
+  label,
+  piso,
+  estadoDe,
+  isSkip,
+  isPass,
+  isFail
 } from './common.js';
 export {
   PROJECT_ROUTE_INITIAL_STATE,

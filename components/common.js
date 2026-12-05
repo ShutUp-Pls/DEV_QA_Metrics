@@ -126,3 +126,28 @@ export async function copiarAlPortapapeles(texto, mensaje = 'Copiado al portapap
     showToast('No se pudo copiar al portapapeles', 'err');
   }
 }
+
+/* ══════════════════════════════════════════════════════════════════════
+ * Utilidades puras genéricas (matemática, formato, cadenas y color CSS)
+ * ══════════════════════════════════════════════════════════════════════ */
+
+export const median = a => {
+  const s = [...a].sort((x, y) => x - y);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+
+export const mean = a => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
+export const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+export const approxEq = (a, b) => a != null && b != null && Math.abs(a - b) <= Math.max(1e-9, Math.abs(b) * 1e-6);
+export const rgb = c => `rgb(${(c || [229, 231, 235]).join(',')})`;
+export const escapeRegExp = s => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export const fmt = v => (
+  v == null
+    ? '-'
+    : v === 0
+      ? '0'
+      : Math.abs(v) < 0.0001
+        ? v.toExponential(1)
+        : String(Number(v.toPrecision(3)))
+);

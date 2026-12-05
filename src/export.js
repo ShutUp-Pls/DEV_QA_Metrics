@@ -1,18 +1,19 @@
 // src/export.js — exportación del informe: PDF (jsPDF + autoTable) y Markdown.
 //
 // CAPA: aplicación (src/).
-// Es la única salida de datos de la aplicación: no toca el DOM salvo para leer la
-// opción "incluir gráficos" y para descargar el archivo generado.
+// Reutiliza los descriptores de gráficos preparados por src/views.js y el
+// renderizado de components/index.js.
 //
-// Los gráficos del PDF son los mismos que los de la pantalla: se reutilizan
-// los datos que prepara src/views.js y el componente los dibuja (js/app.js).
-//
-//   src/export.js ──► src/{core,domain,views}.js, js/app.js
+//   src/export.js ──► src/{domain,views}.js, components/index.js, features/index.js
 
-import { CFG, state, label, fmt, DUP, SMALL_MARGIN } from './core.js';
-import { mdInfoDe, descDe, buildSummaryData, metricaOculta } from './domain.js';
+import { state, mdInfoDe, descDe, buildSummaryData, metricaOculta } from './domain.js';
 import { metricChartSpec, globalChartSpec } from './views.js';
-import { descargarBlob, createLineChart, createBarChart, chartToPng } from '../components/index.js';
+import {
+  fmt, descargarBlob, createLineChart, createBarChart, chartToPng
+} from '../components/index.js';
+import { CFG, label, DUP } from '../features/index.js';
+
+const SMALL_MARGIN = { top: 5, bottom: 5, left: 8, right: 8 };
 
 /** Diagnóstico de una métrica tal como se escribió en el .md (el estado "No aplica" ya va en su columna). */
 const diagTxt = m => (m.ignored ? m.ignoredReason : m.diag) || '-';

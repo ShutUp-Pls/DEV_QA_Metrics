@@ -12,7 +12,14 @@ export {
   createStyleManager,
   showToast,
   copiarAlPortapapeles,
-  descargarBlob
+  descargarBlob,
+  median,
+  mean,
+  clamp,
+  approxEq,
+  rgb,
+  escapeRegExp,
+  fmt
 } from './common.js';
 export { renderButton } from './button/button.js';
 export { createSegmentedSwitch } from './switch/switch.js';

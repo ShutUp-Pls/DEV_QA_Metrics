@@ -37,6 +37,7 @@ export class QaSheet extends HTMLElement {
     this._ctxRowId = null;
     this._lastOpenEvt = null;
     this._tableCtrl = null;
+    this._tableCollapseState = { sections: {}, inactive: {} };
     this._callbacks = {
       onFieldSave: null,
       onFieldToggle: null,
@@ -132,11 +133,14 @@ export class QaSheet extends HTMLElement {
     return this;
   }
 
-  setData(patch = {}, { resetEditors = false } = {}) {
+  setData(patch = {}, { resetEditors = false, resetTable = false } = {}) {
     this._data = {
       ...this._data,
       ...patch
     };
+    if (resetTable || (resetEditors && patch.hasData === false)) {
+      this.resetTableState();
+    }
     if (resetEditors) {
       this._editingField = null;
       this._editingNote = false;
@@ -148,10 +152,15 @@ export class QaSheet extends HTMLElement {
     return this;
   }
 
-  closeEditors({ rerender = true } = {}) {
+  resetTableState() {
+    this._tableCollapseState = { sections: {}, inactive: {} };
+  }
+
+  closeEditors({ rerender = true, resetTable = false } = {}) {
     const hadOpen = Boolean(this._editingField || this._editingNote);
     this._editingField = null;
     this._editingNote = false;
+    if (resetTable) this.resetTableState();
     this.closeMenu();
     if (hadOpen && rerender) this._render();
   }
@@ -336,6 +345,7 @@ export class QaSheet extends HTMLElement {
 
       this._tableCtrl = createSectionedTable(mount, {
         ...baseCfg,
+        collapseState: baseCfg.collapseState || this._tableCollapseState,
         theme,
         interactiveRows: baseCfg.interactiveRows ?? hasMenu,
         preventContextMenu: baseCfg.preventContextMenu ?? hasMenu,

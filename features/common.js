@@ -4,8 +4,17 @@
 import { descargarBlob } from '../components/index.js';
 
 /* ══════════════════════════════════════════════════════════════════════
- * 2 · Utilidades y verificación de rutas
+ * 2 · Utilidades, constantes y verificación de rutas del proyecto
  * ══════════════════════════════════════════════════════════════════════ */
+
+export const PAIR_RE = /^([a-z0-9]+-us-\d+)\.(csv|md)$/i;
+export const SKIP_DIRS = new Set([
+  '.git', 'node_modules', '.venv', 'venv', '__pycache__',
+  '.pytest_cache', 'dist', 'build', '.mypy_cache', '.tox', 'migrations'
+]);
+
+export const normalizeRelPath = p =>
+  String(p || '').replace(/\\/g, '/').replace(/^\/+|^\.\//g, '').trim();
 
 export function cleanInputPath(raw) {
   const s = String(raw ?? '').trim();
@@ -230,8 +239,111 @@ export async function ensurePermission(handle, ask = false) {
 }
 
 /* ══════════════════════════════════════════════════════════════════════
- * 5 · Lectura y escritura segura de config.json
+ * 5 · Configuración del proyecto (config.json): defaults, lectura y escritura
  * ══════════════════════════════════════════════════════════════════════ */
+
+export const FALLBACK_CFG = {
+  RUTAS_DEFECTO: { proyecto: '' },
+  EXCLUDED_COLS: ['duracion_total'],
+  SHORT: {},
+  DUP_OK: 2,
+  DUP_RISK: 10,
+  REF_MODE: 'mediana',
+  PISO: {},
+  AUTO_NO_APLICA: [
+    {
+      id: 'sin_db',
+      cuando_cero: ['consultas_db', 'tiempo_db_total_s'],
+      metricas: [
+        'consultas_db',
+        'consultas_lectura',
+        'consultas_escritura',
+        'tiempo_db_total_s',
+        'tiempo_db_promedio_s',
+        'consulta_mas_lenta_s',
+        'consultas_duplicadas'
+      ],
+      motivo: 'Sin acceso a la BD'
+    }
+  ],
+  METRIC_SECTIONS: [
+    {
+      id: 'tiempos',
+      title: 'Métricas de tiempo',
+      default: true,
+      metricas: [
+        'duracion_setup',
+        'duracion_call',
+        'duracion_teardown'
+      ]
+    },
+    {
+      id: 'memoria',
+      title: 'Métricas de memoria',
+      metricas: [
+        'memoria_peak_mb',
+        'memoria_final_mb'
+      ]
+    },
+    {
+      id: 'base_datos',
+      title: 'Métricas de base de datos',
+      metricas: [
+        'consultas_db',
+        'consultas_lectura',
+        'consultas_escritura',
+        'tiempo_db_total_s',
+        'tiempo_db_promedio_s',
+        'consulta_mas_lenta_s',
+        'consultas_duplicadas'
+      ]
+    }
+  ],
+  COLOR: {
+    Ideal: [187, 247, 208],
+    'No aceptable': [254, 202, 202],
+    Saludable: [187, 247, 208],
+    Aceptable: [236, 252, 203],
+    'En riesgo': [254, 215, 170],
+    'Crítica': [254, 202, 202],
+    'Test fallando': [254, 202, 202],
+    'Test omitido': [229, 231, 235],
+    'Sin ejecuciones': [229, 231, 235]
+  },
+  SOLID: {
+    Saludable: '#16a34a',
+    Aceptable: '#84cc16',
+    'En riesgo': '#f59e0b',
+    'Crítica': '#dc2626',
+    'Test fallando': '#7f1d1d',
+    'Test omitido': '#9ca3af',
+    'Sin ejecuciones': '#9ca3af'
+  },
+  METODOLOGIA: [],
+  PDF_MAP: { '•': '-', '→': '->', '≥': '>=', '≤': '<=', '≠': '!=', '—': '-', '–': '-', '…': '...', '\u00a0': ' ' }
+};
+
+export let CFG = structuredClone(FALLBACK_CFG);
+
+export function setCFG(cfg = {}) {
+  CFG = {
+    ...FALLBACK_CFG,
+    ...cfg,
+    REF_MODE: cfg.REF_MODE === 'promedio' ? 'promedio' : FALLBACK_CFG.REF_MODE,
+    RUTAS_DEFECTO: { ...FALLBACK_CFG.RUTAS_DEFECTO, ...(cfg.RUTAS_DEFECTO || {}) },
+    EXCLUDED_COLS: Array.isArray(cfg.EXCLUDED_COLS) ? cfg.EXCLUDED_COLS : FALLBACK_CFG.EXCLUDED_COLS,
+    SHORT: { ...FALLBACK_CFG.SHORT, ...(cfg.SHORT || {}) },
+    PISO: { ...FALLBACK_CFG.PISO, ...(cfg.PISO || {}) },
+    AUTO_NO_APLICA: Array.isArray(cfg.AUTO_NO_APLICA) ? cfg.AUTO_NO_APLICA : FALLBACK_CFG.AUTO_NO_APLICA,
+    METRIC_SECTIONS: Array.isArray(cfg.METRIC_SECTIONS) && cfg.METRIC_SECTIONS.length
+      ? cfg.METRIC_SECTIONS
+      : FALLBACK_CFG.METRIC_SECTIONS,
+    COLOR: { ...FALLBACK_CFG.COLOR, ...(cfg.COLOR || {}) },
+    SOLID: { ...FALLBACK_CFG.SOLID, ...(cfg.SOLID || {}) },
+    PDF_MAP: { ...FALLBACK_CFG.PDF_MAP, ...(cfg.PDF_MAP || {}) },
+    METODOLOGIA: Array.isArray(cfg.METODOLOGIA) ? cfg.METODOLOGIA : FALLBACK_CFG.METODOLOGIA
+  };
+}
 
 let lastConfigSnapshot = null;
 
@@ -261,6 +373,17 @@ export async function readConfigJson() {
     data: lastConfigSnapshot ? structuredClone(lastConfigSnapshot) : null,
     error: lastErr
   };
+}
+
+/** Carga config.json e hidrata `CFG` en memoria. */
+export async function loadConfig() {
+  const res = await readConfigJson();
+  if (res.ok && res.data) {
+    setCFG(res.data);
+    return { ok: true, url: res.url, data: CFG };
+  }
+  console.warn('[config] No se pudo cargar config.json, usando valores por defecto:', res.error);
+  return { ok: false, error: res.error, data: CFG };
 }
 
 /**
@@ -322,12 +445,28 @@ export async function writeConfigJson(cfgData, { configFileHandle = null } = {})
 
 /**
  * Lee el config.json actual, aplica una transformación parcial sin perder el resto
- * de las secciones y persiste el resultado.
+ * de las secciones, persiste el resultado y sincroniza `CFG`.
  */
 export async function updateConfigJson(updater, opts = {}) {
   const readRes = await readConfigJson();
-  const base = readRes.data || {};
+  const base = readRes.data || structuredClone(CFG);
   const next = typeof updater === 'function' ? updater(structuredClone(base)) : { ...base, ...updater };
   const writeRes = await writeConfigJson(next, opts);
+  if (writeRes.mode !== 'aborted') setCFG(next);
   return { ...writeRes, config: next };
 }
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 6 · Constantes y utilidades puras propias del proyecto QA
+ * ══════════════════════════════════════════════════════════════════════ */
+
+export const DUP = 'consultas_duplicadas';
+export const ABSOLUTE = new Set([DUP]);
+
+export const label = c => CFG.SHORT[c] || c.replace(/_/g, ' ');
+export const piso = c => CFG.PISO[c] || 0;
+export const estadoDe = s => (s >= 80 ? 'Saludable' : s >= 60 ? 'Aceptable' : s >= 40 ? 'En riesgo' : 'Crítica');
+
+export const isSkip = r => String(r?.resultado_final || '').trim().toUpperCase() === 'SKIPPED';
+export const isPass = r => String(r?.resultado_final || '').trim().toUpperCase() === 'PASSED';
+export const isFail = r => !isSkip(r) && !isPass(r);

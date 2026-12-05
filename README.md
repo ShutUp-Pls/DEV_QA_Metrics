@@ -16,7 +16,7 @@ Toda pieza reutilizable vive autocontenida en su propia carpeta (`components/<no
 ## 2. Jerarquía interna de `components/`
 
 ### Nexo común
-- **`components/common.js`**: cero imports. Concentra utilidades compartidas (`$`, `escapeHtml`, manejo de atributos/colores CSS, `resolveHostElement`), el cargador de estilos local (`createStyleManager`) y servicios globales de interfaz (`showToast`, `copiarAlPortapapeles`, `descargarBlob`).
+- **`components/common.js`**: cero imports. Concentra utilidades genéricas compartidas (`$`, `escapeHtml`, `escapeRegExp`, `median`, `mean`, `clamp`, `approxEq`, `fmt`, `rgb`, manejo de atributos/temas, `resolveHostElement`, `setupFactory`), el cargador de estilos local (`createStyleManager`) y servicios globales de interfaz (`showToast`, `copiarAlPortapapeles`, `descargarBlob`).
 
 ### Niveles de herencia (directa, sin prefijos en los nombres)
 - **Nivel 0** *(solo importan de `../common.js`)*:
@@ -37,8 +37,7 @@ Toda pieza reutilizable vive autocontenida en su propia carpeta (`components/<no
 
 ## 3. Jerarquía interna de `features/`
 
-- **`features/common.js`**: importa solo desde `../components/index.js`. Concentra utilidades compartidas entre features (verificación de rutas locales, selector nativo, adaptadores `ServerDirHandle`/`ServerFileHandle`, `IDB`, permisos y lectura/escritura de `config.json`).
-- **`features/interactions.js`**: cero imports. Administra el estado global de cada feature y las reacciones declarativas entre widgets (`defineInteraction`, `onProjectRouteAvailability`, incluyendo la sincronización automática de `repo` entre `projectRoute` y `runner` y del `dirHandle` entre `projectRoute` y `workspace`).
+- **`features/common.js`**: importa solo desde `../components/index.js`. Concentra utilidades, constantes y configuración propias del proyecto QA: rutas y escaneo (`PAIR_RE`, `SKIP_DIRS`, `normalizeRelPath`, `cleanInputPath`, `joinFsPath`, verificación local y selector nativo), adaptadores `ServerDirHandle`/`ServerFileHandle`, `IDB`/permisos, lectura/escritura y estado de `config.json` (`FALLBACK_CFG`, `CFG`, `setCFG`, `loadConfig`, `readConfigJson`, `writeConfigJson`, `updateConfigJson`), y constantes/predicados del dominio QA (`DUP`, `ABSOLUTE`, `label`, `piso`, `estadoDe`, `isSkip`, `isPass`, `isFail`).
 - **`features/project-route/`** (`<qa-project-route>` / `createProjectRoute()`): búsqueda, validación, carga, bloqueo y persistencia de la ruta del proyecto en `config.json`, con sus temas integrados en `./project-route.css`.
 - **`features/runner/`** (`<qa-runner>` / `createRunner()`): orquestación de `pytest_history_oev.sh` y `recover_pytest_history.sh`, su configuración propia (`config.json`), selectores de tests/commits, vista previa CLI y terminal SSE con sus temas integrados en `./runner.css`.
 - **`features/workspace/`** (`<qa-workspace>` / `createWorkspace()`): espacio de trabajo dividido del test que integra la ficha (`<qa-sheet>`), el editor de documentación Markdown (`<qa-editor>`), el switch flotante Ficha/Editor `.md` (`<qa-switch>`), el divisor ajustable y el editor de código Python (`<qa-editor>`), junto con la resolución, localización y persistencia de archivos `.py`/`.md`.
@@ -84,5 +83,5 @@ features/index.js                     → ./common.js, ./interactions.js, ./proj
 * `features/` solo puede consumir `components/` a través de `components/index.js` y **nunca** puede importar desde `src/`.
 * Ninguna feature importa directamente de otra feature ni de `features/index.js`: las capacidades compartidas viven en `features/common.js` y las reacciones de estado entre widgets se declaran en `features/interactions.js`.
 * Ningún componente dentro de `components/` puede importar desde `features/`, `src/`, `components/index.js` ni desde un componente de su mismo nivel o de un nivel superior.
-* `src/core.js` y `src/domain.js` no tocan el DOM ni dependen de `components/` ni de `features/`.
+* `src/domain.js` es la base de `src/`: concentra `state` y la lógica de dominio sin tocar el DOM, consumiendo únicamente utilidades puras, constantes y configuración a través de `components/index.js` y `features/index.js`.
 * Toda utilidad pura o lógica sin dependencias de capas superiores debe ubicarse en el nivel más bajo posible (menor número de importaciones).

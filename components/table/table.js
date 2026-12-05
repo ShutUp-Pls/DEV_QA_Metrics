@@ -112,6 +112,7 @@ export class QaTable extends HTMLElement {
     this._usingJsData = false;
     this._observer = null;
     this._selectedRowId = null;
+    this._expandedRows = new Set();
     this._config = {
       variant: TABLE_DEFAULTS.variant,
       columns: [],
@@ -293,6 +294,34 @@ export class QaTable extends HTMLElement {
   }
 
   setVisible(visible) { setElementVisible(this, visible); }
+
+  resetCollapseState() {
+    this._config.collapseState = { sections: {}, inactive: {} };
+  }
+
+  getExpandedRows() {
+    return new Set(this._expandedRows);
+  }
+
+  setExpandedRows(ids = []) {
+    this._expandedRows = new Set([...ids].map(String));
+  }
+
+  pruneExpandedRows(validIds) {
+    const valid = validIds instanceof Set ? validIds : new Set(validIds);
+    for (const id of [...this._expandedRows]) {
+      if (!valid.has(id)) this._expandedRows.delete(id);
+    }
+  }
+
+  deleteExpandedRow(rowId) {
+    if (rowId != null) this._expandedRows.delete(String(rowId));
+  }
+
+  resetViewState() {
+    this.resetCollapseState();
+    this._expandedRows.clear();
+  }
 
   _syncButtonsTheme() {
     const t = this.theme;
@@ -545,7 +574,15 @@ export class QaTable extends HTMLElement {
 
     const tbodyHtml = rows.length
       ? rows.map((row, idx) => {
-          const isExp = Boolean(row.expandable && row.expanded);
+          const rowKey = String(row.id ?? '');
+          const isExp = Boolean(
+            row.expandable && (row.expanded !== undefined ? row.expanded : (rowKey && this._expandedRows.has(rowKey)))
+          );
+          if (row.expandable && rowKey && row.expanded !== undefined) {
+            if (row.expanded) this._expandedRows.add(rowKey);
+            else this._expandedRows.delete(rowKey);
+          }
+
           const toggleIcon = row.expandable
             ? `<span class="toggle-icon">${isExp ? '▼' : '▶'}</span>`
             : '';
@@ -555,7 +592,7 @@ export class QaTable extends HTMLElement {
           const actionBtn = renderActionButtonHtml(row.actionButton, theme);
 
           const nameCell =
-            `<td class="${row.expandable ? 'row-name toggleable' : 'row-name'}"${isExp ? ' rowspan="2"' : ''} data-row-idx="${idx}" data-row-id="${escapeHtml(row.id ?? '')}" title="${escapeHtml(row.nameTitle || '')}">` +
+            `<td class="${row.expandable ? 'row-name toggleable' : 'row-name'}"${isExp ? ' rowspan="2"' : ''} data-row-idx="${idx}" data-row-id="${escapeHtml(rowKey)}" title="${escapeHtml(row.nameTitle || '')}">` +
               `${toggleIcon}${nameContent}${actionBtn}` +
             `</td>`;
 
@@ -572,7 +609,7 @@ export class QaTable extends HTMLElement {
                   ...cell,
                   className: [ci === 0 ? 'tbl-grp-start' : '', cell.className || ''].filter(Boolean).join(' ')
                 },
-                { col, rowId: String(row.id ?? ''), colKey: col.key, labels, theme }
+                { col, rowId: rowKey, colKey: col.key, labels, theme }
               );
             }).join('');
           }).join('');
@@ -698,6 +735,7 @@ export class QaTable extends HTMLElement {
     const nameCell = e.target.closest('td.row-name.toggleable');
     if (nameCell && this._table.contains(nameCell)) {
       const idx = Number(nameCell.dataset.rowIdx);
+      const rowId = nameCell.dataset.rowId;
       const descRow = this._table.querySelector(`tr.desc-row[data-desc-idx="${idx}"]`);
       if (!descRow) return;
       const hidden = descRow.classList.toggle('hidden');
@@ -705,7 +743,11 @@ export class QaTable extends HTMLElement {
       const icon = nameCell.querySelector('.toggle-icon');
       if (icon) icon.textContent = hidden ? '▶' : '▼';
       if (this._config.rows[idx]) this._config.rows[idx].expanded = !hidden;
-      this._emit('row-toggle', { rowId: nameCell.dataset.rowId, expanded: !hidden });
+      if (rowId) {
+        if (!hidden) this._expandedRows.add(rowId);
+        else this._expandedRows.delete(rowId);
+      }
+      this._emit('row-toggle', { rowId, expanded: !hidden });
       return;
     }
 

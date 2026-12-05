@@ -3,12 +3,13 @@
 // CAPA: aplicación (src/). Consume <qa-workspace> exclusivamente vía features/index.js
 // e inyecta los guardianes de integridad y los metadatos del dominio.
 
-import { state, escapeRegExp, normalizeRelPath } from './core.js';
 import {
-  mdInfoDe, buildDefaultPyTestBlock, getCandidatePaths, getCandidateFuncNames,
+  state, mdInfoDe, buildDefaultPyTestBlock, getCandidatePaths, getCandidateFuncNames,
   setTestResolvedPath, asegurarIntegridadMd, parseMd, aplicarAlcanceMetricas
 } from './domain.js';
+import { escapeRegExp } from '../components/index.js';
 import {
+  normalizeRelPath,
   createWorkspace,
   locatePythonTest,
   findDefHeaderEndLine,
