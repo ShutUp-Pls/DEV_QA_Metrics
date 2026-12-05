@@ -50,7 +50,5 @@ export {
   getWorkspaceState,
   locatePythonTest,
   locateMdTestCase,
-  findDefHeaderEndLine,
-  pythonFuncHasBody,
-  indentLen
+  ensurePythonTestsIntegrity
 } from './workspace/workspace.js';

@@ -4,11 +4,11 @@
 // CAPA: aplicación (src/). No toca el DOM ni conoce los componentes visuales.
 // Es la base del grafo interno de src/:
 //
-//   src/domain.js  ──► components/index.js (utilidades puras), features/index.js (config/constantes QA)
-//   src/editor.js  ──► src/domain.js
-//   src/views.js   ──► src/{domain,editor}.js
-//   src/export.js  ──► src/{domain,views}.js
-//   src/app.js     ──► src/{domain,editor,views,export}.js
+//   src/domain.js    ──► components/index.js (utilidades puras), features/index.js (config/constantes QA)
+//   src/workspace.js ──► src/domain.js
+//   src/views.js     ──► src/{domain,workspace}.js
+//   src/export.js    ──► src/{domain,views}.js
+//   src/app.js       ──► src/{domain,workspace,views,export}.js
 
 import {
   median, mean, clamp, approxEq, escapeRegExp, fmt

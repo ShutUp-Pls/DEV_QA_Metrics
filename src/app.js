@@ -7,7 +7,7 @@ import {
   addTestCaseToMd, removeTestCaseFromMd, removeTestFromCsvText
 } from './domain.js';
 import {
-  render, showTab, onTabShow, iniciarDetalle, resetDetalleUiState,
+  render, showTab, onTabShow, resetDetalleUiState,
   refrescarListaTests, seleccionarTest, moverTest, drawGlobalCharts,
   destroyAllCharts, openExportDialog, openAddTestDialog,
   sincronizarVistaDesdeMd, guardarMdActualizado, notificarMdGuardado,
@@ -20,7 +20,7 @@ import {
   getWorkspaceScroll, restoreWorkspaceScroll, hasUnsavedWorkspaceChanges,
   autoLoadCodeForCurrentTest, reloadCleanEditorFiles,
   collectTestsCode, addTestToPyFile, removeTestFromPyFile
-} from './editor.js';
+} from './workspace.js';
 import { buildPDF, buildMarkdown } from './export.js';
 import {
   $, escapeHtml, rgb, createSegmentedSwitch, showToast, copiarAlPortapapeles
@@ -267,7 +267,7 @@ async function cargarParActivo(key) {
     destroyAllCharts();
     setPairStatus(pair);
     render();
-    await iniciarDetalle();
+    refrescarListaTests(false, false, false);
     showTab(state.ui.tab);
     syncRunner(true);
   } catch (x) {

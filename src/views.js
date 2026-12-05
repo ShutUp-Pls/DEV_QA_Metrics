@@ -3,7 +3,7 @@
 // CAPA: aplicación (src/). Prepara los descriptores de datos del dominio y
 // consume components/index.js y features/index.js.
 //
-//   src/views.js ──► src/{domain,editor}.js, components/index.js, features/index.js
+//   src/views.js ──► src/{domain,workspace}.js, components/index.js, features/index.js
 
 import {
   state, mdInfoDe, descDe, parseMd, upsertNotaEnMd, upsertDocCampoEnMd, normalizeDocDisplay,
@@ -19,7 +19,7 @@ import {
   autoLoadCodeForCurrentTest,
   renderMdEditorForCurrentTest,
   writeMdToDisk
-} from './editor.js';
+} from './workspace.js';
 import {
   $, escapeHtml, fmt, rgb, renderButton, showToast, copiarAlPortapapeles,
   createLineChart, createBarChart, createEditableLineChart,

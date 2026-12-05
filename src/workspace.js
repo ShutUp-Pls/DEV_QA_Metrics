@@ -1,4 +1,4 @@
-// src/editor.js — adaptador de dominio entre src/ y la feature <qa-workspace>.
+// src/workspace.js — adaptador de dominio entre src/ y la feature <qa-workspace>.
 //
 // CAPA: aplicación (src/). Consume <qa-workspace> exclusivamente vía features/index.js
 // e inyecta los guardianes de integridad y los metadatos del dominio.
@@ -7,14 +7,10 @@ import {
   state, mdInfoDe, buildDefaultPyTestBlock, getCandidatePaths, getCandidateFuncNames,
   setTestResolvedPath, asegurarIntegridadMd, parseMd, aplicarAlcanceMetricas
 } from './domain.js';
-import { escapeRegExp } from '../components/index.js';
 import {
   normalizeRelPath,
   createWorkspace,
-  locatePythonTest,
-  findDefHeaderEndLine,
-  pythonFuncHasBody,
-  indentLen
+  ensurePythonTestsIntegrity
 } from '../features/index.js';
 
 let workspaceCtrl = null;
@@ -173,23 +169,7 @@ export async function writeMdToDisk({ skipIntegrity = false } = {}) {
  * 2 · Guardián de integridad de dominio para archivos Python (.py)
  * ══════════════════════════════════════════════════════════════════════ */
 
-function ensurePytestImport(content) {
-  const text = String(content || '');
-  if (/^\s*(?:import\s+pytest\b|from\s+pytest\s+import\b)/m.test(text)) return text;
-  if (!text.trim()) return 'import pytest\n';
-  return `import pytest\n\n${text.replace(/^\n+/, '')}`;
-}
-
-function fileHasModuleMarker(content, marker) {
-  if (!marker) return false;
-  const re = new RegExp(`pytestmark\\s*=[^\\n]*pytest\\.mark\\.${escapeRegExp(marker)}\\b`, 'i');
-  return re.test(String(content || ''));
-}
-
-/**
- * Garantiza que, aunque el usuario borre todo el archivo o elimine la firma/cuerpo/marker
- * de un test registrado, al guardar se restaure el formato mínimo válido.
- */
+/** Filtra los tests protegidos asociados al archivo y delega la validación en features/workspace. */
 export function asegurarIntegridadPy(content, filePath) {
   const targetNorm = normalizeRelPath(filePath).toLowerCase();
   const globalNorm = normalizeRelPath(state.registry.ruta || state.md.ruta).toLowerCase();
@@ -200,61 +180,7 @@ export function asegurarIntegridadPy(content, filePath) {
     return (p1 && p1 === targetNorm) || (p2 && p2 === targetNorm) || (!p1 && !p2 && globalNorm && globalNorm === targetNorm);
   });
 
-  let out = String(content || '').replace(/\r\n/g, '\n');
-  if (!specs.length) return { content: out, restored: false, reasons: [] };
-
-  let restored = false;
-  let needsPytestImport = false;
-  const reasons = [];
-
-  const orderedSpecs = [...specs].sort((a, b) =>
-    (a.acNum - b.acNum) || (a.serial - b.serial) || a.testName.localeCompare(b.testName)
-  );
-
-  for (const spec of orderedSpecs) {
-    const range = locatePythonTest(out, [spec.testName]);
-
-    if (!range) {
-      const block = buildDefaultPyTestBlock(spec);
-      out = out.trim() ? `${out.trimEnd()}\n\n\n${block}\n` : `${block}\n`;
-      needsPytestImport = true;
-      restored = true;
-      reasons.push(spec.testName);
-      continue;
-    }
-
-    const lines = out.split('\n');
-    const baseIndent = indentLen(lines[range.defLine]);
-    const indentStr = ' '.repeat(baseIndent);
-    let mutated = false;
-
-    if (!pythonFuncHasBody(lines, range)) {
-      const headerEnd = findDefHeaderEndLine(lines, range.defLine);
-      lines.splice(headerEnd + 1, 0, `${indentStr}    pytest.skip("Pendiente de implementación")`);
-      needsPytestImport = true;
-      mutated = true;
-    }
-
-    const marker = String(spec.usMarker || '').trim().replace(/^@pytest\.mark\./i, '');
-    if (marker && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(marker) && !fileHasModuleMarker(out, marker)) {
-      const decBlock = lines.slice(range.startLine, range.defLine).join('\n');
-      const markerRe = new RegExp(`@pytest\\.mark\\.${escapeRegExp(marker)}\\b`, 'i');
-      if (!markerRe.test(decBlock)) {
-        lines.splice(range.defLine, 0, `${indentStr}@pytest.mark.${marker}`);
-        needsPytestImport = true;
-        mutated = true;
-      }
-    }
-
-    if (mutated) {
-      out = lines.join('\n');
-      restored = true;
-      reasons.push(spec.testName);
-    }
-  }
-
-  if (needsPytestImport) out = ensurePytestImport(out);
-  if (restored && out && !out.endsWith('\n')) out += '\n';
-
-  return { content: out, restored, reasons };
+  return ensurePythonTestsIntegrity(content, specs, {
+    buildDefaultBlock: buildDefaultPyTestBlock
+  });
 }

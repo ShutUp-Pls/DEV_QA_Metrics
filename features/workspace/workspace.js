@@ -37,8 +37,6 @@ const controllers = new WeakMap();
 
 registerFeatureState(FEATURE_NAME, WORKSPACE_INITIAL_STATE);
 
-const escapeRegExp = s => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
 /* ══════════════════════════════════════════════════════════════════════
  * 1 · Utilidades puras de localización de código Python y casos Markdown
  * ══════════════════════════════════════════════════════════════════════ */
@@ -279,6 +277,92 @@ export function locateMdTestCase(content, { labelId = '', funcNames = [] } = {})
   return { startLine, defLine: startLine, endLine };
 }
 
+export function ensurePytestImport(content) {
+  const text = String(content || '');
+  if (/^\s*(?:import\s+pytest\b|from\s+pytest\s+import\b)/m.test(text)) return text;
+  if (!text.trim()) return 'import pytest\n';
+  return `import pytest\n\n${text.replace(/^\n+/, '')}`;
+}
+
+function fileHasModuleMarker(content, marker) {
+  if (!marker) return false;
+  const re = new RegExp(`pytestmark\\s*=[^\\n]*pytest\\.mark\\.${escapeRegExp(marker)}\\b`, 'i');
+  return re.test(String(content || ''));
+}
+
+/**
+ * Garantiza que, aunque el usuario borre todo el archivo o elimine la firma/cuerpo/marker
+ * de alguno de los tests especificados, al guardar se restaure el formato mínimo válido.
+ */
+export function ensurePythonTestsIntegrity(content, specs = [], { buildDefaultBlock = null } = {}) {
+  let out = String(content || '').replace(/\r\n/g, '\n');
+  const validSpecs = (specs || []).filter(spec => spec?.testName);
+  if (!validSpecs.length) return { content: out, restored: false, reasons: [] };
+
+  let restored = false;
+  let needsPytestImport = false;
+  const reasons = [];
+
+  const orderedSpecs = [...validSpecs].sort((a, b) =>
+    ((a.acNum || 0) - (b.acNum || 0)) ||
+    ((a.serial || 0) - (b.serial || 0)) ||
+    a.testName.localeCompare(b.testName)
+  );
+
+  for (const spec of orderedSpecs) {
+    const range = locatePythonTest(out, [spec.testName]);
+
+    if (!range) {
+      const marker = String(spec.usMarker || '').trim().replace(/^@pytest\.mark\./i, '');
+      const fallbackBlock = [
+        ...(marker && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(marker) ? [`@pytest.mark.${marker}`] : []),
+        `def ${spec.testName}():`,
+        `    pytest.skip("Pendiente de implementación")`
+      ].join('\n');
+      const block = typeof buildDefaultBlock === 'function' ? buildDefaultBlock(spec) : fallbackBlock;
+      out = out.trim() ? `${out.trimEnd()}\n\n\n${block}\n` : `${block}\n`;
+      needsPytestImport = true;
+      restored = true;
+      reasons.push(spec.testName);
+      continue;
+    }
+
+    const lines = out.split('\n');
+    const baseIndent = indentLen(lines[range.defLine]);
+    const indentStr = ' '.repeat(baseIndent);
+    let mutated = false;
+
+    if (!pythonFuncHasBody(lines, range)) {
+      const headerEnd = findDefHeaderEndLine(lines, range.defLine);
+      lines.splice(headerEnd + 1, 0, `${indentStr}    pytest.skip("Pendiente de implementación")`);
+      needsPytestImport = true;
+      mutated = true;
+    }
+
+    const marker = String(spec.usMarker || '').trim().replace(/^@pytest\.mark\./i, '');
+    if (marker && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(marker) && !fileHasModuleMarker(out, marker)) {
+      const decBlock = lines.slice(range.startLine, range.defLine).join('\n');
+      const markerRe = new RegExp(`@pytest\\.mark\\.${escapeRegExp(marker)}\\b`, 'i');
+      if (!markerRe.test(decBlock)) {
+        lines.splice(range.defLine, 0, `${indentStr}@pytest.mark.${marker}`);
+        needsPytestImport = true;
+        mutated = true;
+      }
+    }
+
+    if (mutated) {
+      out = lines.join('\n');
+      restored = true;
+      reasons.push(spec.testName);
+    }
+  }
+
+  if (needsPytestImport) out = ensurePytestImport(out);
+  if (restored && out && !out.endsWith('\n')) out += '\n';
+
+  return { content: out, restored, reasons };
+}
+
 /* ══════════════════════════════════════════════════════════════════════
  * 2 · Helpers de acceso al árbol del proyecto
  * ══════════════════════════════════════════════════════════════════════ */
@@ -360,13 +444,6 @@ async function findFileByNameOrFunc(rootDirHandle, targetFileNames, funcNames, m
     }
   }
   return null;
-}
-
-function ensurePytestImport(content) {
-  const text = String(content || '');
-  if (/^\s*(?:import\s+pytest\b|from\s+pytest\s+import\b)/m.test(text)) return text;
-  if (!text.trim()) return 'import pytest\n';
-  return `import pytest\n\n${text.replace(/^\n+/, '')}`;
 }
 
 /* ══════════════════════════════════════════════════════════════════════
