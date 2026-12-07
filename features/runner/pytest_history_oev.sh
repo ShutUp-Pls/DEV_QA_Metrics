@@ -44,7 +44,7 @@
 set -uo pipefail
 
 # ============================ CONFIGURACIÓN ==================================
-REPO="${REPO:-/home/shutuppls/Documentos/001 - Desarrollo/oev-sala-grabacion}"
+REPO="${REPO:-}"                           # Obligatorio: ruta al repo git (--repo o REPO)
 RAMA="${RAMA:-main}"
 EJECUCIONES="${EJECUCIONES:-5}"            # veces que se ejecuta pytest por versión
 VENV="${VENV:-}"                           # ej: "$REPO/venv" (vacío = python3 del sistema)
@@ -75,7 +75,7 @@ COL_TEST="${COL_TEST:-}"
 ARCHIVOS_FIJOS=("pytest.ini")
 
 # Directorio base de los tests para buscar los CSV dinámicos
-DIRECTORIO_SRC="docs/tests"
+DIRECTORIO_SRC="${DIRECTORIO_SRC:-docs/tests}"
 
 PYTEST_BASE=(python3 -m pytest)
 PYTEST_ARGS=(-q --tb=no -p no:cacheprovider --continue-on-collection-errors)
@@ -134,6 +134,10 @@ fi
 
 command -v git >/dev/null || { echo "git no está instalado." >&2; exit 1; }
 [[ "$EJECUCIONES" =~ ^[1-9][0-9]*$ ]] || { echo "EJECUCIONES debe ser entero >= 1" >&2; exit 1; }
+if [[ -z "$REPO" ]]; then
+  echo "ERROR: Debes indicar la ruta del proyecto mediante --repo <ruta> o la variable REPO." >&2
+  exit 1
+fi
 
 cd "$REPO" 2>/dev/null || { echo "No existe: $REPO" >&2; exit 1; }
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "No es un repo git: $REPO" >&2; exit 1; }

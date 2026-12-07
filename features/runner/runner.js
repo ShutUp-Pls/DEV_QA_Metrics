@@ -1,11 +1,11 @@
-// Imports y constantes de features/runner/runner.js
 import {
   RUNNER_INITIAL_STATE,
   registerFeatureState,
   getFeatureState,
   setFeatureState,
   bindFeatureController,
-  unbindFeatureController
+  unbindFeatureController,
+  getProjectRouteFsPath
 } from '../interactions.js';
 import {
   escapeHtml,
@@ -31,7 +31,6 @@ registerFeatureState(FEATURE_NAME, RUNNER_INITIAL_STATE);
 const DEFAULT_CONFIG = Object.freeze({
   script: 'features/runner/pytest_history_oev.sh',
   recoverScript: 'features/runner/recover_pytest_history.sh',
-  repo: '',
   rama: 'main',
   ejecuciones: 5,
   fuente: 'worktree',
@@ -369,6 +368,7 @@ export class QaRunner extends HTMLElement {
     if (this._linkedRepo === next) return;
     this._linkedRepo = next;
     this._publishState({ repo: this._resolveRepo() });
+    this._syncRunningUI();
     this._renderCommandPreview();
   }
 
@@ -450,6 +450,11 @@ export class QaRunner extends HTMLElement {
     const detail = this._isDetailMode();
     const payload = this._buildPayload();
 
+    if (!payload.repo) {
+      showToast('Conecta primero una ruta local del proyecto en el panel superior.', 'warn');
+      return;
+    }
+
     if (detail) {
       if (!payload.tests) {
         showToast('No hay ningún test seleccionado en Análisis detallado.', 'warn');
@@ -504,13 +509,18 @@ export class QaRunner extends HTMLElement {
       return;
     }
 
+    const p = this._buildPayload();
+    if (!p.repo) {
+      showToast('Conecta primero una ruta local del proyecto para recuperar el repositorio.', 'warn');
+      return;
+    }
+
     const okConfirm = confirm(
       '¿Recuperar el repositorio de una ejecución interrumpida?\n\n' +
       'Esto limpiará los archivos temporales del commit actual, volverá a la rama original y aplicará el stash de pytest_history_oev.sh si existe.'
     );
     if (!okConfirm) return;
 
-    const p = this._buildPayload();
     const payload = { repo: p.repo, branch: p.branch };
     const cmd = this._buildRecoverCliPreview(payload);
 
@@ -605,7 +615,7 @@ export class QaRunner extends HTMLElement {
   }
 
   _resolveRepo() {
-    return this._context?.repo || this._linkedRepo || this._config.repo || '';
+    return this._linkedRepo || getProjectRouteFsPath();
   }
 
   _applyModeUI() {
@@ -951,11 +961,21 @@ export class QaRunner extends HTMLElement {
   _syncRunningUI() {
     const running = this._running;
     const disabled = this.disabled;
-    this._btnRun.disabled = disabled || running || !this._serverAvailable;
+    const hasRepo = Boolean(this._resolveRepo());
+
+    this._btnRun.disabled = disabled || running || !this._serverAvailable || !hasRepo;
+    this._btnRun.title = hasRepo
+      ? 'Ejecutar pytest_history_oev.sh sobre el proyecto conectado'
+      : 'Conecta primero una ruta local del proyecto (con server.py)';
     this._btnRun.setVisible(!running);
+
     this._btnStop.setVisible(running);
     this._btnStop.disabled = disabled || !running;
-    this._btnRecover.disabled = disabled || running || !this._recoverAvailable;
+
+    this._btnRecover.disabled = disabled || running || !this._recoverAvailable || !hasRepo;
+    this._btnRecover.title = hasRepo
+      ? 'Restaurar rama original y stash si una ejecución previa se interrumpió bruscamente'
+      : 'Conecta primero una ruta local del proyecto para recuperar el repositorio';
   }
 
   _isConsoleAtBottom(el) {

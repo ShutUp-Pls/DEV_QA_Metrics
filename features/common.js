@@ -4,7 +4,7 @@
 import { descargarBlob } from '../components/index.js';
 
 /* ══════════════════════════════════════════════════════════════════════
- * 2 · Utilidades, constantes y verificación de rutas del proyecto
+ * 2 · Utilidades y constantes genéricas de rutas
  * ══════════════════════════════════════════════════════════════════════ */
 
 export const PAIR_RE = /^([a-z0-9]+-us-\d+)\.(csv|md)$/i;
@@ -28,71 +28,6 @@ export function joinFsPath(base, name) {
   if (!base) return name;
   const sep = base.includes('\\') && !base.includes('/') ? '\\' : '/';
   return base.replace(/[\\/]+$/, '') + sep + name;
-}
-
-export function extractDefaultProjectRoute(cfg = {}) {
-  const d = cfg?.RUTAS_DEFECTO || {};
-  return String(d.proyecto || d.pares || '').trim();
-}
-
-/**
- * Verifica y resuelve una ruta de directorio a través del puente local (server.py).
- * Reutilizable por cualquier feature que necesite validar rutas en disco.
- * @returns {Promise<{ ok: boolean, serverAvailable: boolean, path?: string, name?: string, error?: string }>}
- */
-export async function verifyDirectoryPath(rawPath) {
-  const cleaned = cleanInputPath(rawPath);
-  if (!cleaned) {
-    return { ok: false, serverAvailable: true, error: 'La ruta está vacía.' };
-  }
-
-  try {
-    const resp = await fetch(`/api/fs/info?path=${encodeURIComponent(cleaned)}`, { cache: 'no-store' });
-    const data = await resp.json();
-    if (!resp.ok || !data.ok) {
-      return {
-        ok: false,
-        serverAvailable: true,
-        error: data.error || `No se encontró la carpeta: ${cleaned}`
-      };
-    }
-    return {
-      ok: true,
-      serverAvailable: true,
-      path: data.path,
-      name: data.name
-    };
-  } catch (e) {
-    return {
-      ok: false,
-      serverAvailable: false,
-      error: e?.message || 'Servidor local no disponible.'
-    };
-  }
-}
-
-/**
- * Abre el selector nativo de carpetas a través de server.py si está disponible.
- * @returns {Promise<{ available: boolean, path: string, cancelled: boolean }>}
- */
-export async function pickDirectoryNative(initialDir = '') {
-  try {
-    const resp = await fetch('/api/fs/pick-dir', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ initialDir: cleanInputPath(initialDir) })
-    });
-    if (!resp.ok) return { available: false, path: '', cancelled: false };
-    const data = await resp.json();
-    if (!data.ok) return { available: false, path: '', cancelled: false };
-    return {
-      available: true,
-      path: data.path || '',
-      cancelled: Boolean(data.cancelled)
-    };
-  } catch (_) {
-    return { available: false, path: '', cancelled: false };
-  }
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -243,7 +178,6 @@ export async function ensurePermission(handle, ask = false) {
  * ══════════════════════════════════════════════════════════════════════ */
 
 export const FALLBACK_CFG = {
-  RUTAS_DEFECTO: { proyecto: '' },
   EXCLUDED_COLS: ['duracion_total'],
   SHORT: {},
   DUP_OK: 2,
@@ -326,22 +260,22 @@ export const FALLBACK_CFG = {
 export let CFG = structuredClone(FALLBACK_CFG);
 
 export function setCFG(cfg = {}) {
+  const { RUTAS_DEFECTO: _ignoredRoutes, ...restCfg } = cfg || {};
   CFG = {
     ...FALLBACK_CFG,
-    ...cfg,
-    REF_MODE: cfg.REF_MODE === 'promedio' ? 'promedio' : FALLBACK_CFG.REF_MODE,
-    RUTAS_DEFECTO: { ...FALLBACK_CFG.RUTAS_DEFECTO, ...(cfg.RUTAS_DEFECTO || {}) },
-    EXCLUDED_COLS: Array.isArray(cfg.EXCLUDED_COLS) ? cfg.EXCLUDED_COLS : FALLBACK_CFG.EXCLUDED_COLS,
-    SHORT: { ...FALLBACK_CFG.SHORT, ...(cfg.SHORT || {}) },
-    PISO: { ...FALLBACK_CFG.PISO, ...(cfg.PISO || {}) },
-    AUTO_NO_APLICA: Array.isArray(cfg.AUTO_NO_APLICA) ? cfg.AUTO_NO_APLICA : FALLBACK_CFG.AUTO_NO_APLICA,
-    METRIC_SECTIONS: Array.isArray(cfg.METRIC_SECTIONS) && cfg.METRIC_SECTIONS.length
-      ? cfg.METRIC_SECTIONS
+    ...restCfg,
+    REF_MODE: restCfg.REF_MODE === 'promedio' ? 'promedio' : FALLBACK_CFG.REF_MODE,
+    EXCLUDED_COLS: Array.isArray(restCfg.EXCLUDED_COLS) ? restCfg.EXCLUDED_COLS : FALLBACK_CFG.EXCLUDED_COLS,
+    SHORT: { ...FALLBACK_CFG.SHORT, ...(restCfg.SHORT || {}) },
+    PISO: { ...FALLBACK_CFG.PISO, ...(restCfg.PISO || {}) },
+    AUTO_NO_APLICA: Array.isArray(restCfg.AUTO_NO_APLICA) ? restCfg.AUTO_NO_APLICA : FALLBACK_CFG.AUTO_NO_APLICA,
+    METRIC_SECTIONS: Array.isArray(restCfg.METRIC_SECTIONS) && restCfg.METRIC_SECTIONS.length
+      ? restCfg.METRIC_SECTIONS
       : FALLBACK_CFG.METRIC_SECTIONS,
-    COLOR: { ...FALLBACK_CFG.COLOR, ...(cfg.COLOR || {}) },
-    SOLID: { ...FALLBACK_CFG.SOLID, ...(cfg.SOLID || {}) },
-    PDF_MAP: { ...FALLBACK_CFG.PDF_MAP, ...(cfg.PDF_MAP || {}) },
-    METODOLOGIA: Array.isArray(cfg.METODOLOGIA) ? cfg.METODOLOGIA : FALLBACK_CFG.METODOLOGIA
+    COLOR: { ...FALLBACK_CFG.COLOR, ...(restCfg.COLOR || {}) },
+    SOLID: { ...FALLBACK_CFG.SOLID, ...(restCfg.SOLID || {}) },
+    PDF_MAP: { ...FALLBACK_CFG.PDF_MAP, ...(restCfg.PDF_MAP || {}) },
+    METODOLOGIA: Array.isArray(restCfg.METODOLOGIA) ? restCfg.METODOLOGIA : FALLBACK_CFG.METODOLOGIA
   };
 }
 

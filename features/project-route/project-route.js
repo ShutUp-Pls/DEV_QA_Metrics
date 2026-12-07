@@ -9,9 +9,6 @@
 // Imports y constantes de features/project-route/project-route.js
 import {
   cleanInputPath,
-  extractDefaultProjectRoute,
-  verifyDirectoryPath,
-  pickDirectoryNative,
   ServerDirHandle,
   IDB,
   ensurePermission,
@@ -39,8 +36,66 @@ const TAG_NAME = 'qa-project-route';
 const FEATURE_NAME = 'projectRoute';
 const CSS_URL = new URL('./project-route.css', import.meta.url).href;
 const controllers = new WeakMap();
+let activeController = null;
 
 registerFeatureState(FEATURE_NAME, PROJECT_ROUTE_INITIAL_STATE);
+
+/** Única función del software autorizada a interpretar RUTAS_DEFECTO desde config.json. */
+function extractDefaultProjectRoute(cfg = {}) {
+  const d = cfg?.RUTAS_DEFECTO || {};
+  return String(d.proyecto || d.pares || '').trim();
+}
+
+async function verifyDirectoryPath(rawPath) {
+  const cleaned = cleanInputPath(rawPath);
+  if (!cleaned) {
+    return { ok: false, serverAvailable: true, error: 'La ruta está vacía.' };
+  }
+
+  try {
+    const resp = await fetch(`/api/fs/info?path=${encodeURIComponent(cleaned)}`, { cache: 'no-store' });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      return {
+        ok: false,
+        serverAvailable: true,
+        error: data.error || `No se encontró la carpeta: ${cleaned}`
+      };
+    }
+    return {
+      ok: true,
+      serverAvailable: true,
+      path: data.path,
+      name: data.name
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      serverAvailable: false,
+      error: e?.message || 'Servidor local no disponible.'
+    };
+  }
+}
+
+async function pickDirectoryNative(initialDir = '') {
+  try {
+    const resp = await fetch('/api/fs/pick-dir', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initialDir: cleanInputPath(initialDir) })
+    });
+    if (!resp.ok) return { available: false, path: '', cancelled: false };
+    const data = await resp.json();
+    if (!data.ok) return { available: false, path: '', cancelled: false };
+    return {
+      available: true,
+      path: data.path || '',
+      cancelled: Boolean(data.cancelled)
+    };
+  } catch (_) {
+    return { available: false, path: '', cancelled: false };
+  }
+}
 
 export class QaProjectRoute extends HTMLElement {
   static get observedAttributes() {
@@ -61,6 +116,7 @@ export class QaProjectRoute extends HTMLElement {
     this._lastAttemptedInput = '';
     this._skipNextBlur = false;
     this._hydrated = false;
+    this._hydratePromise = null;
 
     const root = this.attachShadow({ mode: 'open' });
     this._styles = createStyleManager(root, CSS_URL);
@@ -139,6 +195,7 @@ export class QaProjectRoute extends HTMLElement {
     this._syncPlaceholder();
     this._syncShowRefresh();
     this._renderUI();
+    activeController = this;
     bindFeatureController(FEATURE_NAME, this);
     if (this.hasAttribute('auto-hydrate') && !this._hydrated) {
       this.hydrateFromConfig();
@@ -146,6 +203,7 @@ export class QaProjectRoute extends HTMLElement {
   }
 
   disconnectedCallback() {
+    if (activeController === this) activeController = null;
     unbindFeatureController(FEATURE_NAME, this);
   }
 
@@ -181,6 +239,23 @@ export class QaProjectRoute extends HTMLElement {
 
   getState() {
     return getFeatureState(FEATURE_NAME);
+  }
+
+  getPath({ fsOnly = false } = {}) {
+    if (!this._dirHandle) return '';
+    if (fsOnly && !this._dirHandle.isServerHandle) return '';
+    return this._fullPath || this._dirHandle.name || '';
+  }
+
+  getDirHandle() {
+    return this._dirHandle || null;
+  }
+
+  async resolveRoute() {
+    if (!this._hydrated) {
+      await this.hydrateFromConfig();
+    }
+    return this.getState();
   }
 
   setVisible(visible) {
@@ -410,10 +485,20 @@ export class QaProjectRoute extends HTMLElement {
   }
 
   /**
-   * Hidrata la ruta por defecto leyendo config.json (propio de esta feature)
-   * y conectando vía server.py o IndexedDB.
+   * Hidrata la ruta por defecto leyendo config.json (exclusivo de esta feature)
+   * y conectando vía server.py o IndexedDB. Evita ejecuciones paralelas duplicadas.
    */
   async hydrateFromConfig() {
+    if (this._hydratePromise) return this._hydratePromise;
+    this._hydratePromise = this._runHydrateFromConfig();
+    try {
+      return await this._hydratePromise;
+    } finally {
+      this._hydratePromise = null;
+    }
+  }
+
+  async _runHydrateFromConfig() {
     this._hydrated = true;
 
     const cfgRes = await readConfigJson();
@@ -683,6 +768,61 @@ if (!customElements.get(TAG_NAME)) {
 /** Estado global actual de la feature de ruta del proyecto. */
 export function getProjectRouteState() {
   return getFeatureState(FEATURE_NAME);
+}
+
+/** Devuelve la ruta del proyecto actualmente conectada (o '' si no hay proyecto). */
+export function getProjectPath({ fsOnly = false } = {}) {
+  const st = getFeatureState(FEATURE_NAME);
+  if (!st?.connected || !st?.dirHandle) return '';
+  if (fsOnly && !st.isServerHandle) return '';
+  return String(st.path || '').trim();
+}
+
+/** Devuelve el handle de directorio del proyecto actualmente conectado (o null). */
+export function getProjectDirHandle() {
+  const st = getFeatureState(FEATURE_NAME);
+  return st?.connected && st?.dirHandle ? st.dirHandle : null;
+}
+
+/**
+ * Punto único para obtener la ruta del proyecto consultando config.json
+ * (exclusivamente desde esta feature) si aún no se ha hidratado.
+ */
+export async function resolveProjectRoute() {
+  if (activeController) {
+    return activeController.resolveRoute();
+  }
+  const cur = getFeatureState(FEATURE_NAME);
+  if (cur?.connected && cur?.dirHandle) return cur;
+
+  const cfgRes = await readConfigJson();
+  const defRoute = extractDefaultProjectRoute(cfgRes.data);
+  if (!defRoute) return cur;
+
+  const verified = await verifyDirectoryPath(defRoute);
+  if (!verified.ok) {
+    return setFeatureState(FEATURE_NAME, {
+      connected: false,
+      path: defRoute,
+      name: '',
+      dirHandle: null,
+      isServerHandle: false,
+      status: verified.serverAvailable ? 'missing' : 'pending'
+    });
+  }
+
+  const dirHandle = new ServerDirHandle(verified.path, verified.name);
+  return setFeatureState(FEATURE_NAME, {
+    connected: true,
+    path: verified.path,
+    name: verified.name || dirHandle.name,
+    dirHandle,
+    isServerHandle: true,
+    locked: true,
+    refreshing: false,
+    pendingResume: false,
+    status: 'connected'
+  });
 }
 
 // Fábrica createProjectRoute simplificada

@@ -13,9 +13,9 @@
 # =============================================================================
 set -uo pipefail
 
-REPO="${REPO:-/home/shutuppls/Documentos/001 - Desarrollo/oev-sala-grabacion}"
+REPO="${REPO:-}"
 RAMA_FALLBACK="${RAMA:-main}"
-DIRECTORIO_SRC="docs/tests"
+DIRECTORIO_SRC="${DIRECTORIO_SRC:-docs/tests}"
 
 RAMA_FORZADA=""
 RESTAURAR_CSV=0
@@ -35,6 +35,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 command -v git >/dev/null || { echo "ERROR: git no está instalado." >&2; exit 1; }
+if [[ -z "$REPO" ]]; then
+  echo "ERROR: Debes indicar la ruta del repositorio mediante --repo <ruta> o la variable REPO." >&2
+  exit 1
+fi
 cd "$REPO" 2>/dev/null || { echo "ERROR: no existe el repositorio: $REPO" >&2; exit 1; }
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "ERROR: no es un repositorio git: $REPO" >&2; exit 1; }
 cd "$(git rev-parse --show-toplevel)" || exit 1

@@ -48,7 +48,7 @@ def _strip_outer_quotes(raw):
     return s
 
 
-def resolve_dir_path(raw_path, default_repo="", script_path=""):
+def resolve_dir_path(raw_path):
     cleaned = _strip_outer_quotes(raw_path)
     if not cleaned:
         return ""
@@ -59,17 +59,8 @@ def resolve_dir_path(raw_path, default_repo="", script_path=""):
     candidates = [
         os.path.abspath(os.path.join(APP_DIR, expanded)),
         os.path.abspath(os.path.join(APP_DIR, "..", expanded)),
+        os.path.abspath(expanded),
     ]
-    if default_repo:
-        norm_def = os.path.abspath(os.path.expanduser(default_repo))
-        if os.path.basename(os.path.normpath(norm_def)) == expanded:
-            candidates.append(norm_def)
-    script_repo = _extract_script_default_repo(script_path)
-    if script_repo:
-        norm_sr = os.path.abspath(os.path.expanduser(script_repo))
-        if os.path.basename(os.path.normpath(norm_sr)) == expanded:
-            candidates.append(norm_sr)
-    candidates.append(os.path.abspath(expanded))
 
     for cand in candidates:
         if os.path.isdir(cand):
@@ -158,10 +149,9 @@ def pick_directory_native(initial_dir=""):
 
 
 class RunnerManager:
-    def __init__(self, script_path, recover_script_path="", default_repo=""):
+    def __init__(self, script_path, recover_script_path=""):
         self.script_path = script_path
         self.recover_script_path = recover_script_path
-        self.default_repo = default_repo
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self.proc = None
@@ -183,7 +173,6 @@ class RunnerManager:
                 "scriptPath": self.script_path,
                 "recoverScriptFound": bool(self.recover_script_path and os.path.isfile(self.recover_script_path)),
                 "recoverScriptPath": self.recover_script_path,
-                "defaultRepo": self.default_repo,
                 "logCount": len(self.logs),
             }
 
@@ -191,14 +180,18 @@ class RunnerManager:
         if not self.recover_script_path or not os.path.isfile(self.recover_script_path):
             return False, f"No se encontró el script de recuperación en: {self.recover_script_path}"
 
+        repo = str(payload.get("repo") or "").strip()
+        if not repo:
+            return False, "Falta la ruta del proyecto (repo). Conecta un proyecto primero."
+        if not os.path.isdir(repo):
+            return False, f"La ruta del proyecto no existe: {repo}"
+
         argv = ["bash", self.recover_script_path]
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
+        env["REPO"] = repo
 
-        repo = str(payload.get("repo") or self.default_repo or "").strip()
         branch = str(payload.get("branch") or "").strip()
-        if repo:
-            env["REPO"] = repo
         if branch:
             env["RAMA"] = branch
         if payload.get("force"):
@@ -242,9 +235,16 @@ class RunnerManager:
         if not os.path.isfile(self.script_path):
             return False, f"No se encontró el script en: {self.script_path}"
 
+        repo = str(payload.get("repo") or "").strip()
+        if not repo:
+            return False, "Falta la ruta del proyecto (repo). Conecta un proyecto primero."
+        if not os.path.isdir(repo):
+            return False, f"La ruta del proyecto no existe: {repo}"
+
         argv = ["bash", self.script_path]
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
+        env["REPO"] = repo
 
         us = str(payload.get("us") or "").strip()
         csv_name = str(payload.get("csv") or "").strip()
@@ -254,7 +254,6 @@ class RunnerManager:
         extra = str(payload.get("extra") or "").strip()
         strict_test = str(payload.get("strictTest") or "").strip()
 
-        repo = str(payload.get("repo") or self.default_repo or "").strip()
         branch = str(payload.get("branch") or "").strip()
         fuente = str(payload.get("fuente") or "").strip()
         venv = str(payload.get("venv") or "").strip()
@@ -280,8 +279,6 @@ class RunnerManager:
         if replace:
             argv.append("--reemplazar")
 
-        if repo:
-            env["REPO"] = repo
         if branch:
             env["RAMA"] = branch
         if fuente in ("worktree", "rama"):
@@ -398,7 +395,7 @@ def make_handler(runner: RunnerManager):
 
             if parsed.path == "/api/fs/info":
                 raw = (qs.get("path") or [""])[0]
-                resolved = resolve_dir_path(raw, runner.default_repo, runner.script_path)
+                resolved = resolve_dir_path(raw)
                 if not resolved or not os.path.isdir(resolved):
                     return self._send_json(
                         {"ok": False, "error": f"La carpeta no existe: {raw}"},
@@ -639,7 +636,6 @@ def main():
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--script", default=default_script, help="Ruta a pytest_history_oev.sh (en features/runner/)")
     parser.add_argument("--recover-script", default=default_recover, help="Ruta a recover_pytest_history.sh (en features/runner/)")
-    parser.add_argument("--repo", default=rcfg.get("repo", ""), help="Ruta al repo git (vacío = default del .sh)")
     args = parser.parse_args()
 
     script_path = os.path.abspath(args.script)
@@ -647,7 +643,6 @@ def main():
     runner = RunnerManager(
         script_path=script_path,
         recover_script_path=recover_script_path,
-        default_repo=args.repo,
     )
     server = ThreadingHTTPServer((args.host, args.port), make_handler(runner))
 

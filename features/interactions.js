@@ -100,6 +100,15 @@ export function defineInteraction({ id, source, target = null, when = null, effe
 export const isProjectRouteConnected = (st = getFeatureState('projectRoute')) =>
   Boolean(st?.connected && st?.dirHandle);
 
+export const getProjectRoutePath = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) ? String(st.path || '').trim() : '');
+
+export const getProjectRouteFsPath = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) && st?.isServerHandle ? String(st.path || '').trim() : '');
+
+export const getProjectRouteDirHandle = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) ? (st.dirHandle || null) : null);
+
 export function onProjectRouteAvailability(targetFeature, { id = '', onLoaded, onUnloaded, runOnBind = true } = {}) {
   return defineInteraction({
     id: id || `projectRoute:availability->${targetFeature}`,
@@ -117,7 +126,7 @@ export function onProjectRouteAvailability(targetFeature, { id = '', onLoaded, o
 onProjectRouteAvailability('runner', {
   id: 'projectRoute:syncRepo->runner',
   onLoaded: ({ sourceState, setTargetState, targetController }) => {
-    const repo = sourceState.isServerHandle ? (sourceState.path || '') : '';
+    const repo = getProjectRouteFsPath(sourceState);
     setTargetState({ repo });
     targetController?.setRepo?.(repo);
   },

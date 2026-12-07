@@ -28,7 +28,8 @@ import {
 import {
   CFG, setCFG, loadConfig, SKIP_DIRS, PAIR_RE,
   createProjectRoute,
-  getProjectRouteState,
+  getProjectDirHandle,
+  resolveProjectRoute,
   createRunner,
   ensurePermission
 } from '../features/index.js';
@@ -71,7 +72,7 @@ function setPairStatus(pair) {
  */
 // En src/app.js — actualizarDatosSinReiniciar() completo
 async function actualizarDatosSinReiniciar() {
-  const { dirHandle } = getProjectRouteState();
+  const dirHandle = getProjectDirHandle();
   if (!dirHandle && !state.pairs.activeKey) {
     return showToast('Primero selecciona la carpeta del proyecto.', 'warn');
   }
@@ -695,7 +696,7 @@ async function initApp() {
   if (!cfgRes.ok) {
     $('err').textContent = 'No se pudo cargar config.json (ejecuta la app desde un servidor local como http://localhost).';
   }
-  await projectRouteCtrl?.hydrateFromConfig();
+  await resolveProjectRoute();
 }
 
 initApp();

@@ -6,9 +6,6 @@ export {
   normalizeRelPath,
   cleanInputPath,
   joinFsPath,
-  extractDefaultProjectRoute,
-  verifyDirectoryPath,
-  pickDirectoryNative,
   ServerDirHandle,
   ServerFileHandle,
   IDB,
@@ -16,10 +13,7 @@ export {
   FALLBACK_CFG,
   CFG,
   setCFG,
-  readConfigJson,
   loadConfig,
-  writeConfigJson,
-  updateConfigJson,
   DUP,
   ABSOLUTE,
   label,
@@ -38,11 +32,17 @@ export {
   setFeatureState,
   defineInteraction,
   isProjectRouteConnected,
+  getProjectRoutePath,
+  getProjectRouteFsPath,
+  getProjectRouteDirHandle,
   onProjectRouteAvailability
 } from './interactions.js';
 export {
   createProjectRoute,
-  getProjectRouteState
+  getProjectRouteState,
+  getProjectPath,
+  getProjectDirHandle,
+  resolveProjectRoute
 } from './project-route/project-route.js';
 export { createRunner } from './runner/runner.js';
 export {
