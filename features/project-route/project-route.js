@@ -1107,8 +1107,7 @@ setFeatureState(FEATURE_NAME, { formats: PROJECT_FORMATS });
 
 /** Única función del software autorizada a interpretar RUTAS_DEFECTO desde config.json. */
 function extractDefaultProjectRoute(cfg = {}) {
-  const d = cfg?.RUTAS_DEFECTO || {};
-  return String(d.proyecto || d.pares || '').trim();
+  return String(cfg?.RUTAS_DEFECTO?.proyecto || '').trim();
 }
 
 async function verifyDirectoryPath(rawPath) {

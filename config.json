@@ -2,9 +2,7 @@
   "RUTAS_DEFECTO": {
     "proyecto": "/home/shutuppls/Documentos/001 - Desarrollo/oev-sala-grabacion"
   },
-  "EXCLUDED_COLS": [
-    "duracion_total"
-  ],
+  "EXCLUDED_COLS": [],
   "AUTO_NO_APLICA": [
     {
       "id": "sin_db",
@@ -149,7 +147,7 @@
         "Valor de una métrica en un commit = mediana de las repeticiones del test. Un test se considera fallando en un commit si más de la mitad de sus repeticiones terminó con un estado distinto de PASSED y de SKIPPED.",
         "Métricas no aplicables: cada caso del .md puede declarar en la sección \"5. Métricas (No aplicables)\" las métricas que no tienen sentido para ese test (o forzar que apliquen anteponiendo \"!\"). Además, si en todos los commits exitosos (PASSED) de un test las métricas clave de BD (consultas_db y tiempo_db_total_s) son 0, las métricas de BD se marcan automáticamente como no aplicables hasta que el test realice alguna consulta. Las métricas no aplicables se muestran en gris como \"—\", no generan gráfico y no entran en ningún cálculo de salud, duplicadas ni ranking.",
         "Diagnóstico: no se genera automáticamente. Es texto escrito por el equipo en la sección \"6. Diagnóstico\" de cada caso del .md (una línea por métrica) y se edita desde la columna Diagnóstico del análisis detallado.",
-        "Todas las métricas numéricas del CSV se analizan salvo las excluidas en configuración (como duracion_total, por ser derivada de setup + call + teardown); menor valor se asume como mejor (tiempos, consultas, memoria)."
+        "Todas las métricas numéricas del CSV se analizan salvo las excluidas en configuración; menor valor se asume como mejor (tiempos, consultas, memoria)."
       ]
     },
     {

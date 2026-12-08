@@ -149,7 +149,7 @@ export async function ensurePermission(handle, ask = false) {
  * ══════════════════════════════════════════════════════════════════════ */
 
 export const FALLBACK_CFG = {
-  EXCLUDED_COLS: ['duracion_total'],
+  EXCLUDED_COLS: [],
   SHORT: {},
   DUP_OK: 2,
   DUP_RISK: 10,

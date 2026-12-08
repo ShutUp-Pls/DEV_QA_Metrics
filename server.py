@@ -12,7 +12,6 @@ Uso:
 import argparse
 import json
 import os
-import re
 import shlex
 import shutil
 import signal
@@ -25,20 +24,6 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-
-
-def _extract_script_default_repo(script_path):
-    if not script_path or not os.path.isfile(script_path):
-        return ""
-    try:
-        with open(script_path, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                m = re.match(r'^\s*REPO="\$\{REPO:-([^}]+)\}"', line)
-                if m:
-                    return m.group(1).strip()
-    except Exception:
-        pass
-    return ""
 
 
 def _strip_outer_quotes(raw):
@@ -795,29 +780,15 @@ def make_handler(runner: RunnerManager):
     return Handler
 
 def load_runner_cfg():
-    """Configuración de la feature runner: features/runner/config.json.
-
-    Es la configuración propia de la feature; la de la aplicación vive en
-    config.json (raíz) y no tiene bloque RUNNER.
-    """
-    candidates = (
-        os.path.join("features", "runner", "config.json"),
-        os.path.join("runner", "config.json"),
-        "config.json",
-    )
-    for rel in candidates:
-        cfg_path = os.path.join(APP_DIR, rel)
-        if not os.path.isfile(cfg_path):
-            continue
-        try:
-            with open(cfg_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if rel != "config.json":
-                return data or {}
-            return data.get("RUNNER", {}) or {}
-        except Exception:
-            pass
-    return {}
+    """Configuración de la feature runner: features/runner/config.json."""
+    cfg_path = os.path.join(APP_DIR, "features", "runner", "config.json")
+    if not os.path.isfile(cfg_path):
+        return {}
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            return json.load(f) or {}
+    except Exception:
+        return {}
 
 
 def main():
