@@ -1858,6 +1858,32 @@ export function calcularSiguienteSerieAc(acNum, R = state.report.data, rawMd = s
   };
 }
 
+/** Devuelve los subcampos `[xxx]` existentes en un criterio que aún no tienen test/caso creado. */
+export function listarItemsDisponiblesAc(acNum, R = state.report.data, rawMd = state.md.raw) {
+  const num = parseInt(acNum, 10);
+  if (!Number.isInteger(num) || num < 1) return [];
+
+  const mdAc = parseAcGroupsFromMd(rawMd).get(num) || state.registry.acs.get(num);
+  if (!mdAc?.tests?.length) return [];
+
+  const implementedIds = new Set();
+  for (const id of Object.keys(state.md.docs || {})) {
+    if (id) implementedIds.add(id.toLowerCase());
+  }
+  for (const t of (R?.tests || [])) {
+    const id = mdInfoDe(t)?.id;
+    if (id) implementedIds.add(id.toLowerCase());
+  }
+  for (const [k, spec] of state.registry.tests.entries()) {
+    const id = (spec?.id || k || '').toLowerCase();
+    if (id) implementedIds.add(id);
+  }
+
+  return [...mdAc.tests]
+    .filter(item => item?.id && !implementedIds.has(item.id.toLowerCase()))
+    .sort((x, y) => (x.serial - y.serial) || String(x.letter || '').localeCompare(String(y.letter || '')));
+}
+
 /** Lista ordenada de criterios de aceptación conocidos (del .md, del CSV y del registro). */
 export function listarCriteriosAceptacion(R = state.report.data, rawMd = state.md.raw) {
   const mdAcs = parseAcGroupsFromMd(rawMd);
@@ -1901,6 +1927,7 @@ export function listarCriteriosAceptacion(R = state.report.data, rawMd = state.m
       tests: [...(ac.tests || [])].sort((x, y) =>
         (x.serial - y.serial) || String(x.letter || '').localeCompare(String(y.letter || ''))
       ),
+      availableItems: listarItemsDisponiblesAc(ac.num, R, rawMd),
       next: calcularSiguienteSerieAc(ac.num, R, rawMd)
     }));
 }
@@ -2077,7 +2104,7 @@ function buildDefaultMdDocumentHeader({ usTitle = '', storyFields = null, ruta =
  * Inserta un nuevo caso de prueba autocontenido en `## Casos de Prueba`
  * y asegura que su criterio exista de forma ordenada en `## Criterios de Aceptación`.
  */
-export function addTestCaseToMd(rawMd, spec, { acName = '', acDescription = '', globalRuta = '', usTitle = '', storyFields = null } = {}) {
+export function addTestCaseToMd(rawMd, spec, { acName = '', acDescription = '', globalRuta = '', usTitle = '', storyFields = null, overwriteTitle = false } = {}) {
   const gRuta = normalizeRelPath(globalRuta || state.md.ruta || state.registry.ruta || spec.rutaImpl);
   let base = String(rawMd || '').replace(/\r\n/g, '\n');
 
@@ -2085,12 +2112,18 @@ export function addTestCaseToMd(rawMd, spec, { acName = '', acDescription = '', 
   const acNum = spec.acNum || parseAcSerial(labelId)?.acNum || 1;
   const cleanName = cleanAcName(acName);
   const cleanDesc = cleanAcDesc(acDescription);
+  const indexTitle = spec.fromExistingItem
+    ? String(spec.titulo ?? '').trim()
+    : (String(spec.titulo ?? '').trim() || spec.testName);
   const testIndexEntry = buildAcTestEntry({
     acNum,
     id: spec.id,
     labelId,
     serial: spec.serial,
-    titulo: spec.titulo || spec.testName
+    serialStr: spec.serialStr || '',
+    letter: spec.letter || '',
+    token: spec.token || '',
+    titulo: indexTitle
   });
 
   if (!base.trim()) {
@@ -2123,7 +2156,7 @@ export function addTestCaseToMd(rawMd, spec, { acName = '', acDescription = '', 
     if (testIndexEntry) {
       base = upsertAcTestIndexInMd(base, {
         ...testIndexEntry,
-        overwrite: false,
+        overwrite: Boolean(overwriteTitle && indexTitle),
         usTitle,
         storyFields,
         ruta: gRuta

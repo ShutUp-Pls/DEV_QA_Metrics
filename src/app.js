@@ -451,11 +451,23 @@ async function anadirNuevoTest(spec) {
     const registered = registerTestInRegistry(spec);
 
     // 2) Insertar caso con plantilla mínima en .md y guardar a disco
-    state.md.raw = addTestCaseToMd(state.md.raw, registered, {
-      globalRuta: state.md.ruta || state.registry.ruta || registered.rutaImpl,
-      usTitle: state.md.usTitle || state.registry.usTitle || pair.label,
-      storyFields: state.md.storyFields || state.registry.storyFields
-    });
+    state.md.raw = addTestCaseToMd(
+      state.md.raw,
+      {
+        ...registered,
+        serialStr: spec.serialStr || '',
+        letter: spec.letter || '',
+        token: spec.token || '',
+        titulo: spec.titulo ?? registered.titulo,
+        fromExistingItem: Boolean(spec.fromExistingItem)
+      },
+      {
+        globalRuta: state.md.ruta || state.registry.ruta || registered.rutaImpl,
+        usTitle: state.md.usTitle || state.registry.usTitle || pair.label,
+        storyFields: state.md.storyFields || state.registry.storyFields,
+        overwriteTitle: Boolean(spec.overwriteTitle)
+      }
+    );
     parseMd(state.md.raw, undefined, { markClean: false });
     state.md.dirty = true;
     await guardarMdActualizado({ silentToast: true });
