@@ -25,7 +25,7 @@ const normalizeOptions = (list = []) => (Array.isArray(list) ? list : []).map(o 
 export class QaSelector extends HTMLElement {
   static get observedAttributes() {
     return [
-      'theme', 'size', 'disabled', 'full-width', 'aria-label',
+      'theme', 'size', 'variant', 'disabled', 'full-width', 'aria-label',
       'empty-label', 'allow-add', 'add-label',
       'prev-label', 'next-label', 'delete-label',
       'prev-title', 'next-title', 'delete-title',
@@ -89,6 +89,7 @@ export class QaSelector extends HTMLElement {
     if (oldVal === newVal) return;
     if (name === 'theme') return void this._syncTheme();
     if (name === 'size') return void this._syncSize();
+    if (name === 'variant') return void this._syncControls();
     if (name === 'disabled') return void this._syncControls();
     if (name === 'aria-label') {
       this._state.ariaLabel = newVal || 'Seleccionar elemento';
@@ -154,6 +155,13 @@ export class QaSelector extends HTMLElement {
     else this.removeAttribute('size');
   }
 
+  get variant() { return this.getAttribute('variant') || 'default'; }
+  set variant(val) {
+    const next = String(val || '').trim();
+    if (next && next !== 'default') this.setAttribute('variant', next);
+    else this.removeAttribute('variant');
+  }
+
   get disabled() { return this.hasAttribute('disabled'); }
   set disabled(flag) {
     this.toggleAttribute('disabled', Boolean(flag));
@@ -203,6 +211,9 @@ export class QaSelector extends HTMLElement {
         : (st.options.find(o => !o.disabled) || st.options[0]).value;
     }
 
+    if ('variant' in patch) {
+      this.variant = patch.variant;
+    }
     if ('disabled' in patch) {
       this.toggleAttribute('disabled', Boolean(patch.disabled));
     }
@@ -387,9 +398,13 @@ export class QaSelector extends HTMLElement {
     this._select.title = curOpt?.title || curOpt?.label || '';
     this._select.disabled = isDisabled || (!st.options.length && !st.allowAdd);
 
-    this._btnPrev.setVisible(st.showNav);
-    this._btnNext.setVisible(st.showNav);
-    this._btnDelete.setVisible(st.showDelete);
+    const isPlain = this.variant === 'plain';
+    const showNav = !isPlain && st.showNav;
+    const showDelete = !isPlain && st.showDelete;
+
+    this._btnPrev.setVisible(showNav);
+    this._btnNext.setVisible(showNav);
+    this._btnDelete.setVisible(showDelete);
 
     this._btnPrev.disabled = isDisabled || !nav.length || navPos <= 0;
     this._btnNext.disabled = isDisabled || !nav.length || navPos < 0 || navPos >= nav.length - 1;
@@ -442,6 +457,7 @@ export function createSelector(target = null, cfg = {}) {
     onDelete = null,
     theme,
     size,
+    variant,
     disabled,
     fullWidth,
     ...initialState
@@ -456,6 +472,7 @@ export function createSelector(target = null, cfg = {}) {
 
   if (theme !== undefined) el.theme = theme;
   if (size !== undefined) el.size = size;
+  if (variant !== undefined) el.variant = variant;
   if (disabled !== undefined) el.disabled = Boolean(disabled);
   if (fullWidth !== undefined) el.fullWidth = Boolean(fullWidth);
   if (Object.keys(initialState).length) el.setState(initialState);

@@ -1175,55 +1175,45 @@ export class QaProjectRoute extends HTMLElement {
             <div class="pr-files-col">
               <div class="pr-file-row">
                 <span class="pr-ext-tag">.csv</span>
-                <input
-                  type="text"
-                  class="pr-file-input"
-                  data-ref="csvInput"
-                  data-ext="csv"
-                  list="prCsvDatalist"
-                  placeholder="Ruta al archivo .csv de métricas..."
-                  aria-label="Ruta del archivo .csv"
-                  autocomplete="off"
-                  spellcheck="false"
-                >
+                <qa-selector
+                  class="pr-file-selector"
+                  data-ref="csvSelector"
+                  variant="plain"
+                  size="xs"
+                  full-width
+                  empty-label="— Sin archivo .csv —"
+                  aria-label="Seleccionar archivo .csv"
+                ></qa-selector>
                 <qa-badge class="pr-file-ind" data-ref="csvInd" tone="danger" pill bordered size="xs">✕ Sin archivo</qa-badge>
               </div>
 
               <div class="pr-file-row">
                 <span class="pr-ext-tag">.md</span>
-                <input
-                  type="text"
-                  class="pr-file-input"
-                  data-ref="mdInput"
-                  data-ext="md"
-                  list="prMdDatalist"
-                  placeholder="Ruta al archivo .md de documentación..."
-                  aria-label="Ruta del archivo .md"
-                  autocomplete="off"
-                  spellcheck="false"
-                >
+                <qa-selector
+                  class="pr-file-selector"
+                  data-ref="mdSelector"
+                  variant="plain"
+                  size="xs"
+                  full-width
+                  empty-label="— Sin archivo .md —"
+                  aria-label="Seleccionar archivo .md"
+                ></qa-selector>
                 <qa-badge class="pr-file-ind" data-ref="mdInd" tone="danger" pill bordered size="xs">✕ Sin archivo</qa-badge>
               </div>
 
               <div class="pr-file-row">
                 <span class="pr-ext-tag">.py</span>
-                <input
-                  type="text"
-                  class="pr-file-input"
-                  data-ref="pyInput"
-                  data-ext="py"
-                  list="prPyDatalist"
-                  placeholder="Ruta al archivo .py del test..."
-                  aria-label="Ruta del archivo .py"
-                  autocomplete="off"
-                  spellcheck="false"
-                >
+                <qa-selector
+                  class="pr-file-selector"
+                  data-ref="pySelector"
+                  variant="plain"
+                  size="xs"
+                  full-width
+                  empty-label="— Sin archivo .py —"
+                  aria-label="Seleccionar archivo .py"
+                ></qa-selector>
                 <qa-badge class="pr-file-ind" data-ref="pyInd" tone="danger" pill bordered size="xs">✕ Sin archivo</qa-badge>
               </div>
-
-              <datalist id="prCsvDatalist" data-ref="csvList"></datalist>
-              <datalist id="prMdDatalist" data-ref="mdList"></datalist>
-              <datalist id="prPyDatalist" data-ref="pyList"></datalist>
             </div>
           </div>
 
@@ -1246,9 +1236,24 @@ export class QaProjectRoute extends HTMLElement {
     this._btnRefresh = q('btnRefresh');
     this._btnToggleLock = q('btnToggleLock');
     this._storyBar = q('storyBar');
-    this._fileInputs = { csv: q('csvInput'), md: q('mdInput'), py: q('pyInput') };
     this._fileInds = { csv: q('csvInd'), md: q('mdInd'), py: q('pyInd') };
-    this._fileLists = { csv: q('csvList'), md: q('mdList'), py: q('pyList') };
+    this._fileSelectors = {
+      csv: createSelector(q('csvSelector'), {
+        theme: this.theme,
+        variant: 'plain',
+        onChange: ({ value }) => this.setStoryFilePath('csv', value)
+      }),
+      md: createSelector(q('mdSelector'), {
+        theme: this.theme,
+        variant: 'plain',
+        onChange: ({ value }) => this.setStoryFilePath('md', value)
+      }),
+      py: createSelector(q('pySelector'), {
+        theme: this.theme,
+        variant: 'plain',
+        onChange: ({ value }) => this.setStoryFilePath('py', value)
+      })
+    };
 
     this._storySelector = createSelector(q('storySelector'), {
       theme: this.theme,
@@ -2055,19 +2060,34 @@ export class QaProjectRoute extends HTMLElement {
     }
   }
 
-  _renderDatalists() {
-    const fill = (el, items) => {
-      if (!el) return;
-      el.textContent = '';
-      for (const item of items) {
-        const opt = document.createElement('option');
-        opt.value = item.path;
-        el.appendChild(opt);
-      }
-    };
-    fill(this._fileLists.csv, this._csvFiles);
-    fill(this._fileLists.md, this._mdFiles);
-    fill(this._fileLists.py, this._pyFiles);
+  _getFileSelectorOptions(ext, currentPath = '') {
+    const pool = ext === 'csv' ? this._csvFiles : ext === 'md' ? this._mdFiles : this._pyFiles;
+    const seen = new Set();
+    const fileOpts = [];
+
+    for (const item of pool) {
+      if (!item?.path || seen.has(item.path)) continue;
+      seen.add(item.path);
+      fileOpts.push({
+        value: item.path,
+        label: item.path,
+        title: item.path
+      });
+    }
+
+    if (currentPath && !seen.has(currentPath)) {
+      fileOpts.unshift({
+        value: currentPath,
+        label: currentPath,
+        title: currentPath
+      });
+    }
+
+    if (!fileOpts.length) return [];
+    return [
+      { value: '', label: `— Sin archivo .${ext} —`, title: `Sin archivo .${ext}` },
+      ...fileOpts
+    ];
   }
 
   _syncStorySelector() {
@@ -2116,19 +2136,20 @@ export class QaProjectRoute extends HTMLElement {
     const disabled = this.disabled || !this._dirHandle || !story;
 
     for (const ext of ['csv', 'md', 'py']) {
-      const inp = this._fileInputs[ext];
+      const sel = this._fileSelectors[ext];
       const ind = this._fileInds[ext];
-      if (!inp || !ind) continue;
+      if (!sel || !ind) continue;
 
       const pathVal = story ? (story[`${ext}Path`] || '') : '';
       const status = story ? (story[`${ext}Status`] || 'missing') : 'missing';
       const reason = story ? (story[`${ext}Reason`] || `Sin archivo .${ext}`) : `Sin archivo .${ext}`;
+      const options = story ? this._getFileSelectorOptions(ext, pathVal) : [];
 
-      inp.disabled = disabled;
-      inp.title = pathVal || reason;
-      if (this.shadowRoot.activeElement !== inp) {
-        inp.value = pathVal;
-      }
+      sel.setState({
+        options,
+        value: pathVal,
+        disabled
+      });
 
       ind.title = reason;
       if (status === 'ok') {
@@ -2156,7 +2177,6 @@ export class QaProjectRoute extends HTMLElement {
       this._activeStoryKey = this._stories[0]?.key || '';
     }
 
-    this._renderDatalists();
     this._renderActiveStoryFiles();
   }
 
@@ -2188,6 +2208,9 @@ export class QaProjectRoute extends HTMLElement {
     this._btnRefresh.theme = t;
     this._btnToggleLock.theme = t;
     if (this._storySelector) this._storySelector.theme = t;
+    for (const sel of Object.values(this._fileSelectors)) {
+      if (sel) sel.theme = t;
+    }
     for (const ind of Object.values(this._fileInds)) {
       if (ind) ind.theme = t;
     }
@@ -2288,21 +2311,6 @@ export class QaProjectRoute extends HTMLElement {
 
     this._btnResume.addEventListener('click', () => this.resumeDefaultRoute());
     this._btnClear.addEventListener('click', () => this.clearDefaultRoute());
-
-    for (const ext of ['csv', 'md', 'py']) {
-      const inp = this._fileInputs[ext];
-      if (!inp) continue;
-      inp.addEventListener('keydown', async e => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          await this.setStoryFilePath(ext, inp.value);
-          inp.blur();
-        }
-      });
-      inp.addEventListener('change', async () => {
-        await this.setStoryFilePath(ext, inp.value);
-      });
-    }
   }
 }
 

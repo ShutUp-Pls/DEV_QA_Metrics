@@ -122,22 +122,12 @@
   padding: 0.28rem 0.38rem;
   user-select: none;
 }
-.pr-file-input {
+.pr-file-selector {
   flex: 1 1 0;
   min-width: 0;
-  padding: 0.32rem 0.48rem;
-  border: 1px solid var(--_pr-n300);
-  border-radius: var(--_pr-bar-r);
-  background: var(--pr-input-bg, var(--_pr-input-bg));
-  color: var(--pr-color, var(--_pr-txt));
-  font-family: var(--pr-mono, var(--_mono));
-  font-size: 0.76rem;
-  transition: var(--_pr-tr);
-}
-.pr-file-input:focus {
-  outline: 0;
-  border-color: var(--_pr-focus-bd);
-  box-shadow: 0 0 0 2px var(--_pr-focus-ring);
+  --sel-font-family: var(--pr-mono, var(--_mono));
+  --sel-font-size: 0.76rem;
+  --sel-font-weight: 400;
 }
 .pr-file-ind {
   flex: 0 0 auto;

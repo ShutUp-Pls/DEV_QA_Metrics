@@ -34,6 +34,7 @@
   width: 100%; min-width: 0;
 }
 .sel-root qa-button { flex-shrink: 0; }
+:host([variant="plain"]) .sel-root qa-button { display: none !important; }
 
 .sel-select {
   flex: 1 1 auto; width: 100%; min-width: var(--sel-select-min-w, 0);
@@ -42,7 +43,7 @@
   border-radius: var(--sel-radius, var(--_sel-rad));
   background: var(--sel-bg, var(--_sel-bg));
   color: var(--sel-color, var(--_sel-color));
-  font-family: inherit;
+  font-family: var(--sel-font-family, inherit);
   font-size: var(--sel-font-size, var(--_sel-fs));
   font-weight: var(--sel-font-weight, var(--_sel-fw));
   text-overflow: ellipsis;
