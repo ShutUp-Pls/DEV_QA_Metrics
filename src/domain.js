@@ -2786,11 +2786,12 @@ export function sanitizeRelDir(rawDir, projectRootPath = '') {
 
 /**
  * Construye y valida la especificación normalizada para crear una nueva Historia de Usuario
- * (.md plantilla mínima y .py derivado automáticamente del .md).
+ * (.csv en blanco, .md plantilla mínima y .py derivado automáticamente del .md).
  */
 export function buildNewStorySpec({
   storyNum,
   storyName,
+  csvDir = '',
   mdDir = '',
   pyDir = '',
   projectRootPath = ''
@@ -2806,9 +2807,11 @@ export function buildNewStorySpec({
   const cleanName = sanitizeStoryName(storyName);
   const mdSlug = slugifyStoryName(cleanName, '-');
   const pySlug = slugifyStoryName(cleanName, '_');
+  const csvFileName = mdSlug ? `us-${usNumPad}-${mdSlug}.csv` : '';
   const mdFileName = mdSlug ? `us-${usNumPad}-${mdSlug}.md` : '';
   const pyFileName = pySlug ? `test_${pySlug}.py` : '';
 
+  const csvDirCheck = sanitizeRelDir(csvDir, projectRootPath);
   const mdDirCheck = sanitizeRelDir(mdDir, projectRootPath);
   const pyDirCheck = sanitizeRelDir(pyDir, projectRootPath);
 
@@ -2817,17 +2820,21 @@ export function buildNewStorySpec({
     error = 'Ingresa un número de historia entero entre 1 y 999.';
   } else if (!cleanName || mdSlug.length < 2) {
     error = 'Ingresa un nombre descriptivo válido para la historia de usuario.';
+  } else if (!csvDirCheck.ok) {
+    error = `Ruta .csv inválida: ${csvDirCheck.error}`;
   } else if (!mdDirCheck.ok) {
     error = `Ruta .md inválida: ${mdDirCheck.error}`;
   } else if (!pyDirCheck.ok) {
     error = `Ruta .py inválida: ${pyDirCheck.error}`;
   }
 
+  const csvRelPath = csvFileName ? (csvDirCheck.dir ? `${csvDirCheck.dir}/${csvFileName}` : csvFileName) : '';
   const mdRelPath = mdFileName ? (mdDirCheck.dir ? `${mdDirCheck.dir}/${mdFileName}` : mdFileName) : '';
   const pyRelPath = pyFileName ? (pyDirCheck.dir ? `${pyDirCheck.dir}/${pyFileName}` : pyFileName) : '';
   const usTitle = cleanName ? `Documentación de Pruebas: ${usCode}: ${cleanName}` : '';
   const pyDocTitle = cleanName ? `${usCode}: ${cleanName}` : '';
 
+  const csvContent = '';
   const mdContent = !error
     ? MD_FORMAT.buildDefaultHeader({ usTitle, ruta: pyRelPath })
     : '';
@@ -2844,19 +2851,23 @@ export function buildNewStorySpec({
     usMarker,
     cleanName,
     usTitle,
+    csvFileName,
     mdFileName,
     pyFileName,
+    csvDir: csvDirCheck.dir,
     mdDir: mdDirCheck.dir,
     pyDir: pyDirCheck.dir,
+    csvRelPath,
     mdRelPath,
     pyRelPath,
+    csvContent,
     mdContent,
     pyContent
   };
 }
 
 /** Sugiere el siguiente número de historia y las carpetas por defecto según los archivos existentes. */
-export function suggestNextStoryDefaults(stories = [], mdFiles = [], pyFiles = [], projectDirs = []) {
+export function suggestNextStoryDefaults(stories = [], mdFiles = [], pyFiles = [], projectDirs = [], csvFiles = []) {
   const existingNums = new Map();
   let maxNum = 0;
   for (const s of (stories || [])) {
@@ -2879,11 +2890,14 @@ export function suggestNextStoryDefaults(stories = [], mdFiles = [], pyFiles = [
     return fallback;
   };
 
+  const defaultMdDir = mostCommonDir(mdFiles, 'docs/tests');
   return {
     nextNum: maxNum + 1,
-    defaultMdDir: mostCommonDir(mdFiles, 'docs/tests'),
+    defaultCsvDir: mostCommonDir(csvFiles, defaultMdDir || 'docs/tests'),
+    defaultMdDir,
     defaultPyDir: mostCommonDir(pyFiles, 'tests'),
     existingNums,
+    existingCsvPaths: new Set((csvFiles || []).map(f => normalizeRelPath(f.path).toLowerCase())),
     existingMdPaths: new Set((mdFiles || []).map(f => normalizeRelPath(f.path).toLowerCase())),
     existingPyPaths: new Set((pyFiles || []).map(f => normalizeRelPath(f.path).toLowerCase()))
   };

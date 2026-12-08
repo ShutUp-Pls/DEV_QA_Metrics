@@ -185,13 +185,16 @@ async function cargarParesDetectados(pairs = getProjectPairs(), preferredKey = '
   showToast(`Carpeta cargada: ${validPairs.length} historia(s) detectada(s).`, 'ok');
 }
 
-/** Lee el CSV de la historia (si existe), restaura plantilla si fue borrado y devuelve el informe. */
+/** Lee el CSV de la historia (si existe); si está en blanco devuelve informe sin filas. */
 async function analizarParCsv(pair) {
   if (!pair?.csvHandle) {
     return analyze([]);
   }
 
   let csvText = await (await pair.csvHandle.getFile()).text();
+  if (!csvText.replace(/^\uFEFF/, '').trim()) {
+    return analyze([]);
+  }
   const check = ensureCsvIntegrity(csvText);
   if (check.restored) {
     csvText = check.content;
@@ -348,11 +351,13 @@ async function alCambiarArchivoHistoria(detail = {}) {
   await cargarParActivo(story.key, { preserveView: true, forceReloadMd: detail.ext === 'md' });
 }
 
-/** Crea una nueva Historia de Usuario (.md plantilla + .py derivado) y la selecciona como activa. */
+/** Crea una nueva Historia de Usuario (.csv en blanco + .md plantilla + .py derivado) y la selecciona como activa. */
 async function crearNuevaHistoria(spec) {
   if (!projectRouteCtrl || !spec?.ok) return;
   try {
     const res = await projectRouteCtrl.createStoryFiles({
+      csvRelPath: spec.csvRelPath,
+      csvContent: spec.csvContent,
       mdRelPath: spec.mdRelPath,
       mdContent: spec.mdContent,
       pyRelPath: spec.pyRelPath,
@@ -368,7 +373,7 @@ async function crearNuevaHistoria(spec) {
       await cargarParActivo(res.story.key, { preserveView: false, forceReloadMd: true });
     }
     showToast(
-      `✔ Historia "${spec.usCode}: ${spec.cleanName}" creada (${spec.mdRelPath} y ${spec.pyRelPath})`,
+      `✔ Historia "${spec.usCode}: ${spec.cleanName}" creada (${spec.csvRelPath}, ${spec.mdRelPath} y ${spec.pyRelPath})`,
       'ok'
     );
   } catch (e) {

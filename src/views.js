@@ -30,7 +30,7 @@ import {
 } from '../components/index.js';
 import {
   CFG, label, DUP, isProjectRouteConnected, syncActiveProjectStory,
-  getProjectMdFiles, getProjectPyFiles, getProjectPairs
+  getProjectCsvFiles, getProjectMdFiles, getProjectPyFiles, getProjectPairs
 } from '../features/index.js';
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -2033,6 +2033,7 @@ let createStoryModalEl = null;
 const storyDlg = {
   storyNum: '1',
   storyName: '',
+  csvDir: 'docs/tests',
   mdDir: 'docs/tests',
   pyDir: 'tests',
   touched: { num: false, name: false, dir: false },
@@ -2041,6 +2042,7 @@ const storyDlg = {
   canPickDir: false,
   projectDirs: [],
   existingNums: new Map(),
+  existingCsvPaths: new Set(),
   existingMdPaths: new Set(),
   existingPyPaths: new Set(),
   onPickDir: null,
@@ -2051,6 +2053,7 @@ function validateCreateStoryState() {
   const spec = buildNewStorySpec({
     storyNum: storyDlg.storyNum,
     storyName: storyDlg.storyName,
+    csvDir: storyDlg.csvDir,
     mdDir: storyDlg.mdDir,
     pyDir: storyDlg.pyDir,
     projectRootPath: storyDlg.projectRootPath
@@ -2067,6 +2070,9 @@ function validateCreateStoryState() {
   } else if (spec.error) {
     error = spec.error;
     errorField = spec.error.startsWith('Ruta ') ? 'dir' : 'name';
+  } else if (storyDlg.existingCsvPaths.has(spec.csvRelPath.toLowerCase())) {
+    error = `Ya existe el archivo .csv "${spec.csvRelPath}".`;
+    errorField = 'name';
   } else if (storyDlg.existingMdPaths.has(spec.mdRelPath.toLowerCase())) {
     error = `Ya existe el archivo .md "${spec.mdRelPath}".`;
     errorField = 'name';
@@ -2083,12 +2089,17 @@ function syncCreateStoryModalUI() {
 
   const { spec, error, errorField } = validateCreateStoryState();
   const codeBadge = createStoryModalEl.querySelector('#createStoryCodeBadge');
+  const csvFileLbl = createStoryModalEl.querySelector('#createStoryCsvFile');
   const mdFileLbl = createStoryModalEl.querySelector('#createStoryMdFile');
   const pyFileLbl = createStoryModalEl.querySelector('#createStoryPyFile');
   const errBox = createStoryModalEl.querySelector('#createStoryErr');
   const confirmBtn = createStoryModalEl.querySelector('#createStoryConfirmBtn');
 
   if (codeBadge) codeBadge.textContent = spec.num ? spec.usCode : 'US-??';
+  if (csvFileLbl) {
+    csvFileLbl.textContent = spec.csvRelPath || '';
+    csvFileLbl.classList.toggle('hidden', !spec.csvRelPath);
+  }
   if (mdFileLbl) {
     mdFileLbl.textContent = spec.mdRelPath || '';
     mdFileLbl.classList.toggle('hidden', !spec.mdRelPath);
@@ -2134,6 +2145,15 @@ function ensureCreateStoryModalEl() {
         <div class="add-form-field">
           <label for="createStoryName">Nombre de la historia</label>
           <input type="text" id="createStoryName" maxlength="100" required autocomplete="off">
+        </div>
+
+        <div class="add-form-field add-form-wide">
+          <label for="createStoryCsvDir">Carpeta .csv</label>
+          <div class="add-path-row">
+            <input type="text" id="createStoryCsvDir" list="createStoryDirsList" placeholder="Raíz del proyecto" autocomplete="off" spellcheck="false">
+            ${renderButton({ id: 'btnPickCsvDir', label: '📂', size: 'sm', title: 'Elegir carpeta', dataset: { storyPick: 'csv' } })}
+          </div>
+          <div id="createStoryCsvFile" class="add-path-file hidden"></div>
         </div>
 
         <div class="add-form-field add-form-wide">
@@ -2184,10 +2204,13 @@ function ensureCreateStoryModalEl() {
     const pickBtn = e.target.closest('[data-story-pick]');
     if (pickBtn && typeof storyDlg.onPickDir === 'function') {
       const target = pickBtn.dataset.storyPick;
-      const curDir = target === 'md' ? storyDlg.mdDir : storyDlg.pyDir;
+      const curDir = target === 'csv' ? storyDlg.csvDir : target === 'md' ? storyDlg.mdDir : storyDlg.pyDir;
       const res = await storyDlg.onPickDir(curDir);
       if (res?.ok) {
-        if (target === 'md') {
+        if (target === 'csv') {
+          storyDlg.csvDir = res.relDir;
+          createStoryModalEl.querySelector('#createStoryCsvDir').value = res.relDir;
+        } else if (target === 'md') {
           storyDlg.mdDir = res.relDir;
           createStoryModalEl.querySelector('#createStoryMdDir').value = res.relDir;
         } else {
@@ -2223,6 +2246,12 @@ function ensureCreateStoryModalEl() {
     syncCreateStoryModalUI();
   });
 
+  createStoryModalEl.querySelector('#createStoryCsvDir').addEventListener('input', e => {
+    storyDlg.csvDir = e.target.value;
+    storyDlg.touched.dir = true;
+    syncCreateStoryModalUI();
+  });
+
   createStoryModalEl.querySelector('#createStoryMdDir').addEventListener('input', e => {
     storyDlg.mdDir = e.target.value;
     storyDlg.touched.dir = true;
@@ -2253,21 +2282,24 @@ export function openCreateStoryDialog(
     getProjectPairs(),
     getProjectMdFiles(),
     getProjectPyFiles(),
-    projectDirs
+    projectDirs,
+    getProjectCsvFiles()
   );
 
   ensureCreateStoryModalEl();
   storyDlg.storyNum = String(defaults.nextNum);
   storyDlg.storyName = '';
+  storyDlg.csvDir = defaults.defaultCsvDir;
   storyDlg.mdDir = defaults.defaultMdDir;
   storyDlg.pyDir = defaults.defaultPyDir;
   storyDlg.touched = { num: false, name: false, dir: false };
   storyDlg.submitted = false;
   storyDlg.projectRootPath = projectRootPath || '';
   storyDlg.canPickDir = Boolean(canPickDir && typeof onPickDir === 'function');
-  storyDlg.projectDirs = [...new Set(['', defaults.defaultMdDir, defaults.defaultPyDir, ...(projectDirs || [])])]
+  storyDlg.projectDirs = [...new Set(['', defaults.defaultCsvDir, defaults.defaultMdDir, defaults.defaultPyDir, ...(projectDirs || [])])]
     .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   storyDlg.existingNums = defaults.existingNums;
+  storyDlg.existingCsvPaths = defaults.existingCsvPaths;
   storyDlg.existingMdPaths = defaults.existingMdPaths;
   storyDlg.existingPyPaths = defaults.existingPyPaths;
   storyDlg.onPickDir = onPickDir;
@@ -2275,6 +2307,7 @@ export function openCreateStoryDialog(
 
   createStoryModalEl.querySelector('#createStoryNum').value = storyDlg.storyNum;
   createStoryModalEl.querySelector('#createStoryName').value = '';
+  createStoryModalEl.querySelector('#createStoryCsvDir').value = storyDlg.csvDir;
   createStoryModalEl.querySelector('#createStoryMdDir').value = storyDlg.mdDir;
   createStoryModalEl.querySelector('#createStoryPyDir').value = storyDlg.pyDir;
   createStoryModalEl.querySelector('#createStoryDirsList').innerHTML = storyDlg.projectDirs
@@ -2282,6 +2315,7 @@ export function openCreateStoryDialog(
     .map(d => `<option value="${escapeHtml(d)}"></option>`)
     .join('');
 
+  createStoryModalEl.querySelector('#btnPickCsvDir')?.setVisible(storyDlg.canPickDir);
   createStoryModalEl.querySelector('#btnPickMdDir')?.setVisible(storyDlg.canPickDir);
   createStoryModalEl.querySelector('#btnPickPyDir')?.setVisible(storyDlg.canPickDir);
 

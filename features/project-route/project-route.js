@@ -225,15 +225,15 @@ export const PROJECT_FORMATS = Object.freeze({
 });
 
 /**
- * Guardián de integridad del `.csv`: si el archivo fue borrado o perdió la cabecera
- * mínima esperada (`git_version` y `nombre_caso_prueba`), restaura la plantilla CSV.
+ * Guardián de integridad del `.csv`: permite archivos en blanco (sin ejecuciones aún)
+ * y solo restaura la plantilla si un archivo con contenido perdió la cabecera mínima.
  */
 export function ensureCsvIntegrity(rawCsv, { delim = ',' } = {}) {
   const text = String(rawCsv || '');
   const clean = text.replace(/^\uFEFF/, '');
   const firstLine = clean.split(/\r?\n/).find(l => l.trim() !== '') || '';
   if (!firstLine) {
-    return { content: CSV_FORMAT.buildDefaultTemplate(delim), restored: true, reason: 'archivo CSV vacío' };
+    return { content: text, restored: false, reason: '' };
   }
   const detectedDelim = firstLine.split(';').length > firstLine.split(',').length ? ';' : ',';
   const headers = parseCsvLineSimple(firstLine, detectedDelim).map(h => h.trim().toLowerCase());
@@ -328,10 +328,25 @@ function addPyPathSignal(rawPath, filePaths, fileBasenames, storyIds, storyNums)
   collectStorySignals(fp, storyIds, storyNums);
 }
 
-function inspectCsvFormat(text) {
+function inspectCsvFormat(text, relPath = '', { strictDiscovery = true } = {}) {
   const clean = String(text || '').replace(/^\uFEFF/, '');
   const lines = clean.split(/\r?\n/).filter(l => l.trim() !== '');
-  if (!lines.length) return null;
+  if (!lines.length) {
+    const storyIds = new Set();
+    const storyNums = new Set();
+    collectStorySignals(relPath, storyIds, storyNums);
+    if (strictDiscovery && storyNums.size === 0) return null;
+    return {
+      testNames: new Set(),
+      acIds: new Set(),
+      filePaths: new Set(),
+      fileBasenames: new Set(),
+      storyIds,
+      storyNums,
+      rowCount: 0,
+      empty: true
+    };
+  }
 
   const firstLine = lines[0];
   const delim = firstLine.split(';').length > firstLine.split(',').length ? ';' : ',';
@@ -374,6 +389,10 @@ function inspectCsvFormat(text) {
     }
   }
 
+  if (storyNums.size === 0 && relPath) {
+    collectStorySignals(relPath, storyIds, storyNums);
+  }
+
   return {
     testNames,
     acIds,
@@ -381,7 +400,8 @@ function inspectCsvFormat(text) {
     fileBasenames,
     storyIds,
     storyNums,
-    rowCount: Math.max(0, lines.length - 1)
+    rowCount: Math.max(0, lines.length - 1),
+    empty: false
   };
 }
 
@@ -502,9 +522,16 @@ function inspectPyFormat(text, relPath = '', { strictDiscovery = true } = {}) {
 
 function validateFileByExt(ext, text, relPath = '') {
   if (ext === 'csv') {
-    const meta = inspectCsvFormat(text);
+    if (!String(relPath || '').toLowerCase().endsWith('.csv')) {
+      return { ok: false, meta: null, reason: 'La ruta debe apuntar a un archivo .csv' };
+    }
+    const meta = inspectCsvFormat(text, relPath, { strictDiscovery: false });
     return meta
-      ? { ok: true, meta, reason: `CSV válido (${meta.rowCount} filas)` }
+      ? {
+          ok: true,
+          meta,
+          reason: meta.empty ? 'CSV vacío (sin ejecuciones)' : `CSV válido (${meta.rowCount} filas)`
+        }
       : { ok: false, meta: null, reason: 'Formato CSV inválido (requiere columnas git_version, nombre_caso_prueba y métricas QA)' };
   }
   if (ext === 'md') {
@@ -814,6 +841,12 @@ function buildProjectStories(csvFiles, mdFiles, pyFiles, rootDirHandle) {
     const sNum = singleStoryNum(csv.meta);
     let grp = sNum ? byStoryNum.get(sNum) : null;
 
+    if (!grp && csv.meta?.empty) {
+      grp = groups.find(
+        g => !g.csv && g.md && g.md.stem.toLowerCase() === csv.stem.toLowerCase() && g.md.folder === csv.folder
+      ) || null;
+    }
+
     if (!grp) {
       let best = null;
       let bestScore = 0;
@@ -902,7 +935,9 @@ function buildProjectStories(csvFiles, mdFiles, pyFiles, rootDirHandle) {
       csvName: csv?.name || '',
       csvPath: csv?.path || '',
       csvStatus: csv ? 'ok' : 'missing',
-      csvReason: csv ? `CSV válido (${csv.meta.rowCount} filas)` : 'Sin archivo .csv',
+      csvReason: csv
+        ? (csv.meta.empty ? 'CSV vacío (sin ejecuciones)' : `CSV válido (${csv.meta.rowCount} filas)`)
+        : 'Sin archivo .csv',
       csv,
 
       mdHandle: md?.handle || null,
@@ -934,6 +969,7 @@ function buildProjectStories(csvFiles, mdFiles, pyFiles, rootDirHandle) {
 
 async function scanProjectFilesByFormat(rootDirHandle) {
   const csvFiles = [];
+  const emptyCsvCandidates = [];
   const mdFiles = [];
   const pyFiles = [];
 
@@ -947,7 +983,7 @@ async function scanProjectFilesByFormat(rootDirHandle) {
           if (lower.endsWith('.csv')) {
             try {
               const text = await (await handle.getFile()).text();
-              const meta = inspectCsvFormat(text);
+              const meta = inspectCsvFormat(text, relPath, { strictDiscovery: true });
               if (meta) {
                 csvFiles.push({
                   name,
@@ -957,6 +993,15 @@ async function scanProjectFilesByFormat(rootDirHandle) {
                   handle,
                   dirHandle,
                   meta
+                });
+              } else if (!text.replace(/^\uFEFF/, '').trim()) {
+                emptyCsvCandidates.push({
+                  name,
+                  stem: name.replace(/\.csv$/i, ''),
+                  path: relPath,
+                  folder: parent,
+                  handle,
+                  dirHandle
                 });
               }
             } catch (_) {}
@@ -1007,6 +1052,15 @@ async function scanProjectFilesByFormat(rootDirHandle) {
 
   if (rootDirHandle) {
     await walk(rootDirHandle, '', 0);
+  }
+  if (emptyCsvCandidates.length && mdFiles.length) {
+    const mdKeys = new Set(mdFiles.map(m => `${m.folder}\0${m.stem.toLowerCase()}`));
+    for (const cand of emptyCsvCandidates) {
+      if (mdKeys.has(`${cand.folder}\0${cand.stem.toLowerCase()}`)) {
+        const meta = inspectCsvFormat('', cand.path, { strictDiscovery: false });
+        if (meta) csvFiles.push({ ...cand, meta });
+      }
+    }
   }
   const pairs = buildProjectStories(csvFiles, mdFiles, pyFiles, rootDirHandle);
   return { csvFiles, mdFiles, pyFiles, pairs, formats: PROJECT_FORMATS };
@@ -1263,6 +1317,7 @@ export class QaProjectRoute extends HTMLElement {
           fullPath: this._fullPath,
           isServerHandle: Boolean(this._dirHandle?.isServerHandle),
           stories: this._stories,
+          csvFiles: this._csvFiles,
           mdFiles: this._mdFiles,
           pyFiles: this._pyFiles
         });
@@ -1468,8 +1523,8 @@ export class QaProjectRoute extends HTMLElement {
     };
   }
 
-  /** Crea los archivos plantilla .md y .py de una nueva historia, re-escanea y la selecciona. */
-  async createStoryFiles({ mdRelPath, mdContent, pyRelPath, pyContent }) {
+  /** Crea los archivos .csv (en blanco), .md y .py de una nueva historia, re-escanea y la selecciona. */
+  async createStoryFiles({ csvRelPath, csvContent = '', mdRelPath, mdContent, pyRelPath, pyContent }) {
     if (!this._dirHandle) {
       return { ok: false, error: 'No hay ningún proyecto conectado.' };
     }
@@ -1477,12 +1532,17 @@ export class QaProjectRoute extends HTMLElement {
       return { ok: false, error: 'Sin permiso de escritura en la carpeta del proyecto.' };
     }
 
+    const cleanCsv = normalizeRelPath(csvRelPath);
     const cleanMd = normalizeRelPath(mdRelPath);
     const cleanPy = normalizeRelPath(pyRelPath);
-    if (!cleanMd || !cleanPy) {
-      return { ok: false, error: 'Faltan las rutas para crear los archivos .md y .py.' };
+    if (!cleanCsv || !cleanMd || !cleanPy) {
+      return { ok: false, error: 'Faltan las rutas para crear los archivos .csv, .md y .py.' };
     }
 
+    const existingCsv = await getFileHandleByRelPath(this._dirHandle, cleanCsv);
+    if (existingCsv) {
+      return { ok: false, error: `Ya existe el archivo .csv: ${cleanCsv}` };
+    }
     const existingMd = await getFileHandleByRelPath(this._dirHandle, cleanMd);
     if (existingMd) {
       return { ok: false, error: `Ya existe el archivo .md: ${cleanMd}` };
@@ -1493,6 +1553,7 @@ export class QaProjectRoute extends HTMLElement {
     }
 
     try {
+      await writeNewFileByRelPath(this._dirHandle, cleanCsv, csvContent ?? '');
       await writeNewFileByRelPath(this._dirHandle, cleanMd, mdContent);
       await writeNewFileByRelPath(this._dirHandle, cleanPy, pyContent);
     } catch (e) {
