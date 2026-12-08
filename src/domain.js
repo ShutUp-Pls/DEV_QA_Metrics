@@ -1028,10 +1028,10 @@ const DOC_FIELDS = {
   }
 };
 
-const NEXT_DOC_OR_HEADING = /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*(?:Setup|Ejecuci[oó]n|Verificaci[oó]n|Teardown|M[eé]tricas|Diagn[oó]stico|Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:\*\*|#{2,5}\s)/im;
+const NEXT_DOC_OR_HEADING = /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*(?:Setup|Ejecuci[oó]n|Verificaci[oó]n|Teardown|M[eé]tricas|Diagn[oó]stico|Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:\*\*|#{2,4}\s)/im;
 
 const CASE_BLOCK_RE = id => new RegExp(
-  `((?:^#{3,4}\\s+Caso de Prueba\\s*\\[${escapeRegExp(id)}\\]|^###\\s+\\[${escapeRegExp(id)}\\])[^\\n]*\\n)([\\s\\S]*?)(?=\\n#{2,3}\\s|\\n####\\s+(?:Caso de Prueba\\b|\\[)|\\n---+[ \\t]*(?:\\n|$)|(?![\\s\\S]))`,
+  `(^###\\s+\\[${escapeRegExp(id)}\\][^\\n]*\\n)([\\s\\S]*?)(?=\\n#{2,3}\\s|\\n---+[ \\t]*(?:\\n|$)|(?![\\s\\S]))`,
   'im'
 );
 
@@ -1043,7 +1043,7 @@ export function extraerRutaDocumentoMd(mdContent) {
   state.md.ruta = '';
   if (mdContent) {
     const raw = String(mdContent);
-    const firstCase = raw.search(/^(?:#{3,4}\s+Caso de Prueba\b|###\s+\[AC\d+[-_]\d+[a-z]?\])/im);
+    const firstCase = raw.search(/^###\s+\[AC\d+[-_]\d+[a-z]?\]/im);
     const headerOnly = firstCase >= 0 ? raw.slice(0, firstCase) : raw;
     const m = headerOnly.match(/\*\*Ruta Implementaci[oó]n:\*\*\s*`([^`]+)`/i);
     if (m) state.md.ruta = m[1].replace(/\\/g, '/').trim();
@@ -1052,10 +1052,10 @@ export function extraerRutaDocumentoMd(mdContent) {
 }
 
 function parseNotaBlock(caseBody) {
-  const m = caseBody.match(/^#{4,5}\s+Notas\s*:?[ \t]*(?:\n|$)/im);
+  const m = caseBody.match(/^####\s+Notas\s*:?[ \t]*(?:\n|$)/im);
   if (!m) return { found: false, text: '' };
   let after = caseBody.slice(m.index + m[0].length);
-  const nextH = after.search(/^#{2,5}\s/m);
+  const nextH = after.search(/^#{2,4}\s/m);
   if (nextH >= 0) after = after.slice(0, nextH);
   const text = after
     .split('\n')
@@ -1093,15 +1093,6 @@ function appendCaseToCasesSection(rawMd, caseBlock) {
       return `${before}\n\n${block}\n\n${after}`.replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
     }
     return `${base.trimEnd()}\n\n${block}\n`.replace(/\n{3,}/g, '\n\n');
-  }
-
-  const legacyIdx = base.search(/^##\s*Descripciones de Implementaci[oó]n\b/im);
-  if (legacyIdx >= 0) {
-    const before = base.slice(0, legacyIdx).trimEnd();
-    const after = base.slice(legacyIdx).trimStart();
-    return `${before}\n\n---\n\n${MD_FORMAT.casesSectionHeader}\n\n${block}\n\n---\n\n${after}`
-      .replace(/\n{3,}/g, '\n\n')
-      .trimEnd() + '\n';
   }
 
   const sep = base.trim() ? '\n\n---\n\n' : '';
@@ -1147,7 +1138,7 @@ export function upsertDocCampoEnMd(
     const testEntry = buildAcTestEntry({ labelId, acNum, titulo: titulo || testName });
     const hdr = MD_FORMAT.buildDefaultHeader({
       usTitle: state.md.usTitle || state.registry.usTitle || 'Documentación de Pruebas',
-      usStory: state.md.usStory || state.registry.usStory,
+      storyFields: state.md.storyFields || state.registry.storyFields,
       ruta: state.md.ruta || state.registry.ruta,
       acs: acNum ? [{ num: acNum, name: '', description: '', tests: testEntry ? [testEntry] : [] }] : []
     });
@@ -1179,12 +1170,12 @@ export function upsertDocCampoEnMd(
         if (!after) {
           newBody = beforeClean ? `${beforeClean}\n` : '';
         } else {
-          const sep = !beforeClean ? '' : (/^[ \t]*#{2,5}\s/.test(after) ? '\n\n' : '\n');
+          const sep = !beforeClean ? '' : (/^[ \t]*#{2,4}\s/.test(after) ? '\n\n' : '\n');
           newBody = `${beforeClean}${sep}${after}`;
         }
       } else {
         const formatted = formatDocBlock(fm[0].trimEnd(), valor);
-        const sep = !after ? '\n' : (/^[ \t]*#{2,5}\s/.test(after) ? '\n\n' : '\n');
+        const sep = !after ? '\n' : (/^[ \t]*#{2,4}\s/.test(after) ? '\n\n' : '\n');
         newBody = `${before}${formatted}${sep}${after}`;
       }
     } else {
@@ -1199,7 +1190,7 @@ export function upsertDocCampoEnMd(
         if (sm) { insertAt = sm.index; break; }
       }
       if (insertAt < 0) {
-        const nm = body.match(/^[ \t]*#{4,5}\s+Notas\b/im) || body.match(/^[ \t]*#####\s+/m);
+        const nm = body.match(/^[ \t]*####\s+Notas\b/im);
         if (nm) { insertAt = nm.index; beforeNotes = true; }
       }
 
@@ -1234,7 +1225,7 @@ export function upsertDocCampoEnMd(
   return appendCaseToCasesSection(base, newCaseBlock);
 }
 
-/** Inserta o actualiza el bloque "#### Notas:" (o legacy "##### Notas:") del caso de prueba. */
+/** Inserta o actualiza el bloque "#### Notas:" del caso de prueba. */
 export function upsertNotaEnMd(rawMd, { labelId, titulo = '', testName = '', nota = '' }) {
   let base = String(rawMd || '').replace(/\r\n/g, '\n');
   const acNum = parseAcSerial(labelId)?.acNum || null;
@@ -1243,7 +1234,7 @@ export function upsertNotaEnMd(rawMd, { labelId, titulo = '', testName = '', not
     const testEntry = buildAcTestEntry({ labelId, acNum, titulo: titulo || testName });
     const hdr = MD_FORMAT.buildDefaultHeader({
       usTitle: state.md.usTitle || state.registry.usTitle || 'Documentación de Pruebas',
-      usStory: state.md.usStory || state.registry.usStory,
+      storyFields: state.md.storyFields || state.registry.storyFields,
       ruta: state.md.ruta || state.registry.ruta,
       acs: acNum ? [{ num: acNum, name: '', description: '', tests: testEntry ? [testEntry] : [] }] : []
     });
@@ -1262,10 +1253,9 @@ export function upsertNotaEnMd(rawMd, { labelId, titulo = '', testName = '', not
     const end = start + m[0].length;
     const header = m[1];
     const body = m[2];
-    const notaHeading = header.startsWith('#### ') ? '##### Notas:' : '#### Notas:';
-    const notaBlock = formatNotaBlock(nota, notaHeading);
+    const notaBlock = formatNotaBlock(nota, '#### Notas:');
 
-    const notasRe = /(^|\n)#{4,5}\s+Notas\s*:?[ \t]*(?:\n[\s\S]*?)?(?=\n#{4,5}\s|$)/i;
+    const notasRe = /(^|\n)####\s+Notas\s*:?[ \t]*(?:\n[\s\S]*?)?(?=\n####\s|$)/i;
     const nm = body.match(notasRe);
     let newBody;
     if (nm) {
@@ -1402,20 +1392,17 @@ export function parseMd(text, filename, { markClean = true } = {}) {
     }
   }
 
-  const legacyDescIdx = state.md.raw.search(/^##\s*Descripciones de Implementaci[oó]n\b/im);
-  const casesSrc = legacyDescIdx >= 0 ? state.md.raw.slice(0, legacyDescIdx) : state.md.raw;
-  const caseMatches = [...casesSrc.matchAll(/^(?:#{3,4}\s+Caso de Prueba\s*\[([^\]]+)\]|###\s+\[([^\]]+)\])([^\n]*)/gim)];
+  const caseMatches = [...state.md.raw.matchAll(/^###\s+\[([^\]]+)\][^\n]*/gim)];
 
   for (let i = 0; i < caseMatches.length; i++) {
     const cm = caseMatches[i];
-    const rawId = (cm[1] || cm[2] || '').trim();
+    const rawId = (cm[1] || '').trim();
     if (!rawId) continue;
     const id = rawId.toLowerCase().replace('-', '_');
-    const restHeading = cm[3] || '';
     const bodyStart = cm.index + cm[0].length;
-    const nextStart = i + 1 < caseMatches.length ? caseMatches[i + 1].index : casesSrc.length;
-    const rawBody = casesSrc.slice(bodyStart, nextStart);
-    const cut = rawBody.search(/\n(?:---+[ \t]*(?:\n|$)|#{2,3}\s|####\s+(?:Caso de Prueba\b|\[))/i);
+    const nextStart = i + 1 < caseMatches.length ? caseMatches[i + 1].index : state.md.raw.length;
+    const rawBody = state.md.raw.slice(bodyStart, nextStart);
+    const cut = rawBody.search(/\n(?:---+[ \t]*(?:\n|$)|#{2,3}\s)/);
     const p = cut >= 0 ? rawBody.slice(0, cut) : rawBody;
 
     const extract = (r1, r2 = NEXT_DOC_OR_HEADING) => {
@@ -1430,10 +1417,9 @@ export function parseMd(text, filename, { markClean = true } = {}) {
     };
     const field = re => { const m = p.match(re); return m ? m[1].trim() : ''; };
     const nota = parseNotaBlock(p);
-    const headingTitle = (restHeading.match(/^\s*:\s*([^\n]+)/)?.[1] || '').trim();
 
     state.md.docs[id] = {
-      titulo: indexTitleById.get(id) || headingTitle,
+      titulo: indexTitleById.get(id) || '',
       rutaImpl: field(/\*\*Ruta Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/i).replace(/\\/g, '/'),
       firmaImpl: field(/\*\*Firma Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/i),
       setup: extract(DOC_FIELDS.setup.matchRe),
@@ -1443,26 +1429,8 @@ export function parseMd(text, filename, { markClean = true } = {}) {
       metricas: extract(DOC_FIELDS.metricas.matchRe),
       diagnostico: extract(DOC_FIELDS.diagnostico.matchRe),
       ajustes: extract(DOC_FIELDS.ajustes.matchRe),
-      descripcion: nota.text,
-      hasNotasBlock: nota.found
+      descripcion: nota.text
     };
-  }
-
-  // Fallback legacy: solo aplica si el caso aún no tiene bloque "##### Notas:"
-  const descSection = state.md.raw.match(/^##\s*Descripciones de Implementaci[oó]n[^\n]*\n([\s\S]*?)(?=\n##\s|$)/im);
-  if (descSection) {
-    for (let block of descSection[1].split(/^####\s*\[/m).slice(1)) {
-      const corte = block.search(/^###\s/m);
-      if (corte >= 0) block = block.slice(0, corte);
-      const idMatch = block.match(/^(AC\d+-\d+[a-z]?)\]/i);
-      if (!idMatch) continue;
-      const id = idMatch[1].toLowerCase().replace('-', '_');
-      const nl = block.indexOf('\n');
-      const descripcion = nl >= 0 ? block.slice(nl + 1).trim() : '';
-      if (!descripcion) continue;
-      const doc = (state.md.docs[id] ||= {});
-      if (!doc.hasNotasBlock && !doc.descripcion) doc.descripcion = descripcion;
-    }
   }
 }
 
@@ -1586,41 +1554,25 @@ function upsertTestInAcEntry(acEntry, testEntry, { overwrite = true } = {}) {
 
 /**
  * Extrae los criterios de aceptación del `.md` separando `name` (nombre), `description`
- * y su índice anidado de tests (`  - **[001]:** Título`, `  - **001: Título`, etc.).
- * Soporta `- **ACx: Nombre:** Descripción`, formato transicional `- **ACx:** Nombre:** Descripción`,
- * `- **ACx:** Descripción` y fallback legacy `### ACx: ...`.
+ * y su índice anidado de tests (`  - **[001]:** Título`), tolerando errores menores de formato
+ * sobre la sintaxis vigente (`- **ACx: Nombre:** Descripción` / `- **ACx:** Descripción`).
  */
 function parseAcLines(text, map = new Map()) {
-  const testSubItemRe = /^[ \t]*[-*+]\s+(?:(?:\*\*|`)?\[(?:AC(\d+)[-_])?(\d+[a-z]?)\]\s*:?\s*(?:\*\*|`)?(?:\s*[:\-–—]\s*|\s*)|(?:\*\*|`)(?:AC(\d+)[-_])?(\d+[a-z]?)(?:\s*:\s*(?:\*\*|`)?\s*|\s*(?:\*\*|`)\s*[:\-–—]?\s*)|(?:AC(\d+)[-_])?(\d+[a-z]?)\s*[:\-–—]\s*)(.*)$/i;
-  const namedRe = /^[ \t]*(?:(?:[-*+]|\d+\.|#{3,4})\s+)?\*\*AC(\d+)\s*:\s*([^*\n]+?):?\*\*\s*:?\s*(.*)$/i;
-  const itemRe = /^[ \t]*(?:(?:[-*+]|\d+\.|#{3,4})\s+)?(?:\*\*|`)?AC(\d+)\s*:?\s*(?:\*\*|`)?(?:\s*[:\-–—]\s*|\s+)(.*)$/i;
-  const bareRe = /^[ \t]*(?:(?:[-*+]|\d+\.|#{3,4})\s+)?(?:\*\*|`)?AC(\d+)\s*:?\s*(?:\*\*|`)?[ \t]*:?[ \t]*$/i;
+  const testSubItemRe = /^[ \t]*[-*+]\s+(?:(?:\*\*|`)?\[(\d+[a-z]?)\]\s*:?\s*(?:\*\*|`)?(?:\s*[:\-–—]\s*|\s*)|(?:\*\*|`)(\d+[a-z]?)(?:\s*:\s*(?:\*\*|`)?\s*|\s*(?:\*\*|`)\s*[:\-–—]?\s*)|(\d+[a-z]?)\s*[:\-–—]\s*)(.*)$/i;
+  const namedRe = /^[ \t]*(?:[-*+]\s+)?\*\*AC(\d+)\s*:\s*([^*\n]+?):?\*\*\s*:?\s*(.*)$/i;
+  const itemRe = /^[ \t]*(?:[-*+]\s+)?(?:\*\*|`)?AC(\d+)\s*:?\s*(?:\*\*|`)?(?:\s*[:\-–—]\s*|\s+)(.*)$/i;
+  const bareRe = /^[ \t]*(?:[-*+]\s+)?(?:\*\*|`)?AC(\d+)\s*:?\s*(?:\*\*|`)?[ \t]*:?[ \t]*$/i;
 
   let currentAc = null;
 
   for (const line of String(text || '').split('\n')) {
     const mt = line.match(testSubItemRe);
     if (mt) {
-      const explicitAc = Number(mt[1] || mt[3] || mt[5] || 0);
-      const token = (mt[2] || mt[4] || mt[6] || '').trim();
-      const targetAcNum = explicitAc || currentAc?.num || 0;
+      const token = (mt[1] || mt[2] || mt[3] || '').trim();
+      const targetAcNum = currentAc?.num || 0;
       if (targetAcNum >= 1 && token) {
-        let targetAc = map.get(targetAcNum);
-        if (!targetAc) {
-          targetAc = {
-            num: targetAcNum,
-            label: `AC${targetAcNum}`,
-            name: '',
-            description: '',
-            title: '',
-            heading: MD_FORMAT.formatAcItem(targetAcNum, { name: '', description: '' }),
-            tests: [],
-            existsInMd: true
-          };
-          map.set(targetAcNum, targetAc);
-        }
-        const entry = buildAcTestEntry({ acNum: targetAcNum, token, titulo: mt[7] || '' });
-        if (entry) upsertTestInAcEntry(targetAc, entry, { overwrite: false });
+        const entry = buildAcTestEntry({ acNum: targetAcNum, token, titulo: mt[4] || '' });
+        if (entry) upsertTestInAcEntry(currentAc, entry, { overwrite: false });
       }
       continue;
     }
@@ -1638,14 +1590,7 @@ function parseAcLines(text, map = new Map()) {
       const mi = line.match(itemRe);
       if (mi) {
         num = Number(mi[1]);
-        const rest = mi[2] || '';
-        const splitBold = rest.match(/^([^*\n]+?)\s*:?\*\*\s*:?\s*(.*)$/);
-        if (splitBold) {
-          name = cleanAcName(splitBold[1]);
-          description = cleanAcDesc(splitBold[2]);
-        } else {
-          description = cleanAcDesc(rest);
-        }
+        description = cleanAcDesc(mi[2] || '');
       } else {
         const mb = line.match(bareRe);
         if (!mb) continue;
@@ -1682,25 +1627,6 @@ export function parseAcGroupsFromMd(rawMd = state.md.raw) {
   if (secMatch) {
     return parseAcLines(secMatch[2], map);
   }
-
-  // Fallback legacy: encabezados `### ACx: ...`
-  const re = /^###\s+(?:\*\*)?AC(\d+)(?:\*\*)?(?:\s*[:\-–—]\s*(.*))?$/gim;
-  let m;
-  while ((m = re.exec(src)) !== null) {
-    const num = Number(m[1]);
-    if (!Number.isFinite(num) || num < 1 || map.has(num)) continue;
-    const name = cleanAcName(m[2] || '');
-    map.set(num, {
-      num,
-      label: `AC${num}`,
-      name,
-      description: '',
-      title: name,
-      heading: m[0].trim(),
-      tests: [],
-      existsInMd: true
-    });
-  }
   return map;
 }
 
@@ -1708,7 +1634,7 @@ export function parseAcGroupsFromMd(rawMd = state.md.raw) {
 export function replaceAcsInMd(
   rawMd,
   acs = [],
-  { usTitle = '', usStory = '', ruta = '' } = {}
+  { usTitle = '', storyFields = null, ruta = '' } = {}
 ) {
   let base = String(rawMd || '').replace(/\r\n/g, '\n');
   const dedup = new Map();
@@ -1734,7 +1660,7 @@ export function replaceAcsInMd(
   if (!base.trim()) {
     return MD_FORMAT.buildDefaultHeader({
       usTitle: usTitle || state.md.usTitle || state.registry.usTitle || 'Documentación de Pruebas',
-      usStory: usStory || state.md.usStory || state.registry.usStory,
+      storyFields: storyFields || state.md.storyFields || state.registry.storyFields,
       ruta: ruta || state.md.ruta || state.registry.ruta,
       acs: ordered
     });
@@ -1749,15 +1675,10 @@ export function replaceAcsInMd(
     return after ? `${head}\n\n${after}` : `${head}\n`;
   }
 
-  // Migración limpia si venía de formato legacy sin `## Criterios de Aceptación`
   const casesMatch = base.match(CASES_SECTION_RE);
   if (casesMatch) {
     const before = base.slice(0, casesMatch.index).trimEnd();
-    let afterCases = base.slice(casesMatch.index + casesMatch[0].length);
-    if (/por\s+Criterios\s+de\s+Aceptaci[oó]n/i.test(casesMatch[0])) {
-      afterCases = afterCases.replace(/^[ \t]*###\s+(?:\*\*)?AC\d+\b[^\n]*\n?/gim, '');
-    }
-    const cleanAfter = afterCases.replace(/^\n+/, '');
+    const cleanAfter = base.slice(casesMatch.index + casesMatch[0].length).replace(/^\n+/, '');
     const casesBlock = cleanAfter
       ? `${MD_FORMAT.casesSectionHeader}\n\n${cleanAfter}`
       : `${MD_FORMAT.casesSectionHeader}\n`;
@@ -1771,7 +1692,7 @@ export function replaceAcsInMd(
 /** Inserta o actualiza un criterio `ACx` de forma ordenada dentro de `## Criterios de Aceptación`. */
 export function upsertAcInMd(
   rawMd,
-  { num, name, description, title, tests, overwrite = true, usTitle = '', usStory = '', ruta = '' } = {}
+  { num, name, description, title, tests, overwrite = true, usTitle = '', storyFields = null, ruta = '' } = {}
 ) {
   const acNum = parseInt(num, 10);
   if (!Number.isInteger(acNum) || acNum < 1) return String(rawMd || '');
@@ -1792,13 +1713,13 @@ export function upsertAcInMd(
     tests: tests !== undefined ? tests : (prev?.tests || [])
   });
 
-  return replaceAcsInMd(rawMd, [...current.values()], { usTitle, usStory, ruta });
+  return replaceAcsInMd(rawMd, [...current.values()], { usTitle, storyFields, ruta });
 }
 
 /** Inserta o actualiza la entrada `[001]` de un test bajo su criterio en `## Criterios de Aceptación`. */
 export function upsertAcTestIndexInMd(
   rawMd,
-  { labelId = '', id = '', acNum, serial, serialStr, letter, token, titulo = '', overwrite = true, usTitle = '', usStory = '', ruta = '' } = {}
+  { labelId = '', id = '', acNum, serial, serialStr, letter, token, titulo = '', overwrite = true, usTitle = '', storyFields = null, ruta = '' } = {}
 ) {
   const testEntry = buildAcTestEntry({ acNum, id, labelId, token, serial, serialStr, letter, titulo });
   if (!testEntry) return String(rawMd || '');
@@ -1815,7 +1736,7 @@ export function upsertAcTestIndexInMd(
     current.set(testEntry.acNum, acEntry);
   }
   upsertTestInAcEntry(acEntry, testEntry, { overwrite });
-  return replaceAcsInMd(rawMd, [...current.values()], { usTitle, usStory, ruta });
+  return replaceAcsInMd(rawMd, [...current.values()], { usTitle, storyFields, ruta });
 }
 
 /** Elimina la entrada `[001]` de un test del índice bajo su criterio en `## Criterios de Aceptación`. */
@@ -1896,9 +1817,9 @@ function detectSerialWidth(R = state.report.data, rawMd = state.md.raw) {
   Object.keys(state.md.docs || {}).forEach(collect);
   (R?.tests || []).forEach(t => collect(t.name));
   state.registry.tests.forEach(spec => collect(spec.id || spec.labelId));
-  const re = /^(?:#{3,4}\s+Caso de Prueba\s*\[([^\]]+)\]|###\s+\[(AC\d+[-_]\d+[a-z]?)\])/gim;
+  const re = /^###\s+\[(AC\d+[-_]\d+[a-z]?)\]/gim;
   let m;
-  while ((m = re.exec(String(rawMd || ''))) !== null) collect(m[1] || m[2]);
+  while ((m = re.exec(String(rawMd || ''))) !== null) collect(m[1]);
   return widths.length ? Math.max(3, ...widths) : 3;
 }
 
@@ -1918,9 +1839,9 @@ export function calcularSiguienteSerieAc(acNum, R = state.report.data, rawMd = s
   Object.keys(state.md.docs || {}).forEach(check);
   (R?.tests || []).forEach(t => check(t.name));
   state.registry.tests.forEach(spec => check(spec.id || spec.labelId));
-  const re = /^(?:#{3,4}\s+Caso de Prueba\s*\[([^\]]+)\]|###\s+\[(AC\d+[-_]\d+[a-z]?)\])/gim;
+  const re = /^###\s+\[(AC\d+[-_]\d+[a-z]?)\]/gim;
   let m;
-  while ((m = re.exec(String(rawMd || ''))) !== null) check(m[1] || m[2]);
+  while ((m = re.exec(String(rawMd || ''))) !== null) check(m[1]);
 
   let nextSerial = 1;
   while (usedSerials.has(nextSerial)) nextSerial++;
@@ -2148,15 +2069,15 @@ export function buildDefaultPyTestBlock(spec, { omitMarker = false } = {}) {
   return lines.join('\n');
 }
 
-function buildDefaultMdDocumentHeader({ usTitle = '', usStory = '', storyFields = null, ruta = '', acs = [] } = {}) {
-  return MD_FORMAT.buildDefaultHeader({ usTitle, usStory, storyFields, ruta, acs });
+function buildDefaultMdDocumentHeader({ usTitle = '', storyFields = null, ruta = '', acs = [] } = {}) {
+  return MD_FORMAT.buildDefaultHeader({ usTitle, storyFields, ruta, acs });
 }
 
 /**
  * Inserta un nuevo caso de prueba autocontenido en `## Casos de Prueba`
  * y asegura que su criterio exista de forma ordenada en `## Criterios de Aceptación`.
  */
-export function addTestCaseToMd(rawMd, spec, { acName = '', acDescription = '', globalRuta = '', usTitle = '', usStory = '' } = {}) {
+export function addTestCaseToMd(rawMd, spec, { acName = '', acDescription = '', globalRuta = '', usTitle = '', storyFields = null } = {}) {
   const gRuta = normalizeRelPath(globalRuta || state.md.ruta || state.registry.ruta || spec.rutaImpl);
   let base = String(rawMd || '').replace(/\r\n/g, '\n');
 
@@ -2175,7 +2096,7 @@ export function addTestCaseToMd(rawMd, spec, { acName = '', acDescription = '', 
   if (!base.trim()) {
     base = buildDefaultMdDocumentHeader({
       usTitle: usTitle || state.md.usTitle || state.registry.usTitle || state.pairs.activeKey || 'Documentación de Pruebas',
-      usStory: usStory || state.md.usStory || state.registry.usStory,
+      storyFields: storyFields || state.md.storyFields || state.registry.storyFields,
       ruta: gRuta,
       acs: [{ num: acNum, name: cleanName, description: cleanDesc, tests: testIndexEntry ? [testIndexEntry] : [] }]
     });
@@ -2195,7 +2116,7 @@ export function addTestCaseToMd(rawMd, spec, { acName = '', acDescription = '', 
         description: cleanDesc || undefined,
         overwrite: false,
         usTitle,
-        usStory,
+        storyFields,
         ruta: gRuta
       });
     }
@@ -2204,7 +2125,7 @@ export function addTestCaseToMd(rawMd, spec, { acName = '', acDescription = '', 
         ...testIndexEntry,
         overwrite: false,
         usTitle,
-        usStory,
+        storyFields,
         ruta: gRuta
       });
     }
@@ -2231,19 +2152,11 @@ export function removeTestCaseFromMd(rawMd, { labelId = '', testName = '' } = {}
       out = out.replace(reCase, '');
       removed = true;
     }
-    const reLegacy = new RegExp(
-      `(^####\\s*\\[${escapeRegExp(resolvedLabelId)}\\][^\\n]*\\n[\\s\\S]*?)(?=\\n#{2,3}\\s|\\n####\\s+(?:Caso de Prueba\\b|\\[)|(?![\\s\\S]))`,
-      'im'
-    );
-    if (reLegacy.test(out)) {
-      out = out.replace(reLegacy, '');
-      removed = true;
-    }
   }
 
   if (!removed && testName) {
     const cleanName = String(testName).replace(/\[.*\]$/, '').trim();
-    const reAnyCase = /(^(?:#{3,4}\s+Caso de Prueba[^\n]*|###\s+\[[^\]]+\][^\n]*)\n)([\s\S]*?)(?=\n#{2,3}\s|\n####\s+(?:Caso de Prueba\b|\[)|\n---+[ \t]*(?:\n|$)|(?![\s\S]))/gim;
+    const reAnyCase = /(^###\s+\[[^\]]+\][^\n]*\n)([\s\S]*?)(?=\n#{2,3}\s|\n---+[ \t]*(?:\n|$)|(?![\s\S]))/gim;
     const firmaRe = new RegExp(`\\*\\*Firma Implementaci[oó]n:\\*\\*\\s*\`?${escapeRegExp(cleanName)}\`?(?:\\s|$|<)`, 'i');
     out = out.replace(reAnyCase, (full, hdr, body) => {
       if (firmaRe.test(body)) {
@@ -2387,7 +2300,7 @@ const LOOSE_DOC_FIELD_RES = {
   ajustes: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*(?:Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:\*\*|\d+\.\s+(?:Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:)/im
 };
 
-const LOOSE_NEXT_DOC_OR_HEADING = /^[ \t]*(?:(?:(?:\d+\.\s*|[-*]\s*)?\*\*|\d+\.\s+)(?:Setup|Ejecuci[oó]n|Verificaci[oó]n|Teardown|M[eé]tricas|Diagn[oó]stico|Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:(?:\*\*)?|#{2,5}\s)/im;
+const LOOSE_NEXT_DOC_OR_HEADING = /^[ \t]*(?:(?:(?:\d+\.\s*|[-*]\s*)?\*\*|\d+\.\s+)(?:Setup|Ejecuci[oó]n|Verificaci[oó]n|Teardown|M[eé]tricas|Diagn[oó]stico|Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:(?:\*\*)?|#{2,4}\s)/im;
 
 function extractLooseFieldText(chunk, fieldKey) {
   const re = LOOSE_DOC_FIELD_RES[fieldKey];
@@ -2440,28 +2353,11 @@ function buildCanonicalCaseBlock({
   return lines.join('\n');
 }
 
-function extractLegacyDescriptionsMap(rawMd) {
-  const out = new Map();
-  const descSection = String(rawMd || '').match(/^##\s*Descripciones de Implementaci[oó]n[^\n]*\n([\s\S]*?)(?=\n##\s|$)/im);
-  if (!descSection) return out;
-  for (let block of descSection[1].split(/^####\s*\[/m).slice(1)) {
-    const corte = block.search(/^###\s/m);
-    if (corte >= 0) block = block.slice(0, corte);
-    const idMatch = block.match(/^(AC\d+-\d+[a-z]?)\]/i);
-    if (!idMatch) continue;
-    const id = idMatch[1].toLowerCase().replace('-', '_');
-    const nl = block.indexOf('\n');
-    const descripcion = nl >= 0 ? block.slice(nl + 1).trim() : '';
-    if (descripcion) out.set(id, descripcion);
-  }
-  return out;
-}
-
 /**
  * Guardián de integridad canónico del `.md`: preserva las secciones editables
  * (Historia de Usuario, Criterios de Aceptación, campos 1..7 y Notas) y restaura
- * estrictamente cualquier parte del formato estándar o metadatos protegidos que
- * el usuario haya alterado o borrado al guardar.
+ * estrictamente cualquier parte del formato estándar vigente o metadatos protegidos
+ * que el usuario haya alterado o borrado al guardar.
  */
 export function asegurarIntegridadMd(rawMd, registry = state.registry) {
   const out = String(rawMd || '').replace(/\r\n/g, '\n');
@@ -2469,10 +2365,8 @@ export function asegurarIntegridadMd(rawMd, registry = state.registry) {
   const pair = state.pairs.map.get(state.pairs.activeKey);
   const parsedTitle = out.match(/^#\s+([^\n]+)/m)?.[1]?.trim() || '';
   const fallbackTitle = registry?.usTitle || pair?.title || (pair?.label ? `Documentación de Pruebas: ${pair.label}` : '');
-  const legacyDescIdx = out.search(/^##\s*Descripciones de Implementaci[oó]n\b/im);
-  const mainDoc = legacyDescIdx >= 0 ? out.slice(0, legacyDescIdx) : out;
-  const firstCaseIdx = mainDoc.search(/^(?:(?:#{1,6}\s+)?Caso de Prueba\s*\[|#{1,6}\s+\[AC\d+[-_]\d+[a-z]?\])/im);
-  const headerSlice = firstCaseIdx >= 0 ? mainDoc.slice(0, firstCaseIdx) : mainDoc;
+  const firstCaseIdx = out.search(/^#{1,6}\s+\[AC\d+[-_]\d+[a-z]?\]/im);
+  const headerSlice = firstCaseIdx >= 0 ? out.slice(0, firstCaseIdx) : out;
   const parsedHeaderRuta = headerSlice.match(/\*\*Ruta Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/i)?.[1] || '';
   const fallbackRuta = normalizeRelPath(
     registry?.ruta || (pair?.pyStatus === 'ok' ? pair.pyPath : '') || parsedHeaderRuta
@@ -2484,15 +2378,15 @@ export function asegurarIntegridadMd(rawMd, registry = state.registry) {
 
   const canonicalTitle = fallbackTitle || parsedTitle || state.pairs.activeKey || 'Documentación de Pruebas';
 
-  // 1) Historia de Usuario: extraer contenido editable (incluso si falta encabezado o <br>)
+  // 1) Historia de Usuario: extraer cláusulas Como/Quiero/Para (incluso si falta encabezado o <br>)
   let rawStoryBody = '';
   let storyRegionEnd = 0;
-  const storyM = mainDoc.match(STORY_SECTION_RE);
+  const storyM = out.match(STORY_SECTION_RE);
   if (storyM) {
     rawStoryBody = storyM[2];
-  } else if (mainDoc.trim()) {
+  } else if (out.trim()) {
     const preStop = headerSlice.search(
-      /^[ \t]*(?:>?\s*\*\*Ruta Implementaci[oó]n:\*\*|##\s+Criterios de Aceptaci[oó]n\b|##\s+Casos de Prueba\b|(?:(?:[-*+]|\d+\.|#{3,4})\s+)?(?:\*\*|`)?AC\d+\s*:?(?:\*\*|`)?(?:\s*[:\-–—]|\s|$))/im
+      /^[ \t]*(?:>?\s*\*\*Ruta Implementaci[oó]n:\*\*|##\s+Criterios de Aceptaci[oó]n\b|##\s+Casos de Prueba\b|(?:[-*+]\s+)?(?:\*\*|`)?AC\d+\s*:?(?:\*\*|`)?(?:\s*[:\-–—]|\s|$))/im
     );
     const introRegion = (preStop >= 0 ? headerSlice.slice(0, preStop) : headerSlice)
       .replace(/^#\s+[^\n]*\n?/m, '')
@@ -2507,26 +2401,13 @@ export function asegurarIntegridadMd(rawMd, registry = state.registry) {
   }
 
   const parsedStoryFields = parseHistoriaUsuario(rawStoryBody);
-  const plainStoryBody = rawStoryBody
-    .replace(/^[ \t]*<br\s*\/?>[ \t]*\n?/gim, '')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/^[ \t]*>?\s*\*\*Ruta Implementaci[oó]n:\*\*[^\n]*$/gim, '')
-    .replace(/^[ \t]*>[ \t]?/gm, '')
-    .trim();
-
-  let canonicalStoryFields = null;
-  let canonicalUsStory = '';
-  if (parsedStoryFields.structured) {
-    canonicalStoryFields = parsedStoryFields;
-  } else if (plainStoryBody && !/^pendiente de definir\.?$/i.test(plainStoryBody)) {
-    canonicalUsStory = plainStoryBody;
-  } else {
-    canonicalStoryFields = { como: '', quiero: '', para: '', structured: true };
-  }
+  const canonicalStoryFields = parsedStoryFields.structured
+    ? parsedStoryFields
+    : { como: '', quiero: '', para: '', structured: true };
 
   // 2) Criterios de Aceptación: parsear existentes (con su índice anidado) y asegurar los de specs
-  const acMap = parseAcGroupsFromMd(mainDoc);
-  if (!AC_SECTION_RE.test(mainDoc) && acMap.size === 0 && headerSlice.trim()) {
+  const acMap = parseAcGroupsFromMd(out);
+  if (!AC_SECTION_RE.test(out) && acMap.size === 0 && headerSlice.trim()) {
     const casesIdx = headerSlice.search(CASES_SECTION_RE);
     let acRegion = casesIdx >= 0 ? headerSlice.slice(0, casesIdx) : headerSlice;
     if (storyM) {
@@ -2558,31 +2439,28 @@ export function asegurarIntegridadMd(rawMd, registry = state.registry) {
   }
 
   // 3) Casos de Prueba: normalizar cada bloque preservando su orden, sincronizar índice y restaurar borrados
-  const legacyNotes = extractLegacyDescriptionsMap(out);
   const specById = new Map(specs.map(s => [s.id.toLowerCase(), s]));
   const specByName = new Map(specs.map(s => [s.testName.toLowerCase(), s]));
   const usedSpecIds = new Set();
   const seenCaseIds = new Set();
   const canonicalCases = [];
 
-  const casesArea = firstCaseIdx >= 0 ? mainDoc.slice(firstCaseIdx) : '';
+  const casesArea = firstCaseIdx >= 0 ? out.slice(firstCaseIdx) : '';
   const caseMatches = casesArea
-    ? [...casesArea.matchAll(/^(?:(?:#{1,6}\s+)?Caso de Prueba\s*\[([^\]]+)\]|#{1,6}\s+\[(AC\d+[-_]\d+[a-z]?)\])([^\n]*)/gim)]
+    ? [...casesArea.matchAll(/^#{1,6}\s+\[(AC\d+[-_]\d+[a-z]?)\][^\n]*/gim)]
     : [];
 
   for (let i = 0; i < caseMatches.length; i++) {
     const cm = caseMatches[i];
-    const rawId = (cm[1] || cm[2] || '').trim();
-    const restHeading = cm[3] || '';
+    const rawId = (cm[1] || '').trim();
     const bodyStart = cm.index + cm[0].length;
     const nextStart = i + 1 < caseMatches.length ? caseMatches[i + 1].index : casesArea.length;
     const rawBody = casesArea.slice(bodyStart, nextStart);
-    const cut = rawBody.search(/\n(?:---+[ \t]*(?:\n|$)|#{2,3}\s|####\s+(?:Caso de Prueba\b|\[))/i);
+    const cut = rawBody.search(/\n(?:---+[ \t]*(?:\n|$)|#{2,3}\s)/);
     const p = cut >= 0 ? rawBody.slice(0, cut) : rawBody;
 
     const parsedFirma = (p.match(/\*\*Firma Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/i)?.[1] || '').trim();
     const parsedRuta = normalizeRelPath(p.match(/\*\*Ruta Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/i)?.[1] || '');
-    const parsedCaseTitle = (restHeading.match(/^\s*:\s*([^\n]+)/)?.[1] || '').trim();
 
     let id = rawId ? rawId.toLowerCase().replace('-', '_') : '';
     const spec = (id && specById.get(id)) || (parsedFirma && specByName.get(parsedFirma.toLowerCase())) || null;
@@ -2593,7 +2471,7 @@ export function asegurarIntegridadMd(rawMd, registry = state.registry) {
     if (spec) usedSpecIds.add(spec.id.toLowerCase());
 
     const labelId = spec?.labelId || (rawId ? rawId.toUpperCase().replace('_', '-') : id.toUpperCase().replace('_', '-'));
-    const resolvedTitle = indexTitleById.get(id) || parsedCaseTitle || spec?.titulo || spec?.testName || parsedFirma;
+    const resolvedTitle = indexTitleById.get(id) || spec?.titulo || spec?.testName || parsedFirma;
     const testEntry = buildAcTestEntry({ labelId, id, acNum: spec?.acNum, serial: spec?.serial, titulo: resolvedTitle });
     if (testEntry) {
       const targetAc = ensureAcInMap(testEntry.acNum);
@@ -2605,7 +2483,6 @@ export function asegurarIntegridadMd(rawMd, registry = state.registry) {
       fields[fieldKey] = extractLooseFieldText(p, fieldKey);
     }
     const nota = parseNotaBlock(p);
-    const notaText = nota.found ? nota.text : (legacyNotes.get(id) || '');
 
     canonicalCases.push(buildCanonicalCaseBlock({
       labelId,
@@ -2613,7 +2490,7 @@ export function asegurarIntegridadMd(rawMd, registry = state.registry) {
       rutaImpl: spec?.rutaImpl || parsedRuta,
       globalRuta: fallbackRuta,
       fields,
-      nota: notaText
+      nota: nota.text
     }));
   }
 
@@ -2640,7 +2517,6 @@ export function asegurarIntegridadMd(rawMd, registry = state.registry) {
   const orderedAcs = [...acMap.values()].sort((a, b) => a.num - b.num);
   const canonicalHeader = buildDefaultMdDocumentHeader({
     usTitle: canonicalTitle,
-    usStory: canonicalUsStory,
     storyFields: canonicalStoryFields,
     ruta: fallbackRuta,
     acs: orderedAcs

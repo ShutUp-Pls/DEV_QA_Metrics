@@ -226,20 +226,16 @@ export function pythonFuncHasBody(lines, range) {
   return false;
 }
 
-/** Localiza el bloque "### [ACx-yyy]" (o legacy "### Caso de Prueba [ACx-yyy]") en el documento `.md`. */
+/** Localiza el bloque "### [ACx-yyy]" en el documento `.md`. */
 export function locateMdTestCase(content, { labelId = '', funcNames = [] } = {}) {
   if (!content) return null;
   const lines = String(content).split('\n');
-  const legacyDescLine = lines.findIndex(l => /^[ \t]*##\s*Descripciones de Implementaci[oó]n\b/i.test(l));
-  const searchLimit = legacyDescLine >= 0 ? legacyDescLine : lines.length;
   let startLine = -1;
 
   if (labelId) {
     const idPattern = String(labelId).split(/[-_]/).map(escapeRegExp).join('[-_]');
-    const reId = new RegExp(`^[ \\t]*(?:#{3,4}\\s+Caso de Prueba\\s*\\[${idPattern}\\]|###\\s+\\[${idPattern}\\])`, 'i');
-    for (let i = 0; i < searchLimit; i++) {
-      if (reId.test(lines[i])) { startLine = i; break; }
-    }
+    const reId = new RegExp(`^[ \\t]*###\\s+\\[${idPattern}\\]`, 'i');
+    startLine = lines.findIndex(l => reId.test(l));
   }
 
   if (startLine < 0 && funcNames?.length) {
@@ -248,15 +244,12 @@ export function locateMdTestCase(content, { labelId = '', funcNames = [] } = {})
         `\\*\\*Firma Implementaci[oó]n:\\*\\*\\s*\`?${escapeRegExp(fn)}\`?(?:\\s|$|<)`,
         'i'
       );
-      let fIdx = -1;
-      for (let i = 0; i < searchLimit; i++) {
-        if (reFirma.test(lines[i])) { fIdx = i; break; }
-      }
+      const fIdx = lines.findIndex(l => reFirma.test(l));
       if (fIdx >= 0) {
         let hIdx = fIdx;
         for (let i = fIdx - 1; i >= 0; i--) {
           const tr = lines[i].trim();
-          if (/^(?:#{3,4}\s+Caso de Prueba\b|###\s+\[[^\]]+\])/i.test(tr)) { hIdx = i; break; }
+          if (/^###\s+\[[^\]]+\]/i.test(tr)) { hIdx = i; break; }
           if (/^#{2,3}\s/.test(tr) || /^---+$/.test(tr)) break;
         }
         startLine = hIdx;
@@ -269,7 +262,7 @@ export function locateMdTestCase(content, { labelId = '', funcNames = [] } = {})
 
   let endLine = startLine;
   let inFence = false;
-  const caseBoundaryRe = /^(?:#{2,3}\s|####\s+(?:Caso de Prueba\b|\[)|---+[ \t]*$)/i;
+  const caseBoundaryRe = /^(?:#{2,3}\s|---+[ \t]*$)/;
   for (let k = startLine + 1; k < lines.length; k++) {
     const trimmed = lines[k].trim();
     if (/^`{3,}|^~{3,}/.test(trimmed)) {
@@ -291,7 +284,7 @@ export function locateMdStoryHeader(content) {
   const startLine = lines.findIndex(l => l.trim() !== '');
   if (startLine < 0) return null;
 
-  const stopRe = /^[ \t]*(?:##\s+(?:Casos de Prueba|Descripciones de Implementaci[oó]n)\b|#{3,4}\s+Caso de Prueba\b|###\s+\[AC\d+[-_]\d+[a-z]?\])/i;
+  const stopRe = /^[ \t]*(?:##\s+Casos de Prueba\b|###\s+\[AC\d+[-_]\d+[a-z]?\])/i;
   const storyHeadingRe = /^[ \t]*##\s+Historia de Usuario\b/i;
 
   let stopLine = lines.length;
@@ -1776,7 +1769,7 @@ export class QaWorkspace extends HTMLElement {
       r.endLine = r.startLine + newLines.length - 1;
       const defRe = this._md.scope === 'story'
         ? /^[ \t]*##\s+Historia de Usuario\b/i
-        : /^[ \t]*(?:#{3,4}\s+Caso de Prueba\b|###\s+\[[^\]]+\])/i;
+        : /^[ \t]*###\s+\[[^\]]+\]/i;
       const relDef = newLines.findIndex(l => defRe.test(l));
       r.defLine = relDef >= 0 ? r.startLine + relDef : r.startLine;
       this._md.offset = r.startLine;

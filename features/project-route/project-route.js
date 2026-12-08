@@ -169,22 +169,12 @@ export const MD_FORMAT = Object.freeze({
       fmtClause('Para', para)
     ].join('\n');
   },
-  buildDefaultHeader({ usTitle = '', usStory = '', storyFields = null, ruta = '', acs = [] } = {}) {
-    const parts = [`# ${usTitle || 'Documentación de Pruebas'}`];
-    const hasStructured = Boolean(
-      storyFields && (storyFields.structured || storyFields.como || storyFields.quiero || storyFields.para)
-    );
-    const trimmedStory = String(usStory || '').trim();
-    if (hasStructured || !trimmedStory || /^pendiente de definir\.?$/i.test(trimmedStory)) {
-      parts.push(this.buildStorySection(storyFields || {}), '---');
-    } else {
-      const quoted = trimmedStory
-        .replace(/\r\n/g, '\n')
-        .split('\n')
-        .map(l => (l.trim() === '' ? '>' : `> ${l}`))
-        .join('\n');
-      parts.push(`## Historia de Usuario\n${quoted}`, '---');
-    }
+  buildDefaultHeader({ usTitle = '', storyFields = null, ruta = '', acs = [] } = {}) {
+    const parts = [
+      `# ${usTitle || 'Documentación de Pruebas'}`,
+      this.buildStorySection(storyFields || {}),
+      '---'
+    ];
     if (ruta) {
       parts.push(`**Ruta Implementación:** \`${normalizeRelPath(ruta)}\``);
     }
@@ -430,19 +420,17 @@ function inspectMdFormat(text) {
   const raw = String(text || '').replace(/\r\n/g, '\n');
   if (!raw.trim()) return null;
 
-  const hasCaseHeading = /^(?:#{3,4}\s+Caso de Prueba\s*\[[^\]]+\]|###\s+\[AC\d+[-_]\d+[a-z]?\])/im.test(raw);
+  const hasCaseHeading = /^###\s+\[AC\d+[-_]\d+[a-z]?\]/im.test(raw);
   const hasFirma = /\*\*Firma Implementaci[oó]n:\*\*/i.test(raw);
   const hasCasesSection = /^##\s+Casos de Prueba\b/im.test(raw);
   const hasAcSection = /^##\s+Criterios de Aceptaci[oó]n\b/im.test(raw);
   const hasUsSection = /^##\s+Historia de Usuario\b/im.test(raw);
   const hasRutaImpl = /\*\*Ruta Implementaci[oó]n:\*\*/i.test(raw);
   const hasDocFields = /\*\*(?:Setup|Ejecuci[oó]n|Verificaci[oó]n|Teardown)[^:\n]*:\*\*/i.test(raw);
-  const hasLegacyDesc = /^##\s*Descripciones de Implementaci[oó]n\b/im.test(raw);
 
   const isQaMd =
     hasCaseHeading ||
     hasFirma ||
-    hasLegacyDesc ||
     hasUsSection ||
     hasAcSection ||
     (hasCasesSection && (hasRutaImpl || hasDocFields));
@@ -470,7 +458,7 @@ function inspectMdFormat(text) {
     addTestNameSignal(m[1], testNames, acIds);
   }
 
-  const caseRe = /^#{3,4}\s+(?:Caso de Prueba\s*)?\[([^\]]+)\]/gim;
+  const caseRe = /^###\s+\[([^\]]+)\]/gim;
   while ((m = caseRe.exec(raw)) !== null) {
     const ac = m[1].trim().toLowerCase().replace('-', '_');
     if (ac) acIds.add(ac);

@@ -701,15 +701,6 @@ export function renderCodeReportPanel({
       };
     });
 
-    const notices = [];
-    if (!sf.structured && !isPendingStoryText(state.md.usStory)) {
-      notices.push({
-        tone: 'info',
-        title: 'Definición actual en el .md:',
-        text: state.md.usStory
-      });
-    }
-
     ws.setSheetData({
       hasData: hasStoryData,
       emptyText: 'Sin historia de usuario cargada.',
@@ -726,7 +717,7 @@ export function renderCodeReportPanel({
         saveLabel: '💾 Guardar criterio',
         emptyText: 'Sin criterios de aceptación.'
       },
-      notices,
+      notices: [],
       tableSection: null,
       note: null
     });
@@ -878,7 +869,6 @@ export async function guardarNotaEnInforme(rawNota) {
   const newDesc = String(rawNota ?? '').trim();
   const doc = (state.md.docs[id] ||= {});
   doc.descripcion = newDesc;
-  doc.hasNotasBlock = true;
 
   state.md.raw = upsertNotaEnMd(state.md.raw, {
     labelId,
@@ -907,7 +897,7 @@ export async function anadirCriterioEnInforme(payload) {
     description,
     overwrite: true,
     usTitle: state.md.usTitle || state.registry.usTitle || (pair?.label ? `Documentación de Pruebas: ${pair.label}` : ''),
-    usStory: state.md.usStory || state.registry.usStory,
+    storyFields: state.md.storyFields || state.registry.storyFields,
     ruta: state.md.ruta || state.registry.ruta || (pair?.pyStatus === 'ok' ? pair.pyPath : '')
   });
   parseMd(state.md.raw, undefined, { markClean: false });
@@ -928,7 +918,7 @@ export async function guardarDocCampoEnInforme(campo, rawVal, { name } = {}) {
       description: String(rawVal ?? '').trim(),
       overwrite: true,
       usTitle: state.md.usTitle || state.registry.usTitle || (pair?.label ? `Documentación de Pruebas: ${pair.label}` : ''),
-      usStory: state.md.usStory || state.registry.usStory,
+      storyFields: state.md.storyFields || state.registry.storyFields,
       ruta: state.md.ruta || state.registry.ruta || (pair?.pyStatus === 'ok' ? pair.pyPath : '')
     });
     parseMd(state.md.raw, undefined, { markClean: false });

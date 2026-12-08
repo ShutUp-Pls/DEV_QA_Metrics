@@ -455,7 +455,7 @@ async function anadirNuevoTest(spec) {
     state.md.raw = addTestCaseToMd(state.md.raw, registered, {
       globalRuta: state.md.ruta || state.registry.ruta || registered.rutaImpl,
       usTitle: state.md.usTitle || state.registry.usTitle || pair.label,
-      usStory: state.md.usStory || state.registry.usStory
+      storyFields: state.md.storyFields || state.registry.storyFields
     });
     parseMd(state.md.raw, undefined, { markClean: false });
     state.md.dirty = true;
