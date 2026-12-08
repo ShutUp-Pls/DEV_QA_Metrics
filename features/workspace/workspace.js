@@ -646,6 +646,8 @@ export class QaWorkspace extends HTMLElement {
 
     // Hooks de dominio opcionales (inyectados desde src/)
     this._hooks = {
+      onBeforePySave: null,
+      onBeforeMdSave: null,
       onValidatePySave: null,
       onValidateMdSave: null,
       onCodeResolved: null,
@@ -1095,6 +1097,20 @@ export class QaWorkspace extends HTMLElement {
     let rawToSave = this._md.raw;
     let restored = false;
 
+    if (source === 'editor' && !skipIntegrity && typeof this._hooks.onBeforeMdSave === 'function') {
+      const pre = await this._hooks.onBeforeMdSave({
+        content: rawToSave,
+        savedContent: this._md.savedRaw,
+        mode: this._md.mode
+      });
+      if (pre?.handled) return pre.result ?? null;
+      if (typeof pre?.content === 'string') {
+        rawToSave = pre.content.replace(/\r\n/g, '\n');
+        this._md.raw = rawToSave;
+        if (pre.restored) restored = true;
+      }
+    }
+
     if (!skipIntegrity && typeof this._hooks.onValidateMdSave === 'function') {
       const check = await this._hooks.onValidateMdSave({ content: rawToSave });
       if (check?.restored && typeof check.content === 'string') {
@@ -1289,6 +1305,21 @@ export class QaWorkspace extends HTMLElement {
     const wasDirty = f.content !== f.savedContent;
 
     let restored = false;
+    if (typeof this._hooks.onBeforePySave === 'function') {
+      const pre = await this._hooks.onBeforePySave({
+        content: f.content,
+        savedContent: f.savedContent,
+        path: f.path,
+        mode: this._code.mode
+      });
+      if (pre?.handled) return;
+      if (typeof pre?.content === 'string') {
+        f.content = pre.content.replace(/\r\n/g, '\n');
+        this._code.range = locatePythonTest(f.content, this._code.funcNames);
+        if (pre.restored) restored = true;
+      }
+    }
+
     if (typeof this._hooks.onValidatePySave === 'function') {
       const check = await this._hooks.onValidatePySave({ content: f.content, path: f.path });
       if (check?.restored && typeof check.content === 'string') {
@@ -1338,6 +1369,32 @@ export class QaWorkspace extends HTMLElement {
       this._renderCodeEditor({ preserveScroll: true });
       showToast(`No se pudo guardar ${f.path}: ${e.message}`, 'err');
       this._hooks.onCodeSaved?.({ ok: false, path: f.path, restored, error: e.message });
+    }
+  }
+
+  async writeCodeFileContent(relPath, content) {
+    const targetPath = normalizeRelPath(relPath || this._code.activeKey || '');
+    const f = targetPath ? this._code.files.get(targetPath) : this._getActiveCodeFile();
+    if (!f) return { ok: false, error: 'Archivo .py no cargado en el editor.' };
+
+    const normalized = String(content ?? '').replace(/\r\n/g, '\n');
+    try {
+      if (!f.handle || !await ensurePermission(f.handle, true)) {
+        throw new Error('sin permiso de escritura');
+      }
+      const w = await f.handle.createWritable();
+      await w.write(normalized);
+      await w.close();
+      f.content = normalized;
+      f.savedContent = normalized;
+      if (this._code.activeKey === f.key) {
+        this._code.range = locatePythonTest(f.content, this._code.funcNames);
+        this._renderCodeEditor({ preserveScroll: true });
+      }
+      this._publishState({ codeDirty: this.hasUnsavedCode() });
+      return { ok: true, path: f.path };
+    } catch (e) {
+      return { ok: false, path: f.path, error: e.message || 'No se pudo escribir el archivo .py' };
     }
   }
 

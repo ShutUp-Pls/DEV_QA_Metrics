@@ -7,9 +7,11 @@ import {
   state, mdInfoDe, buildDefaultPyTestBlock, getActivePyRoute, getCandidateFuncNames,
   setTestResolvedPath, asegurarIntegridadMd, parseMd, aplicarAlcanceMetricas, inferUsMarker
 } from './domain.js';
+import { escapeRegExp } from '../components/index.js';
 import {
   normalizeRelPath,
   createWorkspace,
+  locatePythonTest,
   ensurePythonTestsIntegrity,
   PY_FORMAT
 } from '../features/index.js';
@@ -22,6 +24,8 @@ export const getWorkspaceCtrl = () => workspaceCtrl;
 export function initWorkspace(hooks = {}) {
   workspaceCtrl = createWorkspace('testWorkspace', {
     theme: 'light',
+    onBeforePySave: hooks.onBeforePySave || null,
+    onBeforeMdSave: hooks.onBeforeMdSave || null,
     onValidatePySave: ({ content, path }) => asegurarIntegridadPy(content, path),
     onValidateMdSave: ({ content }) => {
       const check = asegurarIntegridadMd(content, state.registry);
@@ -182,6 +186,11 @@ export async function writeMdToDisk({ skipIntegrity = false } = {}) {
   return workspaceCtrl.saveMd({ skipIntegrity });
 }
 
+export async function writePyContentToDisk(filePath, content) {
+  if (!workspaceCtrl) return { ok: false, error: 'Workspace no inicializado.' };
+  return workspaceCtrl.writeCodeFileContent(filePath, content);
+}
+
 /* ══════════════════════════════════════════════════════════════════════
  * 2 · Guardián de integridad de dominio para archivos Python (.py)
  * ══════════════════════════════════════════════════════════════════════ */
@@ -215,4 +224,105 @@ export function asegurarIntegridadPy(content, filePath) {
       enforceStoryMinimum: (isStoryPy && !pair?.pyManual) || specs.length > 0
     }
   });
+}
+
+/** Detecta funciones de test eliminadas en el editor `.py` comparando con la última versión guardada. */
+export function detectarEliminacionesEnPy(
+  savedContent,
+  nextContent,
+  filePath,
+  { canDeleteTests = false, mode = 'full' } = {}
+) {
+  if (!canDeleteTests) return [];
+  const prev = String(savedContent || '').replace(/\r\n/g, '\n');
+  const next = String(nextContent || '').replace(/\r\n/g, '\n');
+  if (!prev.trim() || prev === next) return [];
+  if (mode === 'full' && !next.trim()) return [];
+
+  const targetNorm = normalizeRelPath(filePath).toLowerCase();
+  const specs = [...state.registry.tests.values()].filter(spec => {
+    if (!spec?.testName) return false;
+    const p1 = normalizeRelPath(spec.resolvedPath).toLowerCase();
+    const p2 = normalizeRelPath(spec.rutaImpl).toLowerCase();
+    if (p1 && p1 === targetNorm) return true;
+    if (!p1 && p2 && p2 === targetNorm) return true;
+    return false;
+  });
+
+  const reportTests = state.report.data?.tests || [];
+  const deletions = [];
+
+  for (const spec of specs) {
+    const savedRange = locatePythonTest(prev, [spec.testName]);
+    if (!savedRange) continue;
+    if (locatePythonTest(next, [spec.testName])) continue;
+
+    const looseDefRe = new RegExp(`^[ \\t]*(?:async\\s+)?def\\s+${escapeRegExp(spec.testName)}\\b`, 'm');
+    if (looseDefRe.test(next)) continue;
+
+    const cleanSpecName = spec.testName.replace(/\[.*\]$/, '').trim().toLowerCase();
+    const matchedTest = reportTests.find(t =>
+      (spec.id && mdInfoDe(t)?.id === spec.id) ||
+      String(t.nodeFunc || t.name || '').replace(/\[.*\]$/, '').trim().toLowerCase() === cleanSpecName
+    );
+    if (!matchedTest) continue;
+
+    deletions.push({
+      kind: 'test',
+      id: spec.id || '',
+      labelId: spec.labelId || '',
+      testName: matchedTest.name,
+      funcName: spec.testName,
+      test: matchedTest,
+      savedRange
+    });
+  }
+
+  return deletions;
+}
+
+/** Restaura en `nextContent` las funciones de test cuya eliminación desde el editor `.py` fue cancelada. */
+export function restaurarEliminacionesCanceladasEnPy(savedContent, nextContent, cancelledItems = []) {
+  if (!cancelledItems?.length) return String(nextContent || '');
+  const prev = String(savedContent || '').replace(/\r\n/g, '\n');
+  let out = String(nextContent || '').replace(/\r\n/g, '\n');
+  const prevLines = prev.split('\n');
+
+  const savedOrder = [];
+  const defRe = new RegExp(PY_FORMAT.testDefRe.source, 'gm');
+  let m;
+  while ((m = defRe.exec(prev)) !== null) {
+    if (m[1] && !savedOrder.includes(m[1])) savedOrder.push(m[1]);
+  }
+
+  for (const item of cancelledItems) {
+    if (!item?.funcName || !item?.savedRange) continue;
+    if (locatePythonTest(out, [item.funcName])) continue;
+
+    const block = prevLines
+      .slice(item.savedRange.startLine, item.savedRange.endLine + 1)
+      .join('\n');
+    if (!block.trim()) continue;
+
+    const myIdx = savedOrder.indexOf(item.funcName);
+    let inserted = false;
+    if (myIdx >= 0) {
+      for (let j = myIdx + 1; j < savedOrder.length; j++) {
+        const sibRange = locatePythonTest(out, [savedOrder[j]]);
+        if (sibRange) {
+          const outLines = out.split('\n');
+          const before = outLines.slice(0, sibRange.startLine).join('\n').trimEnd();
+          const after = outLines.slice(sibRange.startLine).join('\n');
+          out = before ? `${before}\n\n\n${block}\n\n\n${after}` : `${block}\n\n\n${after}`;
+          inserted = true;
+          break;
+        }
+      }
+    }
+    if (!inserted) {
+      out = out.trim() ? `${out.trimEnd()}\n\n\n${block}\n` : `${block}\n`;
+    }
+  }
+
+  return out;
 }

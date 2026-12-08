@@ -4,8 +4,9 @@ import {
   filtrarInformePorTests, mdInfoDe, paresValidos, inferUsMarker, testStatusIcon,
   testScoreLabel, testNeedsAttention, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
-  unregisterAcFromRegistry, acNumDeTest, acNumDeDoc,
-  addTestCaseToMd, removeTestCaseFromMd, removeAcFromMd, removeAcTestIndexFromMd, removeTestFromCsvText
+  unregisterAcFromRegistry, acNumDeTest, acNumDeDoc, aplicarAlcanceMetricas,
+  addTestCaseToMd, removeTestCaseFromMd, removeAcFromMd, removeAcTestIndexFromMd, removeTestFromCsvText,
+  asegurarIntegridadMd, detectarEliminacionesEnMd, restaurarEliminacionesCanceladasEnMd, limpiarSubitemsHuerfanosEnMd
 } from './domain.js';
 import {
   render, showTab, onTabShow, resetDetalleUiState,
@@ -21,7 +22,9 @@ import {
   initWorkspace, resetWorkspace, flushWorkspaceMdSync,
   getWorkspaceScroll, restoreWorkspaceScroll, hasUnsavedWorkspaceChanges,
   autoLoadCodeForCurrentTest, reloadCleanEditorFiles,
-  collectTestsCode, addTestToPyFile, removeTestFromPyFile
+  collectTestsCode, addTestToPyFile, removeTestFromPyFile,
+  asegurarIntegridadPy, detectarEliminacionesEnPy, restaurarEliminacionesCanceladasEnPy,
+  writePyContentToDisk
 } from './workspace.js';
 import { buildPDF, buildMarkdown } from './export.js';
 import {
@@ -30,6 +33,7 @@ import {
 import {
   CFG, setCFG, loadConfig,
   createProjectRoute,
+  isProjectRouteConnected,
   getProjectDirHandle,
   getProjectPairs,
   resolveProjectRoute,
@@ -488,6 +492,65 @@ async function anadirNuevoTest(spec) {
   }
 }
 
+function confirmarEliminacionTest(t, pair, explicitLabelId = '') {
+  if (!t) return false;
+  const info = mdInfoDe(t);
+  const labelId = explicitLabelId || info?.labelId || '';
+  const labelTxt = labelId ? `[${labelId}] ` : '';
+  return confirm(
+    `¿Eliminar por completo el test ${labelTxt}"${t.name}"?\n\n` +
+    `Se borrará toda referencia en:\n` +
+    `• Documentación (.md): ${pair?.mdName || state.md.fileName || '(sin .md)'}\n` +
+    `• Métricas (.csv): ${pair?.csvName || '(sin .csv)'}\n` +
+    `• Código (.py): ${pair?.pyStatus === 'ok' && pair?.pyPath ? pair.pyPath : '(sin .py)'}\n\n` +
+    `Esta acción guarda los cambios en disco.`
+  );
+}
+
+function confirmarEliminacionCriterio(acNum, R) {
+  const linkedTests = (R?.tests || []).filter(t => acNumDeTest(t) === acNum);
+  const linkedDocs = Object.entries(state.md.docs || {}).filter(([id, doc]) => acNumDeDoc(id, doc) === acNum);
+  const linkedReg = [...state.registry.tests.entries()]
+    .filter(([id, spec]) => spec.acNum === acNum || acNumDeDoc(id) === acNum);
+
+  const listedNames = [...new Set([
+    ...linkedTests.map(t => t.name),
+    ...linkedDocs.map(([id, doc]) => doc?.firmaImpl || id.toUpperCase().replace('_', '-')),
+    ...linkedReg.map(([id, spec]) => spec?.testName || spec?.labelId || id.toUpperCase().replace('_', '-'))
+  ])];
+
+  const confirmMsg = listedNames.length
+    ? `¿Eliminar el criterio de aceptación AC${acNum} junto con sus ${listedNames.length} ${listedNames.length === 1 ? 'test asociado' : 'tests asociados'}?\n\n` +
+      `Se borrarán por completo de .md, .csv y .py:\n` +
+      listedNames.map(n => `• ${n}`).join('\n') +
+      `\n\nEsta acción guarda los cambios en disco.`
+    : `¿Eliminar el criterio de aceptación AC${acNum} de la historia?`;
+
+  return confirm(confirmMsg);
+}
+
+function confirmarEliminacionSubcampoAc(acNum, token, R) {
+  const itemId = `ac${acNum}_${token}`;
+  const labelId = `AC${acNum}-${token}`;
+  const linkedTests = (R?.tests || []).filter(t => mdInfoDe(t)?.id === itemId);
+  const linkedDoc = state.md.docs?.[itemId] || null;
+  const linkedReg = state.registry.tests.get(itemId) || null;
+  const listedNames = [...new Set([
+    ...linkedTests.map(t => t.name),
+    ...(linkedDoc ? [linkedDoc.firmaImpl || labelId] : []),
+    ...(linkedReg ? [linkedReg.testName || linkedReg.labelId || labelId] : [])
+  ])];
+
+  const confirmMsg = listedNames.length
+    ? `¿Eliminar [${token}] de AC${acNum} junto con su caso de prueba asociado?\n\n` +
+      `Se borrará por completo de .md, .csv y .py:\n` +
+      listedNames.map(n => `• ${n}`).join('\n') +
+      `\n\nEsta acción guarda los cambios en disco.`
+    : `¿Eliminar el campo [${token}] del criterio AC${acNum}?`;
+
+  return confirm(confirmMsg);
+}
+
 /** Elimina todas las referencias del test seleccionado en .md, .csv y .py. */
 async function eliminarTestSeleccionado() {
   const R = state.report.data;
@@ -496,16 +559,7 @@ async function eliminarTestSeleccionado() {
   if (!R || !pair || !t) return;
 
   const info = mdInfoDe(t);
-  const labelTxt = info?.labelId ? `[${info.labelId}] ` : '';
-  const confirmado = confirm(
-    `¿Eliminar por completo el test ${labelTxt}"${t.name}"?\n\n` +
-    `Se borrará toda referencia en:\n` +
-    `• Documentación (.md): ${pair.mdName || state.md.fileName || '(sin .md)'}\n` +
-    `• Métricas (.csv): ${pair.csvName || '(sin .csv)'}\n` +
-    `• Código (.py): ${pair.pyStatus === 'ok' && pair.pyPath ? pair.pyPath : '(sin .py)'}\n\n` +
-    `Esta acción guarda los cambios en disco.`
-  );
-  if (!confirmado) return;
+  if (!confirmarEliminacionTest(t, pair)) return;
 
   try {
     // 1) Quitar del registro protegido ANTES de guardar para evitar que se restaure
@@ -597,14 +651,7 @@ async function eliminarCriterioSeleccionado(fieldId) {
     ...linkedDocs.map(([id, doc]) => doc?.firmaImpl || id.toUpperCase().replace('_', '-'))
   ])];
 
-  const confirmMsg = listedNames.length
-    ? `¿Eliminar el criterio de aceptación AC${acNum} junto con sus ${listedNames.length} ${listedNames.length === 1 ? 'test asociado' : 'tests asociados'}?\n\n` +
-      `Se borrarán por completo de .md, .csv y .py:\n` +
-      listedNames.map(n => `• ${n}`).join('\n') +
-      `\n\nEsta acción guarda los cambios en disco.`
-    : `¿Eliminar el criterio de aceptación AC${acNum} de la historia?`;
-
-  if (!confirm(confirmMsg)) return;
+  if (!confirmarEliminacionCriterio(acNum, R)) return;
 
   try {
     // 1) Retirar criterio y todos sus tests del registro protegido antes de escribir
@@ -723,14 +770,7 @@ async function eliminarSubcampoAcSeleccionado(fieldId) {
     ...(linkedDoc ? [linkedDoc.firmaImpl || labelId] : [])
   ])];
 
-  const confirmMsg = listedNames.length
-    ? `¿Eliminar [${token}] de AC${acNum} junto con su caso de prueba asociado?\n\n` +
-      `Se borrará por completo de .md, .csv y .py:\n` +
-      listedNames.map(n => `• ${n}`).join('\n') +
-      `\n\nEsta acción guarda los cambios en disco.`
-    : `¿Eliminar el campo [${token}] del criterio AC${acNum}?`;
-
-  if (!confirm(confirmMsg)) return;
+  if (!confirmarEliminacionSubcampoAc(acNum, token, R)) return;
 
   try {
     // 1) Retirar el test asociado del registro protegido antes de escribir
@@ -822,6 +862,339 @@ async function eliminarSubcampoAcSeleccionado(fieldId) {
   }
 }
 
+function buildEditorDeletionToast(confirmed, deletedTests, { csvRemoved = 0, pyRemovedCount = 0 } = {}) {
+  const detalles = [
+    '.md',
+    csvRemoved > 0 ? `.csv (${csvRemoved} filas)` : null,
+    pyRemovedCount > 0 ? `.py (${pyRemovedCount})` : null
+  ].filter(Boolean);
+
+  if (confirmed.length === 1) {
+    const it = confirmed[0];
+    if (it.kind === 'ac') {
+      return deletedTests.length
+        ? `🗑️ Criterio AC${it.acNum} y ${deletedTests.length} ${deletedTests.length === 1 ? 'test eliminado' : 'tests eliminados'} (${detalles.join(', ')})`
+        : `🗑️ Criterio AC${it.acNum} eliminado`;
+    }
+    if (it.kind === 'ac-item') {
+      return deletedTests.length
+        ? `🗑️ Campo [${it.token}] de AC${it.acNum} y caso asociado eliminados (${detalles.join(', ')})`
+        : `🗑️ Campo [${it.token}] eliminado de AC${it.acNum}`;
+    }
+    if (it.kind === 'test') {
+      return `🗑️ Test "${it.testName}" eliminado de: ${detalles.join(', ')}`;
+    }
+  }
+  return `🗑️ ${confirmed.length} elementos eliminados (${detalles.join(', ')})`;
+}
+
+/**
+ * Intercepta `Ctrl+S` en el editor `.md`: si se eliminaron elementos que disponen de
+ * botón de eliminación (AC, subcampo [xxx] o bloque de test), activa su evento de borrado.
+ */
+async function manejarEliminacionesDesdeEditorMd({ content, savedContent, mode = 'full' } = {}) {
+  const R = state.report.data;
+  const pair = state.pairs.map.get(state.pairs.activeKey);
+  if (!R && !savedContent) return { handled: false };
+
+  const canDeleteTests = Boolean(state.pairs.activeKey && isProjectRouteConnected());
+  const deletions = detectarEliminacionesEnMd(savedContent, content, {
+    canDeleteTests,
+    mode
+  });
+  if (!deletions.length) return { handled: false };
+
+  const confirmed = [];
+  const cancelled = [];
+
+  for (const item of deletions) {
+    let ok = false;
+    if (item.kind === 'ac') {
+      ok = confirmarEliminacionCriterio(item.acNum, R);
+    } else if (item.kind === 'ac-item') {
+      ok = confirmarEliminacionSubcampoAc(item.acNum, item.token, R);
+    } else if (item.kind === 'test') {
+      ok = confirmarEliminacionTest(item.test, pair, item.labelId);
+    }
+    if (ok) confirmed.push(item);
+    else cancelled.push(item);
+  }
+
+  let workingMd = content;
+  if (cancelled.length) {
+    workingMd = restaurarEliminacionesCanceladasEnMd(savedContent, workingMd, cancelled);
+  }
+
+  if (!confirmed.length) {
+    state.md.raw = workingMd;
+    parseMd(state.md.raw, undefined, { markClean: false });
+    state.registry.acs.clear();
+    for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
+    aplicarAlcanceMetricas();
+    return { handled: false, content: workingMd, restored: true };
+  }
+
+  const prevTestIdx = state.ui.testIdx;
+  const prevTestName = prevTestIdx >= 0 ? (R?.tests?.[prevTestIdx]?.name || '') : '';
+  const testsToDelete = new Map();
+  const docIdsToDelete = new Map();
+  const deletedAcNums = [];
+
+  for (const item of confirmed) {
+    if (item.kind === 'ac') {
+      deletedAcNums.push(item.acNum);
+      const linkedTests = (R?.tests || []).filter(t => acNumDeTest(t) === item.acNum);
+      for (const t of linkedTests) testsToDelete.set(t.name.toLowerCase(), t);
+      for (const [id, spec] of [...state.registry.tests.entries()]) {
+        if (spec.acNum === item.acNum || acNumDeDoc(id) === item.acNum) {
+          docIdsToDelete.set(id, {
+            labelId: spec.labelId || id.toUpperCase().replace('_', '-'),
+            testName: spec.testName || ''
+          });
+        }
+      }
+      for (const sub of (item.savedAc?.tests || [])) {
+        if (!docIdsToDelete.has(sub.id)) {
+          docIdsToDelete.set(sub.id, { labelId: sub.labelId, testName: '' });
+        }
+      }
+      unregisterAcFromRegistry(item.acNum);
+      for (const t of linkedTests) unregisterTestFromRegistry(t);
+    } else if (item.kind === 'ac-item') {
+      const itemId = item.id;
+      const linkedTests = (R?.tests || []).filter(t => mdInfoDe(t)?.id === itemId);
+      for (const t of linkedTests) testsToDelete.set(t.name.toLowerCase(), t);
+      const regSpec = state.registry.tests.get(itemId);
+      docIdsToDelete.set(itemId, { labelId: item.labelId, testName: regSpec?.testName || '' });
+      for (const t of linkedTests) unregisterTestFromRegistry(t);
+      state.registry.tests.delete(itemId);
+    } else if (item.kind === 'test') {
+      const t = item.test;
+      if (t) {
+        testsToDelete.set(t.name.toLowerCase(), t);
+        unregisterTestFromRegistry(t);
+      }
+      if (item.id) {
+        docIdsToDelete.set(item.id, { labelId: item.labelId, testName: t?.nodeFunc || t?.name || '' });
+        state.registry.tests.delete(item.id);
+      }
+    }
+  }
+
+  try {
+    for (const t of testsToDelete.values()) {
+      const info = mdInfoDe(t);
+      const res = removeTestCaseFromMd(workingMd, {
+        labelId: info?.labelId || '',
+        testName: t.nodeFunc || t.name
+      });
+      if (res.removed) workingMd = res.content;
+    }
+    for (const { labelId, testName } of docIdsToDelete.values()) {
+      const res = removeTestCaseFromMd(workingMd, { labelId, testName });
+      if (res.removed) workingMd = res.content;
+      const idxRes = removeAcTestIndexFromMd(workingMd, { labelId });
+      if (idxRes.removed) workingMd = idxRes.content;
+    }
+    if (deletedAcNums.length) {
+      workingMd = limpiarSubitemsHuerfanosEnMd(savedContent, workingMd, deletedAcNums);
+      for (const acNum of deletedAcNums) {
+        workingMd = removeAcFromMd(workingMd, acNum);
+      }
+    }
+
+    const check = asegurarIntegridadMd(workingMd, state.registry);
+    workingMd = check.content;
+    state.md.raw = workingMd;
+    parseMd(state.md.raw, undefined, { markClean: false });
+    state.registry.usStory = state.md.usStory;
+    state.registry.storyFields = { ...state.md.storyFields };
+    state.registry.acs.clear();
+    for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
+    state.md.dirty = true;
+    await guardarMdActualizado({ skipIntegrity: true, silentToast: true });
+
+    const deletedTestsList = [...testsToDelete.values()];
+    let csvRemoved = 0;
+    if (pair?.csvHandle && deletedTestsList.length) {
+      let csvText = await (await pair.csvHandle.getFile()).text();
+      for (const t of deletedTestsList) {
+        const csvRes = removeTestFromCsvText(csvText, t.nodeFunc || t.name);
+        csvText = csvRes.content;
+        csvRemoved += csvRes.removedCount;
+      }
+      if (csvRemoved > 0 && await ensurePermission(pair.csvHandle, true)) {
+        const w = await pair.csvHandle.createWritable();
+        await w.write(csvText);
+        await w.close();
+      }
+    }
+
+    let pyRemovedCount = 0;
+    for (const t of deletedTestsList) {
+      const pyRes = await removeTestFromPyFile(t);
+      if (pyRes?.removed) pyRemovedCount++;
+    }
+
+    if (pair) {
+      state.report.data = await analizarParCsv(pair);
+    }
+    for (const t of deletedTestsList) {
+      $('heat')?.deleteExpandedRow(t.name);
+    }
+
+    const nextTests = state.report.data?.tests || [];
+    if (prevTestIdx === -1 || !nextTests.length) {
+      state.ui.testIdx = -1;
+    } else {
+      const sameIdx = prevTestName ? nextTests.findIndex(t => t.name === prevTestName) : -1;
+      if (sameIdx >= 0) state.ui.testIdx = sameIdx;
+      else if (state.ui.testIdx >= nextTests.length) state.ui.testIdx = nextTests.length - 1;
+    }
+
+    destroyAllCharts();
+    render();
+    refrescarListaTests(true, false, false);
+    showTab('detalle');
+    syncRunner(false);
+
+    showToast(
+      buildEditorDeletionToast(confirmed, deletedTestsList, { csvRemoved, pyRemovedCount }),
+      'ok'
+    );
+    return { handled: true, result: { ok: true, deletedFromEditor: true } };
+  } catch (e) {
+    $('err').textContent = 'Error al eliminar desde el editor: ' + e.message;
+    showToast('Error al eliminar: ' + e.message, 'err');
+    return { handled: true, result: { ok: false, error: e.message } };
+  }
+}
+
+/**
+ * Intercepta `Ctrl+S` en el editor `.py`: si se eliminó la definición de un test
+ * protegible y eliminable, activa su confirmación y eliminación completa (.md, .csv, .py).
+ */
+async function manejarEliminacionesDesdeEditorPy({ content, savedContent, path, mode = 'full' } = {}) {
+  const R = state.report.data;
+  const pair = state.pairs.map.get(state.pairs.activeKey);
+  const canDeleteTests = Boolean(R && pair && state.pairs.activeKey && isProjectRouteConnected());
+  if (!canDeleteTests) return { handled: false };
+
+  const deletions = detectarEliminacionesEnPy(savedContent, content, path, {
+    canDeleteTests,
+    mode
+  });
+  if (!deletions.length) return { handled: false };
+
+  const confirmed = [];
+  const cancelled = [];
+
+  for (const item of deletions) {
+    if (confirmarEliminacionTest(item.test, pair, item.labelId)) confirmed.push(item);
+    else cancelled.push(item);
+  }
+
+  let workingPy = content;
+  if (cancelled.length) {
+    workingPy = restaurarEliminacionesCanceladasEnPy(savedContent, workingPy, cancelled);
+  }
+
+  if (!confirmed.length) {
+    return { handled: false, content: workingPy, restored: true };
+  }
+
+  const prevTestIdx = state.ui.testIdx;
+  const prevTestName = prevTestIdx >= 0 ? (R?.tests?.[prevTestIdx]?.name || '') : '';
+  const deletedTests = confirmed.map(i => i.test).filter(Boolean);
+
+  try {
+    for (const t of deletedTests) {
+      unregisterTestFromRegistry(t);
+    }
+
+    let mdRemoved = 0;
+    if (state.md.raw) {
+      let nextMd = state.md.raw;
+      for (const t of deletedTests) {
+        const info = mdInfoDe(t);
+        const mdRes = removeTestCaseFromMd(nextMd, {
+          labelId: info?.labelId || '',
+          testName: t.nodeFunc || t.name
+        });
+        if (mdRes.removed) {
+          nextMd = mdRes.content;
+          mdRemoved++;
+        }
+      }
+      if (mdRemoved > 0) {
+        state.md.raw = nextMd;
+        parseMd(state.md.raw, undefined, { markClean: false });
+        state.registry.acs.clear();
+        for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
+        state.md.dirty = true;
+        await guardarMdActualizado({ skipIntegrity: true, silentToast: true });
+      }
+    }
+
+    let csvRemoved = 0;
+    if (pair.csvHandle) {
+      let csvText = await (await pair.csvHandle.getFile()).text();
+      for (const t of deletedTests) {
+        const csvRes = removeTestFromCsvText(csvText, t.nodeFunc || t.name);
+        csvText = csvRes.content;
+        csvRemoved += csvRes.removedCount;
+      }
+      if (csvRemoved > 0 && await ensurePermission(pair.csvHandle, true)) {
+        const w = await pair.csvHandle.createWritable();
+        await w.write(csvText);
+        await w.close();
+      }
+    }
+
+    const pyCheck = asegurarIntegridadPy(workingPy, path);
+    workingPy = pyCheck.content;
+    const pyWriteRes = await writePyContentToDisk(path, workingPy);
+    if (!pyWriteRes?.ok) {
+      throw new Error(pyWriteRes?.error || `No se pudo guardar ${path}`);
+    }
+
+    const newReport = await analizarParCsv(pair);
+    state.report.data = newReport;
+    for (const t of deletedTests) {
+      $('heat')?.deleteExpandedRow(t.name);
+    }
+
+    if (prevTestIdx === -1 || !newReport.tests.length) {
+      state.ui.testIdx = -1;
+    } else {
+      const sameIdx = prevTestName ? newReport.tests.findIndex(t => t.name === prevTestName) : -1;
+      if (sameIdx >= 0) state.ui.testIdx = sameIdx;
+      else if (state.ui.testIdx >= newReport.tests.length) state.ui.testIdx = newReport.tests.length - 1;
+    }
+
+    destroyAllCharts();
+    render();
+    refrescarListaTests(true, false, false);
+    showTab('detalle');
+    syncRunner(false);
+
+    const detalles = [
+      mdRemoved > 0 ? '.md' : null,
+      csvRemoved > 0 ? `.csv (${csvRemoved} filas)` : null,
+      `.py (${path})`
+    ].filter(Boolean);
+    const nombreResumen = deletedTests.length === 1
+      ? `Test "${deletedTests[0].name}" eliminado`
+      : `${deletedTests.length} tests eliminados`;
+    showToast(`🗑️ ${nombreResumen} de: ${detalles.join(', ')}`, 'ok');
+    return { handled: true };
+  } catch (e) {
+    $('err').textContent = 'Error al eliminar test: ' + e.message;
+    showToast('Error al eliminar test: ' + e.message, 'err');
+    return { handled: true };
+  }
+}
+
 /* ══════════════════════════════════════════════════════════════════════
  * 4 · Cableado de los eventos de la página
  * ══════════════════════════════════════════════════════════════════════ */
@@ -877,6 +1250,8 @@ function bindEvents() {
 
   // Feature: espacio de trabajo del test (<qa-workspace>: ficha + editor .md + editor .py)
   initWorkspace({
+    onBeforeMdSave: payload => manejarEliminacionesDesdeEditorMd(payload),
+    onBeforePySave: payload => manejarEliminacionesDesdeEditorPy(payload),
     onMdSync: () => {
       sincronizarVistaDesdeMd();
       syncRunner(false);

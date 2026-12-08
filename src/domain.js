@@ -2351,6 +2351,278 @@ function buildCanonicalCaseBlock({
   return lines.join('\n');
 }
 
+function extractAcsFromMdTolerant(rawMd) {
+  const out = String(rawMd || '').replace(/\r\n/g, '\n');
+  const acMap = parseAcGroupsFromMd(out);
+  if (AC_SECTION_RE.test(out) || acMap.size > 0) return acMap;
+
+  const firstCaseIdx = out.search(/^#{1,6}\s+\[AC\d+[-_]\d+[a-z]?\]/im);
+  const headerSlice = firstCaseIdx >= 0 ? out.slice(0, firstCaseIdx) : out;
+  if (!headerSlice.trim()) return acMap;
+
+  const casesIdx = headerSlice.search(CASES_SECTION_RE);
+  let acRegion = casesIdx >= 0 ? headerSlice.slice(0, casesIdx) : headerSlice;
+  const storyM = out.match(STORY_SECTION_RE);
+  if (storyM) {
+    acRegion = acRegion.replace(STORY_SECTION_RE, '');
+  } else {
+    const preStop = headerSlice.search(
+      /^[ \t]*(?:>?\s*\*\*Ruta Implementaci[oó]n:\*\*|##\s+Criterios de Aceptaci[oó]n\b|##\s+Casos de Prueba\b|(?:[-*+]\s+)?(?:\*\*|`)?AC\d+\s*:?(?:\*\*|`)?(?:\s*[:\-–—]|\s|$))/im
+    );
+    const introRegion = (preStop >= 0 ? headerSlice.slice(0, preStop) : headerSlice)
+      .replace(/^#\s+[^\n]*\n?/m, '')
+      .replace(/^[ \t]*#{1,6}\s*Historia de Usuario[^\n]*\n?/im, '')
+      .replace(/^[ \t]*---+[ \t]*$/gm, '')
+      .trim();
+    if (parseHistoriaUsuario(introRegion).structured && preStop >= 0) {
+      acRegion = acRegion.slice(preStop);
+    }
+  }
+  acRegion = acRegion
+    .replace(/^#\s+[^\n]*\n?/m, '')
+    .replace(/^[ \t]*>?\s*\*\*Ruta Implementaci[oó]n:\*\*[^\n]*$/gim, '');
+  parseAcLines(acRegion, acMap);
+  return acMap;
+}
+
+function extractCaseBlocksInfo(rawMd) {
+  const out = String(rawMd || '').replace(/\r\n/g, '\n');
+  const firstCaseIdx = out.search(/^#{1,6}\s+\[AC\d+[-_]\d+[a-z]?\]/im);
+  if (firstCaseIdx < 0) return new Map();
+
+  const casesArea = out.slice(firstCaseIdx);
+  const caseMatches = [...casesArea.matchAll(/^#{1,6}\s+\[(AC\d+[-_]\d+[a-z]?)\][^\n]*/gim)];
+  const map = new Map();
+
+  for (let i = 0; i < caseMatches.length; i++) {
+    const cm = caseMatches[i];
+    const rawId = (cm[1] || '').trim();
+    const id = rawId.toLowerCase().replace('-', '_');
+    if (!id || map.has(id)) continue;
+    const bodyStart = cm.index + cm[0].length;
+    const nextStart = i + 1 < caseMatches.length ? caseMatches[i + 1].index : casesArea.length;
+    const rawBody = casesArea.slice(bodyStart, nextStart);
+    const cut = rawBody.search(/\n(?:---+[ \t]*(?:\n|$)|#{2,3}\s)/);
+    const p = cut >= 0 ? rawBody.slice(0, cut) : rawBody;
+    const firma = (p.match(/\*\*Firma Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/i)?.[1] || '').trim();
+    const parsed = parseAcSerial(rawId);
+    map.set(id, {
+      id,
+      labelId: parsed?.labelId || rawId.toUpperCase().replace('_', '-'),
+      acNum: parsed?.acNum || null,
+      token: parsed ? `${parsed.serialStr}${parsed.letter}` : '',
+      firma
+    });
+  }
+  return map;
+}
+
+/**
+ * Detecta elementos eliminables (criterios AC, subcampos [xxx] y bloques de caso)
+ * que existían en `savedRaw` y cuya parte de formato fue eliminada en `nextRaw`.
+ */
+export function detectarEliminacionesEnMd(savedRaw, nextRaw, { canDeleteTests = false, mode = 'full' } = {}) {
+  const prev = String(savedRaw || '').replace(/\r\n/g, '\n');
+  const next = String(nextRaw || '').replace(/\r\n/g, '\n');
+  if (!prev.trim() || prev === next) return [];
+  if (mode === 'full' && !next.trim()) return [];
+
+  const savedAcs = extractAcsFromMdTolerant(prev);
+  const nextAcs = extractAcsFromMdTolerant(next);
+  const savedCases = extractCaseBlocksInfo(prev);
+  const nextCases = extractCaseBlocksInfo(next);
+
+  const nextFirmas = new Set();
+  const firmaRe = /\*\*Firma Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/gi;
+  let fm;
+  while ((fm = firmaRe.exec(next)) !== null) {
+    const clean = String(fm[1] || '').replace(/\[.*\]$/, '').trim().toLowerCase();
+    if (clean) nextFirmas.add(clean);
+  }
+
+  const deletions = [];
+  const deletedAcNums = new Set();
+  const coveredTestIds = new Set();
+
+  for (const [acNum, savedAc] of savedAcs.entries()) {
+    if (!nextAcs.has(acNum)) {
+      deletedAcNums.add(acNum);
+      for (const sub of (savedAc.tests || [])) coveredTestIds.add(sub.id);
+      deletions.push({
+        kind: 'ac',
+        acNum,
+        fieldId: `ac:${acNum}`,
+        savedAc
+      });
+    }
+  }
+
+  for (const [acNum, savedAc] of savedAcs.entries()) {
+    if (deletedAcNums.has(acNum)) continue;
+    const nextAc = nextAcs.get(acNum);
+    const nextSubIds = new Set((nextAc?.tests || []).map(t => t.id));
+    for (const sub of (savedAc.tests || [])) {
+      if (!nextSubIds.has(sub.id)) {
+        coveredTestIds.add(sub.id);
+        deletions.push({
+          kind: 'ac-item',
+          acNum,
+          token: sub.token,
+          id: sub.id,
+          labelId: sub.labelId,
+          fieldId: `ac-item:${acNum}:${sub.token}`,
+          savedItem: sub
+        });
+      }
+    }
+  }
+
+  if (canDeleteTests) {
+    const reportTests = state.report.data?.tests || [];
+    for (const [id, savedCase] of savedCases.entries()) {
+      if (savedCase.acNum && deletedAcNums.has(savedCase.acNum)) continue;
+      if (coveredTestIds.has(id)) continue;
+      if (nextCases.has(id)) continue;
+      const cleanFirma = String(savedCase.firma || '').replace(/\[.*\]$/, '').trim().toLowerCase();
+      if (cleanFirma && nextFirmas.has(cleanFirma)) continue;
+
+      const matchedTest = reportTests.find(t =>
+        mdInfoDe(t)?.id === id ||
+        (cleanFirma && String(t.nodeFunc || t.name || '').replace(/\[.*\]$/, '').trim().toLowerCase() === cleanFirma)
+      );
+      if (!matchedTest) continue;
+
+      deletions.push({
+        kind: 'test',
+        id,
+        labelId: savedCase.labelId,
+        testName: matchedTest.name,
+        test: matchedTest
+      });
+    }
+  }
+
+  return deletions;
+}
+
+function restoreCancelledCasesInMd(savedRaw, nextRaw, cancelledIds) {
+  if (!cancelledIds?.size) return nextRaw;
+  const savedNorm = String(savedRaw || '').replace(/\r\n/g, '\n');
+  const savedCases = extractCaseBlocksInfo(savedNorm);
+  const savedOrder = [...savedCases.keys()];
+  let out = String(nextRaw || '').replace(/\r\n/g, '\n');
+
+  for (const id of savedOrder) {
+    if (!cancelledIds.has(id)) continue;
+    const savedCase = savedCases.get(id);
+    if (!savedCase) continue;
+    if (CASE_BLOCK_RE(savedCase.labelId).test(out)) continue;
+
+    const rawMatch = savedNorm.match(CASE_BLOCK_RE(savedCase.labelId));
+    const rawBlock = rawMatch ? rawMatch[0].trimEnd() : '';
+    if (!rawBlock) continue;
+
+    const myIdx = savedOrder.indexOf(id);
+    let inserted = false;
+    for (let j = myIdx + 1; j < savedOrder.length; j++) {
+      const sib = savedCases.get(savedOrder[j]);
+      if (!sib) continue;
+      const sibMatch = out.match(CASE_BLOCK_RE(sib.labelId));
+      if (sibMatch) {
+        const before = out.slice(0, sibMatch.index).trimEnd();
+        const after = out.slice(sibMatch.index);
+        out = `${before}\n\n${rawBlock}\n\n${after}`;
+        inserted = true;
+        break;
+      }
+    }
+    if (!inserted) {
+      out = appendCaseToCasesSection(out, rawBlock);
+    }
+  }
+  return out;
+}
+
+/** Restaura en `nextRaw` los elementos cuya eliminación desde el editor fue cancelada. */
+export function restaurarEliminacionesCanceladasEnMd(savedRaw, nextRaw, cancelledItems = []) {
+  if (!cancelledItems?.length) return String(nextRaw || '');
+  const savedAcs = extractAcsFromMdTolerant(savedRaw);
+  const nextAcs = extractAcsFromMdTolerant(nextRaw);
+  const cancelledCaseIds = new Set();
+  let acChanged = false;
+
+  for (const item of cancelledItems) {
+    if (item.kind === 'ac') {
+      const savedAc = savedAcs.get(item.acNum);
+      if (!savedAc) continue;
+      const savedTokens = new Set((savedAc.tests || []).map(t => t.token));
+      for (const [otherNum, otherAc] of nextAcs.entries()) {
+        if (otherNum === item.acNum) continue;
+        const prevOtherIds = new Set((savedAcs.get(otherNum)?.tests || []).map(t => t.id));
+        otherAc.tests = (otherAc.tests || []).filter(t => prevOtherIds.has(t.id) || !savedTokens.has(t.token));
+      }
+      nextAcs.set(item.acNum, { ...savedAc, tests: [...(savedAc.tests || [])] });
+      for (const sub of (savedAc.tests || [])) cancelledCaseIds.add(sub.id);
+      acChanged = true;
+    } else if (item.kind === 'ac-item') {
+      const savedAc = savedAcs.get(item.acNum);
+      const savedSub = savedAc?.tests?.find(t => t.id === item.id) || item.savedItem;
+      if (!savedSub) continue;
+      let targetAc = nextAcs.get(item.acNum);
+      if (!targetAc) {
+        targetAc = savedAc
+          ? { ...savedAc, tests: [] }
+          : { num: item.acNum, name: '', description: '', tests: [] };
+        nextAcs.set(item.acNum, targetAc);
+      }
+      upsertTestInAcEntry(targetAc, { ...savedSub }, { overwrite: true });
+      cancelledCaseIds.add(savedSub.id);
+      acChanged = true;
+    } else if (item.kind === 'test') {
+      cancelledCaseIds.add(item.id);
+      const parsed = parseAcSerial(item.labelId || item.id);
+      const savedAc = parsed ? savedAcs.get(parsed.acNum) : null;
+      const savedSub = savedAc?.tests?.find(t => t.id === item.id);
+      if (savedSub && nextAcs.has(parsed.acNum)) {
+        upsertTestInAcEntry(nextAcs.get(parsed.acNum), { ...savedSub }, { overwrite: false });
+        acChanged = true;
+      }
+    }
+  }
+
+  let out = String(nextRaw || '').replace(/\r\n/g, '\n');
+  if (acChanged) {
+    out = replaceAcsInMd(out, [...nextAcs.values()]);
+  }
+  return restoreCancelledCasesInMd(savedRaw, out, cancelledCaseIds);
+}
+
+/** Retira subitems huérfanos absorbidos por otro AC cuando se borró solo la cabecera de un AC. */
+export function limpiarSubitemsHuerfanosEnMd(savedRaw, nextRaw, deletedAcNums = []) {
+  if (!deletedAcNums?.length) return String(nextRaw || '');
+  const savedAcs = extractAcsFromMdTolerant(savedRaw);
+  const nextAcs = extractAcsFromMdTolerant(nextRaw);
+  const removedTokens = new Set();
+
+  for (const acNum of deletedAcNums) {
+    for (const sub of (savedAcs.get(acNum)?.tests || [])) {
+      removedTokens.add(sub.token);
+    }
+  }
+  if (!removedTokens.size) return String(nextRaw || '');
+
+  let changed = false;
+  for (const [acNum, ac] of nextAcs.entries()) {
+    const prevIds = new Set((savedAcs.get(acNum)?.tests || []).map(t => t.id));
+    const filtered = (ac.tests || []).filter(t => prevIds.has(t.id) || !removedTokens.has(t.token));
+    if (filtered.length !== (ac.tests || []).length) {
+      ac.tests = filtered;
+      changed = true;
+    }
+  }
+  return changed ? replaceAcsInMd(nextRaw, [...nextAcs.values()]) : String(nextRaw || '');
+}
+
 /**
  * Guardián de integridad canónico del `.md`: preserva las secciones editables
  * (Historia de Usuario, Criterios de Aceptación, campos 1..7 y Notas) y restaura
@@ -2404,20 +2676,7 @@ export function asegurarIntegridadMd(rawMd, registry = state.registry) {
     : { como: '', quiero: '', para: '', structured: true };
 
   // 2) Criterios de Aceptación: parsear existentes (con su índice anidado) y asegurar los de specs
-  const acMap = parseAcGroupsFromMd(out);
-  if (!AC_SECTION_RE.test(out) && acMap.size === 0 && headerSlice.trim()) {
-    const casesIdx = headerSlice.search(CASES_SECTION_RE);
-    let acRegion = casesIdx >= 0 ? headerSlice.slice(0, casesIdx) : headerSlice;
-    if (storyM) {
-      acRegion = acRegion.replace(STORY_SECTION_RE, '');
-    } else if (storyRegionEnd > 0) {
-      acRegion = acRegion.slice(storyRegionEnd);
-    }
-    acRegion = acRegion
-      .replace(/^#\s+[^\n]*\n?/m, '')
-      .replace(/^[ \t]*>?\s*\*\*Ruta Implementaci[oó]n:\*\*[^\n]*$/gim, '');
-    parseAcLines(acRegion, acMap);
-  }
+  const acMap = extractAcsFromMdTolerant(out);
   const indexTitleById = new Map();
   for (const ac of acMap.values()) {
     ac.tests ||= [];
