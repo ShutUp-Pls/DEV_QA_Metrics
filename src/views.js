@@ -1368,7 +1368,11 @@ export function metricChartSpec(t, c, report = state.report.data) {
   }
 
   let subtitle = '';
-  if (m.abs) {
+  if (!n) {
+    subtitle = m.abs
+      ? `Ideal ≤${fmt(okLim)} · Riesgo ≤${fmt(riskLim)} · Sin ejecuciones`
+      : 'Sin ejecuciones registradas';
+  } else if (m.abs) {
     const base = `Ideal ≤${fmt(okLim)} · Riesgo ≤${fmt(riskLim)}`;
     subtitle = passMed !== null ? `${base} · Med: ${fmt(passMed)}` : base;
   } else if (m.target !== null) {
@@ -1481,13 +1485,6 @@ export function drawTestMetricCharts() {
   }
   sec?.classList.remove('hidden');
   $('grafTestName').textContent = `${t.name} (${(t.skipping || t.unexecuted) ? '—' : t.score})`;
-  if (t.unexecuted || !t.xs.length) {
-    const note = document.createElement('p');
-    note.className = 'note';
-    note.textContent = 'Este test aún no tiene ejecuciones registradas en el CSV. Ejecútalo desde la Consola pytest para generar su historial de métricas.';
-    grid.appendChild(note);
-    return;
-  }
   if (!window.Chart) return;
 
   state.report.data.cols.forEach(c => {
@@ -1568,7 +1565,7 @@ export function drawTestMetricCharts() {
         ];
 
     let draggableLines = null;
-    if (m.abs) {
+    if (t.xs.length && m.abs) {
       draggableLines = {
         items: [
           {
@@ -1649,7 +1646,7 @@ export function drawTestMetricCharts() {
     const ctrl = createEditableLineChart(chartEl, {
       title: label(c),
       badge: {
-        text: hideBySkip ? 'Omitido' : `${m.abs ? fmt(m.v) : m.score} · ${m.estado}`,
+        text: t.unexecuted ? 'Sin ejecuciones' : hideBySkip ? 'Omitido' : `${m.abs ? fmt(m.v) : m.score} · ${m.estado}`,
         bg: hideBySkip ? rgb(CFG.COLOR['Test omitido']) : rgb(CFG.COLOR[m.estado])
       },
       customBadge: m.isCustom
