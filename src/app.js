@@ -5,7 +5,7 @@ import {
   testScoreLabel, testNeedsAttention, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
   unregisterAcFromRegistry, acNumDeTest, acNumDeDoc,
-  addTestCaseToMd, removeTestCaseFromMd, removeAcFromMd, removeTestFromCsvText
+  addTestCaseToMd, removeTestCaseFromMd, removeAcFromMd, removeAcTestIndexFromMd, removeTestFromCsvText
 } from './domain.js';
 import {
   render, renderKpis, showTab, onTabShow, resetDetalleUiState,
@@ -703,6 +703,126 @@ async function eliminarCriterioSeleccionado(fieldId) {
   }
 }
 
+/** Elimina un campo [xxx] de un criterio de aceptación (y su caso de prueba asociado si existe). */
+async function eliminarSubcampoAcSeleccionado(fieldId) {
+  const m = String(fieldId || '').match(/^ac-item:(\d+):(\d+[a-z]?)$/i);
+  if (!m) return;
+  const acNum = Number(m[1]);
+  const token = m[2].toLowerCase();
+  const itemId = `ac${acNum}_${token}`;
+  const labelId = `AC${acNum}-${token}`;
+  const R = state.report.data;
+  const pair = state.pairs.map.get(state.pairs.activeKey);
+  if (!R && !state.md.raw) return;
+
+  flushWorkspaceMdSync();
+
+  const linkedTests = (R?.tests || []).filter(t => mdInfoDe(t)?.id === itemId);
+  const linkedDoc = state.md.docs?.[itemId] || null;
+  const listedNames = [...new Set([
+    ...linkedTests.map(t => t.name),
+    ...(linkedDoc ? [linkedDoc.firmaImpl || labelId] : [])
+  ])];
+
+  const confirmMsg = listedNames.length
+    ? `¿Eliminar [${token}] de AC${acNum} junto con su caso de prueba asociado?\n\n` +
+      `Se borrará por completo de .md, .csv y .py:\n` +
+      listedNames.map(n => `• ${n}`).join('\n') +
+      `\n\nEsta acción guarda los cambios en disco.`
+    : `¿Eliminar el campo [${token}] del criterio AC${acNum}?`;
+
+  if (!confirm(confirmMsg)) return;
+
+  try {
+    // 1) Retirar el test asociado del registro protegido antes de escribir
+    for (const t of linkedTests) {
+      unregisterTestFromRegistry(t);
+    }
+    state.registry.tests.delete(itemId);
+
+    // 2) Eliminar caso asociado (si existe) y entrada [xxx] del .md y guardar a disco
+    if (state.md.raw) {
+      for (const t of linkedTests) {
+        const res = removeTestCaseFromMd(state.md.raw, {
+          labelId,
+          testName: t.nodeFunc || t.name
+        });
+        if (res.removed) state.md.raw = res.content;
+      }
+      if (linkedDoc) {
+        const res = removeTestCaseFromMd(state.md.raw, {
+          labelId,
+          testName: linkedDoc.firmaImpl || ''
+        });
+        if (res.removed) state.md.raw = res.content;
+      }
+      const idxRes = removeAcTestIndexFromMd(state.md.raw, { labelId, id: itemId });
+      if (idxRes.removed) state.md.raw = idxRes.content;
+
+      parseMd(state.md.raw, undefined, { markClean: false });
+      state.registry.acs.clear();
+      for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
+      state.md.dirty = true;
+      await guardarMdActualizado({ skipIntegrity: true, silentToast: true });
+    }
+
+    // 3) Eliminar filas del test asociado en el .csv
+    let csvRemoved = 0;
+    if (pair?.csvHandle && linkedTests.length) {
+      let csvText = await (await pair.csvHandle.getFile()).text();
+      for (const t of linkedTests) {
+        const csvRes = removeTestFromCsvText(csvText, t.nodeFunc || t.name);
+        csvText = csvRes.content;
+        csvRemoved += csvRes.removedCount;
+      }
+      if (csvRemoved > 0 && await ensurePermission(pair.csvHandle, true)) {
+        const w = await pair.csvHandle.createWritable();
+        await w.write(csvText);
+        await w.close();
+      }
+    }
+
+    // 4) Eliminar la función del test asociado en su archivo .py
+    let pyRemovedCount = 0;
+    for (const t of linkedTests) {
+      const pyRes = await removeTestFromPyFile(t);
+      if (pyRes?.removed) pyRemovedCount++;
+    }
+
+    // 5) Reanalizar CSV y mantener la vista en Historia de Usuario y Criterios
+    if (pair) {
+      state.report.data = await analizarParCsv(pair);
+    }
+    for (const t of linkedTests) {
+      $('heat')?.deleteExpandedRow(t.name);
+    }
+    state.ui.testIdx = -1;
+
+    destroyAllCharts();
+    render();
+    refrescarListaTests(true, false, false);
+    showTab('detalle');
+    syncRunner(false);
+
+    if (listedNames.length) {
+      const detalles = [
+        '.md',
+        csvRemoved > 0 ? `.csv (${csvRemoved} filas)` : null,
+        pyRemovedCount > 0 ? `.py (${pyRemovedCount})` : null
+      ].filter(Boolean);
+      showToast(
+        `🗑️ Campo [${token}] de AC${acNum} y caso asociado eliminados (${detalles.join(', ')})`,
+        'ok'
+      );
+    } else {
+      showToast(`🗑️ Campo [${token}] eliminado de AC${acNum}`, 'ok');
+    }
+  } catch (e) {
+    $('err').textContent = 'Error al eliminar campo: ' + e.message;
+    showToast('Error al eliminar campo: ' + e.message, 'err');
+  }
+}
+
 /* ══════════════════════════════════════════════════════════════════════
  * 4 · Cableado de los eventos de la página
  * ══════════════════════════════════════════════════════════════════════ */
@@ -784,8 +904,12 @@ function bindEvents() {
     },
     onFieldSave: ({ fieldId, value, name }) => guardarDocCampoEnInforme(fieldId, value, { name }),
     onFieldToggle: detail => onSheetInlineEditorToggle(detail),
-    onFieldAdd: ({ value, name }) => anadirCriterioEnInforme({ name, description: value }),
-    onFieldDelete: ({ fieldId }) => eliminarCriterioSeleccionado(fieldId),
+    onFieldAdd: ({ parentId, value, name }) => anadirCriterioEnInforme({ parentId, name, description: value, value }),
+    onFieldDelete: ({ fieldId }) => (
+      String(fieldId || '').startsWith('ac-item:')
+        ? eliminarSubcampoAcSeleccionado(fieldId)
+        : eliminarCriterioSeleccionado(fieldId)
+    ),
     onNoteSave: ({ value }) => guardarNotaEnInforme(value),
     onNoteToggle: detail => onSheetInlineEditorToggle(detail),
     onTableToggle: detail => onSheetMetricToggle(detail),

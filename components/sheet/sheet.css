@@ -80,6 +80,35 @@
   color: var(--_sh-sec);
 }
 
+/* Subcampos anidados dentro de un campo */
+.sh-sublist {
+  margin-top: 0.5rem;
+  padding-top: 0.45rem;
+  padding-left: 0.65rem;
+  border-top: 1px dashed var(--_sh-bd);
+  border-left: 2px solid var(--_sh-n300);
+  display: grid;
+  gap: 0.4rem;
+}
+.sh-subitem {
+  background: var(--_sh-sec-bg);
+  border: 1px solid var(--_sh-bd);
+  border-radius: var(--_sh-item-r);
+  padding: 0.4rem 0.55rem;
+}
+.sh-subitem.sh-item-add {
+  border-style: dashed;
+  border-color: var(--_sh-pri);
+}
+.sh-subitem .sh-item-hd { margin-bottom: 0.2rem; }
+.sh-subitem-tag {
+  font-family: var(--sh-mono, var(--_mono));
+  font-size: 0.74rem;
+  color: var(--_sh-pri);
+}
+.sh-subitem .sh-editor textarea { min-height: 54px; }
+.sh-sub-add-wrap { display: flex; justify-content: flex-start; }
+
 /* Secciones con tarjeta */
 .sh-sec { border: 1px solid var(--_sh-bd); border-radius: var(--_sh-rad); background: var(--_sh-sec-bg); }
 .sh-sec-hd {

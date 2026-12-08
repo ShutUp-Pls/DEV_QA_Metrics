@@ -7,7 +7,7 @@
 
 import {
   state, mdInfoDe, descDe, parseMd, upsertNotaEnMd, upsertDocCampoEnMd, normalizeDocDisplay,
-  upsertHistoriaUsuarioEnMd, upsertAcInMd, testsPorCriterioAceptacion,
+  upsertHistoriaUsuarioEnMd, upsertAcInMd, upsertAcTestIndexInMd, testsPorCriterioAceptacion,
   aplicarAlcanceMetricas, metricaOculta, normalizarEntradas,
   editarAjusteMetrica, normalizarAjustes, agruparColumnasPorSeccion,
   listarCriteriosAceptacion, calcularSiguienteAcDisponible, calcularSiguienteSerieAc, slugifyTestSuffix,
@@ -683,6 +683,22 @@ export function renderCodeReportPanel({
       const meta = linked.length
         ? `(${linked.length} ${linked.length === 1 ? 'test' : 'tests'})`
         : '';
+      const subfields = (ac.tests || []).map(sub => {
+        const linkedTest = (R?.tests || []).find(item => mdInfoDe(item)?.id === sub.id) || null;
+        const linkedDoc = state.md.docs?.[sub.id] || null;
+        return {
+          id: `ac-item:${ac.num}:${sub.token}`,
+          title: `[${sub.token}]`,
+          meta: linkedTest ? linkedTest.name : (linkedDoc?.firmaImpl || ''),
+          value: sub.titulo || '',
+          emptyText: 'Sin descripción.',
+          placeholder: 'Descripción del caso...',
+          deletable: true,
+          deleteTitle: (linkedTest || linkedDoc)
+            ? `Eliminar [${sub.token}] junto con su caso de prueba asociado (${linkedTest?.name || sub.labelId})`
+            : `Eliminar [${sub.token}] de ${ac.label}`
+        };
+      });
       return {
         id: `ac:${ac.num}`,
         divider: idx === 0 ? `Criterios de Aceptación (${acs.length})` : '',
@@ -697,7 +713,15 @@ export function renderCodeReportPanel({
         deletable: true,
         deleteTitle: linked.length > 0
           ? `Eliminar ${ac.label} junto con ${linked.length === 1 ? 'su test asociado' : `sus ${linked.length} tests asociados`}`
-          : `Eliminar ${ac.label}`
+          : `Eliminar ${ac.label}`,
+        subfields,
+        addSubfield: {
+          label: `➕ Añadir [${ac.next.serialStr}]`,
+          title: `Añadir campo [${ac.next.serialStr}] bajo ${ac.label}`,
+          itemTitle: `[${ac.next.serialStr}]`,
+          placeholder: 'Descripción del caso...',
+          saveLabel: '💾 Guardar'
+        }
       };
     });
 
@@ -887,6 +911,28 @@ export async function anadirCriterioEnInforme(payload) {
   if (!pair && !state.md.raw) return;
 
   const isObj = payload && typeof payload === 'object';
+  if (isObj && String(payload.parentId || '').startsWith('ac:')) {
+    const acNum = Number(payload.parentId.slice('ac:'.length));
+    if (!Number.isInteger(acNum) || acNum < 1) return;
+    const nextInfo = calcularSiguienteSerieAc(acNum, state.report.data, state.md.raw);
+    state.md.raw = upsertAcTestIndexInMd(state.md.raw, {
+      acNum,
+      token: nextInfo.serialStr,
+      titulo: String(payload.value ?? payload.description ?? '').trim(),
+      overwrite: true,
+      usTitle: state.md.usTitle || state.registry.usTitle || (pair?.label ? `Documentación de Pruebas: ${pair.label}` : ''),
+      storyFields: state.md.storyFields || state.registry.storyFields,
+      ruta: state.md.ruta || state.registry.ruta || (pair?.pyStatus === 'ok' ? pair.pyPath : '')
+    });
+    parseMd(state.md.raw, undefined, { markClean: false });
+    state.registry.acs.clear();
+    for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
+    state.md.dirty = true;
+    syncStorySelectorOption();
+    await guardarMdActualizado();
+    return;
+  }
+
   const name = isObj ? String(payload.name ?? '').trim() : '';
   const description = isObj ? String(payload.description ?? payload.value ?? '').trim() : String(payload ?? '').trim();
   const nextNum = calcularSiguienteAcDisponible(state.report.data, state.md.raw);
@@ -901,6 +947,7 @@ export async function anadirCriterioEnInforme(payload) {
     ruta: state.md.ruta || state.registry.ruta || (pair?.pyStatus === 'ok' ? pair.pyPath : '')
   });
   parseMd(state.md.raw, undefined, { markClean: false });
+  state.registry.acs.clear();
   for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
   state.md.dirty = true;
   syncStorySelectorOption();
@@ -908,6 +955,33 @@ export async function anadirCriterioEnInforme(payload) {
 }
 
 export async function guardarDocCampoEnInforme(campo, rawVal, { name } = {}) {
+  const acItemMatch = String(campo || '').match(/^ac-item:(\d+):(\d+[a-z]?)$/i);
+  if (acItemMatch) {
+    const num = Number(acItemMatch[1]);
+    const token = acItemMatch[2].toLowerCase();
+    if (!Number.isInteger(num) || num < 1 || !token) return;
+    const pair = state.pairs.map.get(state.pairs.activeKey);
+    const cleanVal = String(rawVal ?? '').trim();
+    state.md.raw = upsertAcTestIndexInMd(state.md.raw, {
+      acNum: num,
+      token,
+      titulo: cleanVal,
+      overwrite: true,
+      usTitle: state.md.usTitle || state.registry.usTitle || (pair?.label ? `Documentación de Pruebas: ${pair.label}` : ''),
+      storyFields: state.md.storyFields || state.registry.storyFields,
+      ruta: state.md.ruta || state.registry.ruta || (pair?.pyStatus === 'ok' ? pair.pyPath : '')
+    });
+    parseMd(state.md.raw, undefined, { markClean: false });
+    state.registry.acs.clear();
+    for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
+    const itemId = `ac${num}_${token}`;
+    const regTest = state.registry.tests.get(itemId);
+    if (regTest) regTest.titulo = cleanVal || regTest.testName;
+    state.md.dirty = true;
+    await guardarMdActualizado();
+    return;
+  }
+
   if (String(campo || '').startsWith('ac:')) {
     const num = Number(campo.slice('ac:'.length));
     if (!Number.isInteger(num) || num < 1) return;

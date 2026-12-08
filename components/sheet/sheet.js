@@ -36,6 +36,7 @@ export class QaSheet extends HTMLElement {
     };
     this._editingField = null;
     this._addingField = false;
+    this._addingSubfieldParent = null;
     this._editingNote = false;
     this._tableCtrl = null;
     this._tableCollapseState = { sections: {}, inactive: {} };
@@ -157,14 +158,24 @@ export class QaSheet extends HTMLElement {
     if (resetEditors) {
       this._editingField = null;
       this._addingField = false;
+      this._addingSubfieldParent = null;
       this._editingNote = false;
       this.closeMenu();
     } else {
-      if (this._editingField && !this._data.fields?.some(f => f.id === this._editingField)) {
+      const hasFieldId = id => (this._data.fields || []).some(
+        f => f.id === id || (f.subfields || []).some(sf => sf.id === id)
+      );
+      if (this._editingField && !hasFieldId(this._editingField)) {
         this._editingField = null;
       }
       if (!this._data.addField) {
         this._addingField = false;
+      }
+      if (
+        this._addingSubfieldParent &&
+        !(this._data.fields || []).some(f => f.id === this._addingSubfieldParent && f.addSubfield)
+      ) {
+        this._addingSubfieldParent = null;
       }
     }
     this._render();
@@ -176,9 +187,12 @@ export class QaSheet extends HTMLElement {
   }
 
   closeEditors({ rerender = true, resetTable = false } = {}) {
-    const hadOpen = Boolean(this._editingField || this._addingField || this._editingNote);
+    const hadOpen = Boolean(
+      this._editingField || this._addingField || this._addingSubfieldParent || this._editingNote
+    );
     this._editingField = null;
     this._addingField = false;
+    this._addingSubfieldParent = null;
     this._editingNote = false;
     if (resetTable) this.resetTableState();
     this.closeMenu();
@@ -186,9 +200,12 @@ export class QaSheet extends HTMLElement {
   }
 
   closeInlineEditors({ rerender = false } = {}) {
-    const hadOpen = Boolean(this._editingField || this._addingField || this._editingNote);
+    const hadOpen = Boolean(
+      this._editingField || this._addingField || this._addingSubfieldParent || this._editingNote
+    );
     this._editingField = null;
     this._addingField = false;
+    this._addingSubfieldParent = null;
     this._editingNote = false;
     if (hadOpen && rerender) this._render();
   }
@@ -305,10 +322,110 @@ export class QaSheet extends HTMLElement {
           </div>`
         : `<div class="sh-item-body${val ? '' : ' empty'}">${val ? escapeHtml(val) : escapeHtml(f.emptyText || 'No especificado')}</div>`;
 
+      const subfields = Array.isArray(f.subfields) ? f.subfields : [];
+      const addSub = f.addSubfield || null;
+      let sublistHtml = '';
+      if (subfields.length || addSub) {
+        const subItemsHtml = subfields.map(sf => {
+          const isSubEditing = this._editingField === sf.id;
+          const subVal = String(sf.value ?? '');
+          const subEditable = sf.editable !== false;
+          const subEditBtn = subEditable
+            ? renderButton({
+                label: isSubEditing ? 'Cancelar' : '✏️ Editar',
+                variant: 'default',
+                size: 'xs',
+                theme,
+                className: 'sh-edit-btn',
+                dataset: { shAction: 'toggle-field', field: sf.id }
+              })
+            : '';
+          const subDelBtn = sf.deletable && !isSubEditing
+            ? renderButton({
+                label: sf.deleteLabel || '🗑️',
+                variant: 'danger',
+                size: 'xs',
+                theme,
+                disabled: Boolean(sf.deleteDisabled),
+                title: sf.deleteTitle || 'Eliminar elemento',
+                dataset: { shAction: 'delete-field', field: sf.id }
+              })
+            : '';
+          const subActions = (subEditBtn || subDelBtn)
+            ? `<div class="sh-row">${subEditBtn}${subDelBtn}</div>`
+            : '';
+          const subMeta = sf.meta ? `<span class="sh-item-meta">${escapeHtml(sf.meta)}</span>` : '';
+          const subBody = isSubEditing
+            ? `<div class="sh-editor">
+                <textarea data-ref="fieldArea" placeholder="${escapeHtml(sf.placeholder || '')}">${escapeHtml(subVal)}</textarea>
+                <div class="sh-row sh-editor-actions">
+                  ${renderButton({
+                    label: sf.saveLabel || '💾 Guardar',
+                    variant: 'primary',
+                    size: 'xs',
+                    theme,
+                    dataset: { shAction: 'save-field', field: sf.id }
+                  })}
+                </div>
+              </div>`
+            : `<div class="sh-item-body${subVal ? '' : ' empty'}">${subVal ? escapeHtml(subVal) : escapeHtml(sf.emptyText || 'Sin descripción.')}</div>`;
+
+          return `<div class="sh-subitem">
+            <div class="sh-item-hd"><div class="sh-item-title"><b class="sh-subitem-tag">${escapeHtml(sf.title || sf.id)}</b>${subMeta}</div>${subActions}</div>
+            ${subBody}
+          </div>`;
+        }).join('');
+
+        let subAddHtml = '';
+        if (addSub) {
+          if (this._addingSubfieldParent === f.id) {
+            subAddHtml = `<div class="sh-subitem sh-item-add">
+              <div class="sh-item-hd">
+                <b class="sh-subitem-tag">${escapeHtml(addSub.itemTitle || 'Nuevo elemento')}</b>
+                ${renderButton({
+                  label: 'Cancelar',
+                  variant: 'default',
+                  size: 'xs',
+                  theme,
+                  className: 'sh-edit-btn',
+                  dataset: { shAction: 'toggle-add-subfield', parent: f.id }
+                })}
+              </div>
+              <div class="sh-editor">
+                <textarea data-ref="addSubfieldArea" placeholder="${escapeHtml(addSub.placeholder || '')}"></textarea>
+                <div class="sh-row sh-editor-actions">
+                  ${renderButton({
+                    label: addSub.saveLabel || '💾 Guardar',
+                    variant: 'primary',
+                    size: 'xs',
+                    theme,
+                    dataset: { shAction: 'save-add-subfield', parent: f.id }
+                  })}
+                </div>
+              </div>
+            </div>`;
+          } else {
+            subAddHtml = `<div class="sh-sub-add-wrap">
+              ${renderButton({
+                label: addSub.label || '➕ Añadir',
+                variant: 'default',
+                size: 'xs',
+                theme,
+                title: addSub.title || '',
+                dataset: { shAction: 'toggle-add-subfield', parent: f.id }
+              })}
+            </div>`;
+          }
+        }
+
+        sublistHtml = `<div class="sh-sublist">${subItemsHtml}${subAddHtml}</div>`;
+      }
+
       const divHtml = f.divider ? `<div class="sh-group-sep">${escapeHtml(f.divider)}</div>` : '';
       return `${divHtml}<div class="sh-item">
         <div class="sh-item-hd"><div class="sh-item-title"><b>${escapeHtml(headingText)}</b>${metaHtml}</div>${actionsHtml}</div>
         ${bodyHtml}
+        ${sublistHtml}
       </div>`;
     }).join('');
 
@@ -514,7 +631,7 @@ export class QaSheet extends HTMLElement {
       if (!editor) return;
       if (e.key === 'Escape') {
         e.preventDefault();
-        editor.closest('.sh-item, .sh-sec')?.querySelector('[data-sh-action^="toggle-"]')?.click();
+        editor.closest('.sh-subitem, .sh-item, .sh-sec')?.querySelector('[data-sh-action^="toggle-"]')?.click();
       } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || e.target.matches('.sh-input'))) {
         e.preventDefault();
         editor.querySelector('[data-sh-action^="save-"]')?.click();
@@ -533,6 +650,7 @@ export class QaSheet extends HTMLElement {
         this._editingField = this._editingField === fieldId ? null : fieldId;
         if (this._editingField) {
           this._addingField = false;
+          this._addingSubfieldParent = null;
           this._editingNote = false;
         }
         this._callbacks.onFieldToggle?.({ fieldId, open: Boolean(this._editingField) });
@@ -568,6 +686,7 @@ export class QaSheet extends HTMLElement {
         this._addingField = !this._addingField;
         if (this._addingField) {
           this._editingField = null;
+          this._addingSubfieldParent = null;
           this._editingNote = false;
         }
         this._callbacks.onFieldToggle?.({ fieldId: '__add__', open: this._addingField });
@@ -598,6 +717,44 @@ export class QaSheet extends HTMLElement {
         return;
       }
 
+      if (action === 'toggle-add-subfield') {
+        const parentId = btn.dataset.parent || '';
+        this.closeMenu();
+        this._addingSubfieldParent = this._addingSubfieldParent === parentId ? null : parentId;
+        const open = Boolean(this._addingSubfieldParent);
+        if (open) {
+          this._editingField = null;
+          this._addingField = false;
+          this._editingNote = false;
+        }
+        this._callbacks.onFieldToggle?.({ fieldId: `__add__:${parentId}`, parentId, open });
+        this._emit('sheet-field-toggle', { fieldId: `__add__:${parentId}`, parentId, open });
+        this._render();
+        if (open) {
+          this._scroll.querySelector('[data-ref="addSubfieldArea"]')?.focus();
+        }
+        return;
+      }
+
+      if (action === 'save-add-subfield') {
+        const parentId = btn.dataset.parent || '';
+        const value = this._scroll.querySelector('[data-ref="addSubfieldArea"]')?.value ?? '';
+        const detail = { parentId, value };
+        btn.disabled = true;
+        this._addingSubfieldParent = null;
+        this._emit('sheet-field-add', detail);
+        try {
+          if (typeof this._callbacks.onFieldAdd === 'function') {
+            await this._callbacks.onFieldAdd(detail);
+          } else {
+            this._render();
+          }
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+        return;
+      }
+
       if (action === 'delete-field') {
         this.closeMenu();
         this._emit('sheet-field-delete', { fieldId });
@@ -613,6 +770,7 @@ export class QaSheet extends HTMLElement {
         if (this._editingNote) {
           this._editingField = null;
           this._addingField = false;
+          this._addingSubfieldParent = null;
         }
         this._callbacks.onNoteToggle?.({ open: this._editingNote });
         this._emit('sheet-note-toggle', { open: this._editingNote });

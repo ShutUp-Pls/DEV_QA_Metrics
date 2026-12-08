@@ -1539,7 +1539,7 @@ function upsertTestInAcEntry(acEntry, testEntry, { overwrite = true } = {}) {
     acEntry.tests[idx] = {
       ...prev,
       ...testEntry,
-      titulo: overwrite ? (testEntry.titulo || prev.titulo) : (prev.titulo || testEntry.titulo)
+      titulo: overwrite ? testEntry.titulo : (prev.titulo || testEntry.titulo)
     };
   } else {
     acEntry.tests.push(testEntry);
@@ -1811,6 +1811,9 @@ function detectSerialWidth(R = state.report.data, rawMd = state.md.raw) {
   Object.keys(state.md.docs || {}).forEach(collect);
   (R?.tests || []).forEach(t => collect(t.name));
   state.registry.tests.forEach(spec => collect(spec.id || spec.labelId));
+  for (const ac of parseAcGroupsFromMd(rawMd).values()) {
+    for (const item of (ac.tests || [])) collect(item.id || item.labelId);
+  }
   const re = /^###\s+\[(AC\d+[-_]\d+[a-z]?)\]/gim;
   let m;
   while ((m = re.exec(String(rawMd || ''))) !== null) collect(m[1]);
@@ -1833,6 +1836,8 @@ export function calcularSiguienteSerieAc(acNum, R = state.report.data, rawMd = s
   Object.keys(state.md.docs || {}).forEach(check);
   (R?.tests || []).forEach(t => check(t.name));
   state.registry.tests.forEach(spec => check(spec.id || spec.labelId));
+  const mdAc = parseAcGroupsFromMd(rawMd).get(num);
+  for (const item of (mdAc?.tests || [])) check(item.id || item.labelId);
   const re = /^###\s+\[(AC\d+[-_]\d+[a-z]?)\]/gim;
   let m;
   while ((m = re.exec(String(rawMd || ''))) !== null) check(m[1]);
@@ -1871,13 +1876,14 @@ export function listarCriteriosAceptacion(R = state.report.data, rawMd = state.m
         description,
         title: name || description,
         heading: MD_FORMAT.formatAcItem(num, { name, description }),
+        tests: regAc?.tests ? [...regAc.tests] : [],
         existsInMd: false
       });
     }
   };
 
   state.registry.acs.forEach((meta, num) => {
-    if (!acMap.has(num)) acMap.set(num, { ...meta, existsInMd: false });
+    if (!acMap.has(num)) acMap.set(num, { ...meta, tests: [...(meta.tests || [])], existsInMd: false });
   });
   Object.keys(state.md.docs || {}).forEach(k => {
     const p = parseAcSerial(k);
@@ -1890,7 +1896,13 @@ export function listarCriteriosAceptacion(R = state.report.data, rawMd = state.m
 
   return [...acMap.values()]
     .sort((a, b) => a.num - b.num)
-    .map(ac => ({ ...ac, next: calcularSiguienteSerieAc(ac.num, R, rawMd) }));
+    .map(ac => ({
+      ...ac,
+      tests: [...(ac.tests || [])].sort((x, y) =>
+        (x.serial - y.serial) || String(x.letter || '').localeCompare(String(y.letter || ''))
+      ),
+      next: calcularSiguienteSerieAc(ac.num, R, rawMd)
+    }));
 }
 
 function registryKeyFor(spec) {
