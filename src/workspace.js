@@ -28,6 +28,10 @@ export function initWorkspace(hooks = {}) {
       if (check.restored) {
         state.md.raw = check.content;
         parseMd(state.md.raw, undefined, { markClean: false });
+        state.registry.usStory = state.md.usStory;
+        state.registry.storyFields = { ...state.md.storyFields };
+        state.registry.acs.clear();
+        for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
         aplicarAlcanceMetricas();
       }
       return check;

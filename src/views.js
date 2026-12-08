@@ -572,11 +572,9 @@ export function metricsTableSpec(t, R = state.report.data) {
  */
 export function sincronizarVistaDesdeMd() {
   parseMd(state.md.raw, undefined, { markClean: false });
-  const usedAcNums = new Set([...state.registry.tests.values()].map(s => s.acNum).filter(Boolean));
-  const mdAcMap = new Map(state.md.acs.map(a => [a.num, a]));
-  for (const num of [...state.registry.acs.keys()]) {
-    if (!mdAcMap.has(num) && !usedAcNums.has(num)) state.registry.acs.delete(num);
-  }
+  state.registry.usStory = state.md.usStory;
+  state.registry.storyFields = { ...state.md.storyFields };
+  state.registry.acs.clear();
   for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
 
   if (!state.report.data) return;
