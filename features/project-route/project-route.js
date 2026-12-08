@@ -239,18 +239,17 @@ export const PROJECT_FORMATS = Object.freeze({
  * Guardián de integridad del `.csv`: permite archivos en blanco (sin ejecuciones aún)
  * y solo restaura la plantilla si un archivo con contenido perdió la cabecera mínima.
  */
-export function ensureCsvIntegrity(rawCsv, { delim = ',' } = {}) {
+export function ensureCsvIntegrity(rawCsv) {
   const text = String(rawCsv || '');
   const clean = text.replace(/^\uFEFF/, '');
   const firstLine = clean.split(/\r?\n/).find(l => l.trim() !== '') || '';
   if (!firstLine) {
     return { content: text, restored: false, reason: '' };
   }
-  const detectedDelim = firstLine.split(';').length > firstLine.split(',').length ? ';' : ',';
-  const headers = parseCsvLineSimple(firstLine, detectedDelim).map(h => h.trim().toLowerCase());
+  const headers = parseCsvLineSimple(firstLine).map(h => h.trim().toLowerCase());
   const hasRequired = CSV_FORMAT.requiredColumns.every(col => headers.includes(col));
   if (!hasRequired) {
-    return { content: CSV_FORMAT.buildDefaultTemplate(delim), restored: true, reason: 'cabecera CSV inválida' };
+    return { content: CSV_FORMAT.buildDefaultTemplate(), restored: true, reason: 'cabecera CSV inválida' };
   }
   return { content: text, restored: false, reason: '' };
 }
@@ -299,12 +298,11 @@ function collectStorySignals(text, storyIds, storyNums) {
   if (!src) return;
 
   let m;
-  const codeRe = /(?:^|[^a-z0-9])(us|hu)[-_ ]?0*(\d+)(?=[^a-z0-9]|$)/gi;
+  const codeRe = /(?:^|[^a-z0-9])us[-_ ]?0*(\d+)(?=[^a-z0-9]|$)/gi;
   while ((m = codeRe.exec(src)) !== null) {
-    const kind = m[1].toLowerCase();
-    const num = String(parseInt(m[2], 10));
+    const num = String(parseInt(m[1], 10));
     if (!num || num === 'NaN') continue;
-    storyIds.add(`${kind}:${num}`);
+    storyIds.add(`us:${num}`);
     storyIds.add(`story:${num}`);
     storyNums.add(num);
   }
@@ -359,9 +357,7 @@ function inspectCsvFormat(text, relPath = '', { strictDiscovery = true } = {}) {
     };
   }
 
-  const firstLine = lines[0];
-  const delim = firstLine.split(';').length > firstLine.split(',').length ? ';' : ',';
-  const headers = parseCsvLineSimple(firstLine, delim).map(h => h.trim().toLowerCase());
+  const headers = parseCsvLineSimple(lines[0]).map(h => h.trim().toLowerCase());
 
   if (!CSV_FORMAT.requiredColumns.every(c => headers.includes(c))) return null;
   if (!CSV_FORMAT.indicatorColumns.some(c => headers.includes(c))) return null;
@@ -379,7 +375,7 @@ function inspectCsvFormat(text, relPath = '', { strictDiscovery = true } = {}) {
   const storyNums = new Set();
 
   for (let i = 1; i < lines.length; i++) {
-    const cols = parseCsvLineSimple(lines[i], delim);
+    const cols = parseCsvLineSimple(lines[i]);
     if (testCol >= 0 && cols[testCol]) {
       addTestNameSignal(cols[testCol], testNames, acIds);
     }
@@ -566,7 +562,10 @@ async function getFileHandleByRelPath(rootDirHandle, relPath) {
   const clean = normalizeRelPath(relPath);
   if (!clean) return null;
 
-  const tryParts = async parts => {
+  const parts = clean.split('/').filter(Boolean);
+  if (!parts.length) return null;
+
+  try {
     let dir = rootDirHandle;
     for (let i = 0; i < parts.length - 1; i++) {
       dir = await dir.getDirectoryHandle(parts[i]);
@@ -576,17 +575,7 @@ async function getFileHandleByRelPath(rootDirHandle, relPath) {
     const norm = parts.join('/');
     const folder = parts.slice(0, -1).join('/');
     return { handle, dirHandle: dir, relPath: norm, folder, name };
-  };
-
-  const parts = clean.split('/').filter(Boolean);
-  if (!parts.length) return null;
-
-  try {
-    return await tryParts(parts);
   } catch (_) {
-    if (parts.length > 1 && parts[0].toLowerCase() === rootDirHandle.name.toLowerCase()) {
-      try { return await tryParts(parts.slice(1)); } catch (_) {}
-    }
     return null;
   }
 }
@@ -616,26 +605,15 @@ async function deleteFileByRelPath(rootDirHandle, relPath) {
   const parts = clean.split('/').filter(Boolean);
   if (!parts.length) return false;
 
-  const tryDelete = async segs => {
-    let dir = rootDirHandle;
-    for (let i = 0; i < segs.length - 1; i++) {
-      dir = await dir.getDirectoryHandle(segs[i]);
-    }
-    if (!await ensurePermission(dir, true)) {
-      throw new Error(`Sin permiso de escritura en ${segs.slice(0, -1).join('/') || '/'}`);
-    }
-    await dir.removeEntry(segs[segs.length - 1]);
-    return true;
-  };
-
-  try {
-    return await tryDelete(parts);
-  } catch (e) {
-    if (parts.length > 1 && parts[0].toLowerCase() === rootDirHandle.name.toLowerCase()) {
-      return await tryDelete(parts.slice(1));
-    }
-    throw e;
+  let dir = rootDirHandle;
+  for (let i = 0; i < parts.length - 1; i++) {
+    dir = await dir.getDirectoryHandle(parts[i]);
   }
+  if (!await ensurePermission(dir, true)) {
+    throw new Error(`Sin permiso de escritura en ${parts.slice(0, -1).join('/') || '/'}`);
+  }
+  await dir.removeEntry(parts[parts.length - 1]);
+  return true;
 }
 
 async function listProjectDirectories(rootDirHandle, maxDepth = SCAN_MAX_DEPTH) {
@@ -769,15 +747,14 @@ function stripRedundantDocPrefix(rawTitle) {
 
 function buildStoryLabel(story) {
   const num = story.storyNum;
-  const prefersHu = num && story.meta.storyIds.has(`hu:${num}`) && !story.meta.storyIds.has(`us:${num}`);
-  const code = num ? `${prefersHu ? 'HU' : 'US'}-${String(num).padStart(2, '0')}` : '';
+  const code = num ? `US-${String(num).padStart(2, '0')}` : '';
 
   const strippedTitle = stripRedundantDocPrefix(story.md?.meta?.title);
   const normTitle = normalizeTextKey(strippedTitle);
   const cleanTitle = strippedTitle && !GENERIC_MD_TITLES.has(normTitle) ? strippedTitle : '';
 
   if (code && cleanTitle) {
-    const hasCodeInTitle = new RegExp(`(?:us|hu)[-_ ]?0*${num}\\b`, 'i').test(cleanTitle);
+    const hasCodeInTitle = new RegExp(`us[-_ ]?0*${num}\\b`, 'i').test(cleanTitle);
     const full = hasCodeInTitle ? cleanTitle : `${code}: ${cleanTitle}`;
     return full.length > 68 ? full.slice(0, 65).trimEnd() + '…' : full;
   }

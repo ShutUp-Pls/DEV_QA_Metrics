@@ -1034,25 +1034,12 @@ export async function actualizarAjusteMetrica(col, payload = null) {
   if (!validated.ok) return validated.error;
 
   const { params: cleanParams, reason: cleanReason } = validated;
-  chartEditCols.delete(col);
   const info = mdInfoDe(t);
-
-  // Fallback en memoria si el test no tiene ID tipo ACx_yyy
   if (!info) {
-    const key = `${t.name}::${col}`;
-    if (cleanParams) {
-      state.ui.sessionAjustes.set(key, { ...cleanParams, reason: cleanReason });
-      showToast('Ajuste aplicado en sesión (el test no tiene ID ACx_yyy para guardar en .md).', 'warn');
-    } else {
-      state.ui.sessionAjustes.delete(key);
-      showToast('Parámetros restablecidos al valor por defecto.', 'ok');
-    }
-    aplicarAlcanceMetricas();
-    render();
-    refrescarListaTests(true, true);
-    drawGlobalCharts();
-    return true;
+    showToast('El test no tiene ID tipo ACx_yyy en su nombre.', 'warn');
+    return false;
   }
+  chartEditCols.delete(col);
 
   const { id, labelId } = info;
   const doc = (state.md.docs[id] ||= {});

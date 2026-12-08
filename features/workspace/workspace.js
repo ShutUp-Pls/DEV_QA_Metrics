@@ -123,18 +123,6 @@ export function locatePythonTest(content, funcNames) {
     if (idx >= 0) { defLine = idx; matchedName = fn; break; }
   }
 
-  if (defLine < 0) {
-    const idMatch = funcNames.join(' ').match(/(ac\d+_\d+[a-z]?)(?=_|$|\s)/i);
-    if (idMatch) {
-      const re = new RegExp(`^[ \\t]*(?:async\\s+)?def\\s+(test_[^(\\s]*${escapeRegExp(idMatch[1])}[^(\\s]*)\\s*\\(`, 'i');
-      const idx = lines.findIndex(l => re.test(l));
-      if (idx >= 0) {
-        defLine = idx;
-        matchedName = lines[idx].match(re)[1];
-      }
-    }
-  }
-
   if (defLine < 0) return null;
 
   const baseIndent = indentLen(lines[defLine]);
@@ -496,9 +484,8 @@ export function ensurePythonTestsIntegrity(
 
     if (validStoryMarker) {
       const hasModMark = fileHasModuleMarker(out, validStoryMarker);
-      const hasPerTestMark = new RegExp(`@pytest\\.mark\\.${escapeRegExp(validStoryMarker)}\\b`, 'i').test(out);
       const hasBrokenMark = /^[ \t]*pytestmark[ \t]*=[ \t]*(?:pytest\.mark\.?[ \t]*|[ \t]*)$/m.test(out);
-      if (hasBrokenMark || (!hasModMark && !hasPerTestMark)) {
+      if (hasBrokenMark || !hasModMark) {
         out = insertModulePytestMark(out, validStoryMarker);
         restored = true;
         reasons.push(`pytestmark (${validStoryMarker})`);
@@ -506,7 +493,7 @@ export function ensurePythonTestsIntegrity(
     }
   }
 
-  // 2) Restaurar cada test protegido (nombre, firma, cuerpo y marker)
+  // 2) Restaurar cada test protegido (firma y cuerpo)
   const orderedSpecs = [...validSpecs].sort((a, b) =>
     ((a.acNum || 0) - (b.acNum || 0)) ||
     ((a.serial || 0) - (b.serial || 0)) ||
@@ -515,18 +502,14 @@ export function ensurePythonTestsIntegrity(
 
   for (const spec of orderedSpecs) {
     const range = locatePythonTest(out, [spec.testName]);
-    const specMarker = String(spec.usMarker || validStoryMarker || '').trim().replace(/^@pytest\.mark\./i, '');
-    const validMarker = /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(specMarker) ? specMarker : '';
-    const hasModMark = Boolean(validMarker && fileHasModuleMarker(out, validMarker));
 
     if (!range) {
       const fallbackBlock = [
-        ...(validMarker && !hasModMark ? [`@pytest.mark.${validMarker}`] : []),
         `def ${spec.testName}():`,
         `    pytest.skip("Pendiente de implementación")`
       ].join('\n');
       const block = typeof buildDefaultBlock === 'function'
-        ? buildDefaultBlock(spec, { omitMarker: hasModMark })
+        ? buildDefaultBlock(spec)
         : fallbackBlock;
       out = out.trim() ? `${out.trimEnd()}\n\n\n${block}\n` : `${block}\n`;
       needsPytestImport = true;
@@ -539,14 +522,6 @@ export function ensurePythonTestsIntegrity(
     const baseIndent = indentLen(lines[range.defLine]);
     const indentStr = ' '.repeat(baseIndent);
     let mutated = false;
-
-    if (range.name !== spec.testName) {
-      lines[range.defLine] = lines[range.defLine].replace(
-        /^([ \t]*(?:async\s+)?def\s+)[a-zA-Z0-9_]+/,
-        `$1${spec.testName}`
-      );
-      mutated = true;
-    }
 
     const hdr = inspectDefHeader(lines, range.defLine, range.endLine);
     if (hdr.unclosedParens) {
@@ -564,16 +539,6 @@ export function ensurePythonTestsIntegrity(
       lines.splice(fixedHeaderEnd + 1, 0, `${indentStr}    pytest.skip("Pendiente de implementación")`);
       needsPytestImport = true;
       mutated = true;
-    }
-
-    if (validMarker && !hasModMark) {
-      const decBlock = lines.slice(range.startLine, range.defLine).join('\n');
-      const markerRe = new RegExp(`@pytest\\.mark\\.${escapeRegExp(validMarker)}\\b`, 'i');
-      if (!markerRe.test(decBlock)) {
-        lines.splice(range.defLine, 0, `${indentStr}@pytest.mark.${validMarker}`);
-        needsPytestImport = true;
-        mutated = true;
-      }
     }
 
     if (mutated) {
@@ -604,23 +569,16 @@ async function getFileHandleByPath(rootDirHandle, relPath) {
   const clean = normalizeRelPath(relPath);
   if (!clean) return null;
 
-  const trySegments = async parts => {
+  const parts = clean.split('/').filter(Boolean);
+  if (!parts.length) return null;
+
+  try {
     let dir = rootDirHandle;
     for (let i = 0; i < parts.length - 1; i++) {
       dir = await dir.getDirectoryHandle(parts[i]);
     }
     return await dir.getFileHandle(parts[parts.length - 1]);
-  };
-
-  const parts = clean.split('/').filter(Boolean);
-  if (!parts.length) return null;
-
-  try {
-    return await trySegments(parts);
   } catch (_) {
-    if (parts.length > 1 && parts[0].toLowerCase() === rootDirHandle.name.toLowerCase()) {
-      try { return await trySegments(parts.slice(1)); } catch (_) {}
-    }
     return null;
   }
 }

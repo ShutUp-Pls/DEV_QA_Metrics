@@ -209,9 +209,7 @@ async function analizarParCsv(pair) {
 
   const parsed = await parseCsvAsync(csvText);
   const fields = parsed.meta?.fields || [];
-  const hasGitCol = fields.includes('git_version')
-    || (parsed.data.length > 0 && ('git_version' in parsed.data[0]));
-  if (!hasGitCol) {
+  if (!fields.includes('git_version')) {
     throw new Error('El CSV no tiene la columna git_version.');
   }
   return analyze(parsed.data);

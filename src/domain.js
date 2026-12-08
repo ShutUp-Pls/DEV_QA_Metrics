@@ -59,7 +59,6 @@ export const state = {
   ui: {
     tab: 'resumen',
     refMode: 'mediana',
-    sessionAjustes: new Map(),
     testIdx: 0
   }
 };
@@ -622,12 +621,12 @@ const serializarEntradas = es => es.map(e => {
 /** Texto de una sección normalizado (una entrada por línea, sin "Ninguna."). */
 export const normalizarEntradas = texto => serializarEntradas(parseEntradasMetrica(texto));
 
-const AJUSTE_KEY_ALIASES = {
-  obj: 'target', objetivo: 'target', target: 'target',
-  max: 'max', maximo: 'max', hmax: 'max',
-  min: 'min', minimo: 'min', hmin: 'min',
-  ok: 'ok', ideal: 'ok',
-  risk: 'risk', riesgo: 'risk'
+const AJUSTE_KEYS = {
+  obj: 'target',
+  max: 'max',
+  min: 'min',
+  ok: 'ok',
+  risk: 'risk'
 };
 
 const AJUSTE_SERIAL_ORDER = [
@@ -663,9 +662,9 @@ export function parseAjustesMetrica(texto) {
 
     const params = {};
     for (const token of paramsPart.split(/[,;]+/)) {
-      const kv = token.trim().match(/^([a-zA-ZáéíóúÁÉÍÓÚ_]+)\s*=\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)$/);
+      const kv = token.trim().match(/^([a-zA-Z]+)\s*=\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)$/);
       if (!kv) continue;
-      const key = AJUSTE_KEY_ALIASES[normMetrica(kv[1])];
+      const key = AJUSTE_KEYS[kv[1].toLowerCase()];
       const val = Number(kv[2]);
       if (key && Number.isFinite(val)) params[key] = val;
     }
@@ -709,11 +708,6 @@ export function ajustesDe(t, cols) {
           rank.set(c, r);
         }
       }
-    }
-  } else if (!info && t?.name) {
-    for (const c of cols) {
-      const sess = state.ui.sessionAjustes.get(`${t.name}::${c}`);
-      if (sess) out.set(c, { ...sess });
     }
   }
   return out;
@@ -2050,23 +2044,17 @@ export function buildDefaultMdCaseBlock(spec, { globalRuta = state.md.ruta || st
 }
 
 /** Construye la plantilla mínima por defecto de una función de prueba para el `.py`. */
-export function buildDefaultPyTestBlock(spec, { omitMarker = false } = {}) {
+export function buildDefaultPyTestBlock(spec) {
   const testName = String(spec.testName || '').trim();
   const labelId = spec.labelId || '';
   const titulo = String(spec.titulo || testName).replace(/"""/g, "'''").trim();
-  const marker = omitMarker ? '' : String(spec.usMarker || '').trim().replace(/^@pytest\.mark\./i, '');
   const doc = labelId ? `[${labelId}] ${titulo}` : titulo;
 
-  const lines = [];
-  if (marker && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(marker)) {
-    lines.push(`@pytest.mark.${marker}`);
-  }
-  lines.push(
+  return [
     `def ${testName}():`,
     `    """${doc}."""`,
     `    pytest.skip("Pendiente de implementación")`
-  );
-  return lines.join('\n');
+  ].join('\n');
 }
 
 function buildDefaultMdDocumentHeader({ usTitle = '', storyFields = null, ruta = '', acs = [] } = {}) {
@@ -2255,10 +2243,8 @@ export function removeTestFromCsvText(csvText, testName) {
 
   const hasBom = rawText.startsWith('\uFEFF');
   const body = hasBom ? rawText.slice(1) : rawText;
-  const firstLine = body.split(/\r?\n/, 1)[0] || '';
-  const delim = (firstLine.split(';').length > firstLine.split(',').length) ? ';' : ',';
 
-  const records = splitCsvRecordsPreservingRaw(body, delim);
+  const records = splitCsvRecordsPreservingRaw(body, ',');
   if (!records.length) return { content: rawText, removedCount: 0 };
 
   const headerLow = records[0].fields.map(h => h.trim().toLowerCase());
@@ -2582,7 +2568,7 @@ export function inferUsMarker(preferredTest = null) {
     state.pairs.activeKey
   ];
   for (const src of sources) {
-    const m = String(src || '').match(/(?:us|hu)[-_ ]?(\d+)/i);
+    const m = String(src || '').match(/us[-_ ]?(\d+)/i);
     if (m) return `us${m[1].padStart(2, '0')}`;
   }
   return '';
@@ -2603,32 +2589,14 @@ export function splitTitleParentheses(titulo) {
 
 /** Ruta `.py` activa de la historia, obtenida exclusivamente desde la feature `project-route`. */
 export function getActivePyRoute() {
-  const fromFeature = getProjectRouteActivePy();
-  if (fromFeature && (!state.pairs.activeKey || !fromFeature.storyKey || fromFeature.storyKey === state.pairs.activeKey)) {
-    return fromFeature;
-  }
-  const pair = state.pairs.map.get(state.pairs.activeKey) || getProjectRouteActiveStory() || null;
-  if (!pair) {
-    return {
-      storyKey: '',
-      path: '',
-      rawPath: '',
-      name: '',
-      handle: null,
-      status: 'missing',
-      reason: 'No hay una historia seleccionada.'
-    };
-  }
-  const rawPath = normalizeRelPath(pair.pyPath || '');
-  const ok = pair.pyStatus === 'ok' && Boolean(rawPath);
-  return {
-    storyKey: pair.key || '',
-    path: ok ? rawPath : '',
-    rawPath,
-    name: ok ? (pair.pyName || rawPath.split('/').pop() || '') : '',
-    handle: ok ? (pair.pyHandle || null) : null,
-    status: pair.pyStatus || 'missing',
-    reason: pair.pyReason || 'Sin archivo .py seleccionado en la barra de rutas del proyecto.'
+  return getProjectRouteActivePy() || {
+    storyKey: '',
+    path: '',
+    rawPath: '',
+    name: '',
+    handle: null,
+    status: 'missing',
+    reason: 'No hay una historia seleccionada.'
   };
 }
 
@@ -2827,7 +2795,7 @@ export function validarAjusteMetrica(m, payload = null) {
  * 5 · Creación y saneamiento estricto de nuevas Historias de Usuario
  * ══════════════════════════════════════════════════════════════════════ */
 
-/** Limpia el nombre de una historia eliminando caracteres problemáticos y prefijos US/HU duplicados. */
+/** Limpia el nombre de una historia eliminando caracteres problemáticos y prefijos US duplicados. */
 export function sanitizeStoryName(rawName) {
   let clean = String(rawName ?? '')
     .replace(/[\r\n\t]+/g, ' ')
@@ -2835,7 +2803,7 @@ export function sanitizeStoryName(rawName) {
     .replace(/\s+/g, ' ')
     .trim();
   clean = clean.replace(
-    /^(?:(?:historia(?:\s+de\s+usuario)?|user\s+story|us|hu)\s*[-_#°º.]*\s*\d+\s*[:\-–—.]?\s*)+/i,
+    /^(?:(?:historia(?:\s+de\s+usuario)?|user\s+story|us)\s*[-_#°º.]*\s*\d+\s*[:\-–—.]?\s*)+/i,
     ''
   ).trim();
   return clean.slice(0, 100);
