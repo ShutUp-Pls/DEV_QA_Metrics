@@ -18,6 +18,8 @@ RAMA_FALLBACK="${RAMA:-main}"
 DIRECTORIO_SRC="${DIRECTORIO_SRC:-docs/tests}"
 
 RAMA_FORZADA=""
+CSV_OBJETIVO=""
+CSV_DEST_REL=""
 RESTAURAR_CSV=0
 FORZAR=0
 SOLO_VER=0
@@ -26,6 +28,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --repo) [[ $# -ge 2 ]] || { echo "Falta el valor para --repo" >&2; exit 1; }; REPO="$2"; shift 2 ;;
     --rama) [[ $# -ge 2 ]] || { echo "Falta el valor para --rama" >&2; exit 1; }; RAMA_FORZADA="$2"; shift 2 ;;
+    --csv) [[ $# -ge 2 ]] || { echo "Falta el valor para --csv" >&2; exit 1; }; CSV_OBJETIVO="$2"; shift 2 ;;
     --restaurar-csv) RESTAURAR_CSV=1; shift ;;
     --forzar) FORZAR=1; shift ;;
     --solo-ver|--dry-run) SOLO_VER=1; shift ;;
@@ -59,15 +62,29 @@ if [[ -f "$STATE_FILE" ]]; then
   STATE_FOUND=1
   while IFS='=' read -r k v; do
     case "$k" in
-      PID)       STATE_PID="$v" ;;
-      ORIG_REF)  ORIG_REF="$v" ;;
-      RAMA)      [[ -n "$v" ]] && RAMA_FALLBACK="$v" ;;
-      STASHED)   STASHED="$v" ;;
-      STASH_MSG) STASH_MSG="$v" ;;
-      SALIDA)    SALIDA="$v" ;;
-      VENV_REL)  VENV_REL="$v" ;;
+      PID)            STATE_PID="$v" ;;
+      ORIG_REF)       ORIG_REF="$v" ;;
+      RAMA)           [[ -n "$v" ]] && RAMA_FALLBACK="$v" ;;
+      STASHED)        STASHED="$v" ;;
+      STASH_MSG)      STASH_MSG="$v" ;;
+      SALIDA)         SALIDA="$v" ;;
+      VENV_REL)       VENV_REL="$v" ;;
+      DIRECTORIO_SRC) [[ -n "$v" ]] && DIRECTORIO_SRC="$v" ;;
+      CSV_DEST_REL)   [[ -n "$v" ]] && CSV_DEST_REL="$v" ;;
     esac
   done < "$STATE_FILE"
+fi
+
+if [[ -n "$CSV_OBJETIVO" ]]; then
+  CSV_OBJETIVO="${CSV_OBJETIVO//\\//}"
+  while [[ "$CSV_OBJETIVO" == ./* ]]; do CSV_OBJETIVO="${CSV_OBJETIVO#./}"; done
+  CSV_OBJETIVO="${CSV_OBJETIVO#/}"
+  if [[ "$CSV_OBJETIVO" == */* ]]; then
+    CSV_DEST_REL="$CSV_OBJETIVO"
+    DIRECTORIO_SRC="${CSV_OBJETIVO%/*}"
+  else
+    CSV_DEST_REL="$DIRECTORIO_SRC/$CSV_OBJETIVO"
+  fi
 fi
 
 # Evitar interferir con una corrida activa de pytest_history_oev.sh
@@ -378,6 +395,13 @@ else
 fi
 
 # 6) Respaldo de CSVs: restaurar solo faltantes (o todos con --restaurar-csv)
+if [[ -n "$SALIDA" && -n "$CSV_DEST_REL" && -f "$SALIDA/respaldo_original/$CSV_DEST_REL" ]]; then
+  if (( RESTAURAR_CSV == 1 )) || [[ ! -f "$CSV_DEST_REL" ]]; then
+    mkdir -p "$(dirname "$CSV_DEST_REL")"
+    cp -a "$SALIDA/respaldo_original/$CSV_DEST_REL" "$CSV_DEST_REL"
+    echo ">> CSV restaurado desde respaldo: $CSV_DEST_REL"
+  fi
+fi
 if [[ -n "$SALIDA" && -d "$SALIDA/respaldo_original/$DIRECTORIO_SRC" ]]; then
   shopt -s nullglob
   for csv_bak in "$SALIDA/respaldo_original/$DIRECTORIO_SRC/"*.csv; do

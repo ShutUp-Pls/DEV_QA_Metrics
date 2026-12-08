@@ -1066,19 +1066,52 @@ async function scanProjectFilesByFormat(rootDirHandle) {
   return { csvFiles, mdFiles, pyFiles, pairs, formats: PROJECT_FORMATS };
 }
 
-function buildActivePyRoute(story) {
+function buildActiveFileRoute(story, ext) {
   if (!story) return null;
-  const rawPath = normalizeRelPath(story.pyPath || '');
-  const ok = story.pyStatus === 'ok' && Boolean(rawPath);
+  const rawPath = normalizeRelPath(story[`${ext}Path`] || '');
+  const ok = story[`${ext}Status`] === 'ok' && Boolean(rawPath);
   return Object.freeze({
     storyKey: story.key || '',
+    ext,
     path: ok ? rawPath : '',
     rawPath,
-    name: ok ? (story.pyName || rawPath.split('/').pop() || '') : '',
-    handle: ok ? (story.pyHandle || null) : null,
-    status: story.pyStatus || 'missing',
-    reason: story.pyReason || 'Sin archivo .py'
+    name: ok ? (story[`${ext}Name`] || rawPath.split('/').pop() || '') : '',
+    handle: ok ? (story[`${ext}Handle`] || null) : null,
+    status: story[`${ext}Status`] || 'missing',
+    reason: story[`${ext}Reason`] || `Sin archivo .${ext}`
   });
+}
+
+function buildActiveRoutesPatch(story) {
+  return {
+    activeCsvRoute: buildActiveFileRoute(story, 'csv'),
+    activeMdRoute: buildActiveFileRoute(story, 'md'),
+    activePyRoute: buildActiveFileRoute(story, 'py')
+  };
+}
+
+async function fetchGitCommits(dirHandle, explicitPath = '', branch = '') {
+  const empty = { isGitRepo: false, branch: '', currentBranch: '', branches: [], commits: [] };
+  const targetPath = cleanInputPath(explicitPath || dirHandle?.fullPath || '');
+  if (!dirHandle?.isServerHandle || !targetPath) return empty;
+
+  try {
+    const qs = new URLSearchParams({ path: targetPath });
+    if (String(branch || '').trim()) qs.set('branch', String(branch).trim());
+    const resp = await fetch(`/api/git/commits?${qs.toString()}`, { cache: 'no-store' });
+    if (!resp.ok) return empty;
+    const data = await resp.json();
+    if (!data?.ok) return empty;
+    return {
+      isGitRepo: Boolean(data.isGitRepo),
+      branch: String(data.branch || '').trim(),
+      currentBranch: String(data.currentBranch || '').trim(),
+      branches: Array.isArray(data.branches) ? data.branches : [],
+      commits: Array.isArray(data.commits) ? data.commits : []
+    };
+  } catch (_) {
+    return empty;
+  }
 }
 
 registerFeatureState(FEATURE_NAME, {
@@ -1170,6 +1203,10 @@ export class QaProjectRoute extends HTMLElement {
     this._stories = [];
     this._activeStoryKey = '';
     this._storyOverrides = new Map();
+    this._commits = [];
+    this._gitBranch = '';
+    this._gitBranches = [];
+    this._isGitRepo = false;
 
     const root = this.attachShadow({ mode: 'open' });
     this._styles = createStyleManager(root, CSS_URL);
@@ -1439,6 +1476,10 @@ export class QaProjectRoute extends HTMLElement {
     this._stories = [];
     this._activeStoryKey = '';
     this._storyOverrides.clear();
+    this._commits = [];
+    this._gitBranch = '';
+    this._gitBranches = [];
+    this._isGitRepo = false;
 
     this._hideBanner();
     if (clearInput) this._input.value = '';
@@ -1458,7 +1499,11 @@ export class QaProjectRoute extends HTMLElement {
       pyFiles: [],
       pairs: [],
       activeStoryKey: '',
-      activePyRoute: null,
+      ...buildActiveRoutesPatch(null),
+      commits: [],
+      gitBranch: '',
+      gitBranches: [],
+      isGitRepo: false,
       formats: PROJECT_FORMATS
     });
     this._renderUI();
@@ -1468,25 +1513,60 @@ export class QaProjectRoute extends HTMLElement {
     }
   }
 
-  /** Re-escanea por formato los archivos .csv, .md y .py del proyecto conectado y actualiza el estado global. */
-  async rescanFiles({ preserveActiveKey = this._activeStoryKey } = {}) {
+  /** Recarga desde .git la lista de commits del proyecto conectado (para la rama actual o la indicada). */
+  async loadGitCommits(branch = this._gitBranch) {
+    if (!this._dirHandle) {
+      this._commits = [];
+      this._gitBranch = '';
+      this._gitBranches = [];
+      this._isGitRepo = false;
+      this._publishState({ commits: [], gitBranch: '', gitBranches: [], isGitRepo: false });
+      return { isGitRepo: false, branch: '', currentBranch: '', branches: [], commits: [] };
+    }
+    const git = await fetchGitCommits(this._dirHandle, this._fullPath, branch);
+    this._commits = git.commits;
+    this._gitBranch = git.branch;
+    this._gitBranches = git.branches;
+    this._isGitRepo = git.isGitRepo;
+    this._publishState({
+      commits: git.commits,
+      gitBranch: git.branch,
+      gitBranches: git.branches,
+      isGitRepo: git.isGitRepo
+    });
+    return git;
+  }
+
+  /** Re-escanea por formato los archivos .csv, .md y .py y los commits .git del proyecto conectado. */
+  async rescanFiles({ preserveActiveKey = this._activeStoryKey, branch = this._gitBranch } = {}) {
     if (!this._dirHandle) {
       return {
         csvFiles: [],
         mdFiles: [],
         pyFiles: [],
         pairs: [],
+        commits: [],
+        gitBranch: '',
+        gitBranches: [],
+        isGitRepo: false,
         activeStoryKey: '',
         formats: PROJECT_FORMATS
       };
     }
-    const scan = await scanProjectFilesByFormat(this._dirHandle);
+    const [scan, git] = await Promise.all([
+      scanProjectFilesByFormat(this._dirHandle),
+      fetchGitCommits(this._dirHandle, this._fullPath, branch)
+    ]);
     await this._applyStoredOverrides(scan.pairs);
 
     this._csvFiles = scan.csvFiles;
     this._mdFiles = scan.mdFiles;
     this._pyFiles = scan.pyFiles;
     this._stories = scan.pairs;
+    this._commits = git.commits;
+    this._gitBranch = git.branch;
+    this._gitBranches = git.branches;
+    this._isGitRepo = git.isGitRepo;
     this._activeStoryKey = scan.pairs.some(s => s.key === preserveActiveKey)
       ? preserveActiveKey
       : (scan.pairs[0]?.key || '');
@@ -1498,10 +1578,21 @@ export class QaProjectRoute extends HTMLElement {
       pyFiles: scan.pyFiles,
       pairs: scan.pairs,
       activeStoryKey: this._activeStoryKey,
-      activePyRoute: buildActivePyRoute(this.getActiveStory()),
+      ...buildActiveRoutesPatch(this.getActiveStory()),
+      commits: git.commits,
+      gitBranch: git.branch,
+      gitBranches: git.branches,
+      isGitRepo: git.isGitRepo,
       formats: scan.formats
     });
-    return { ...scan, activeStoryKey: this._activeStoryKey };
+    return {
+      ...scan,
+      commits: git.commits,
+      gitBranch: git.branch,
+      gitBranches: git.branches,
+      isGitRepo: git.isGitRepo,
+      activeStoryKey: this._activeStoryKey
+    };
   }
 
   getActiveStory() {
@@ -1587,7 +1678,7 @@ export class QaProjectRoute extends HTMLElement {
       this._renderStoriesUI();
       this._publishState({
         activeStoryKey: createdStory.key,
-        activePyRoute: buildActivePyRoute(createdStory)
+        ...buildActiveRoutesPatch(createdStory)
       });
     }
     return { ok: true, story: createdStory, scan };
@@ -1654,7 +1745,7 @@ export class QaProjectRoute extends HTMLElement {
     }
     this._publishState({
       pairs: [...this._stories],
-      activePyRoute: buildActivePyRoute(this.getActiveStory())
+      ...buildActiveRoutesPatch(this.getActiveStory())
     });
   }
 
@@ -1679,7 +1770,7 @@ export class QaProjectRoute extends HTMLElement {
     this._renderActiveStoryFiles();
     this._publishState({
       pairs: [...this._stories],
-      activePyRoute: buildActivePyRoute(this.getActiveStory())
+      ...buildActiveRoutesPatch(this.getActiveStory())
     });
 
     if (!silent) {
@@ -1943,7 +2034,11 @@ export class QaProjectRoute extends HTMLElement {
         isServerHandle: false,
         locked: false,
         pendingResume: false,
-        activePyRoute: null,
+        ...buildActiveRoutesPatch(null),
+        commits: [],
+        gitBranch: '',
+        gitBranches: [],
+        isGitRepo: false,
         status: 'missing'
       });
       this._renderUI();
@@ -1988,7 +2083,11 @@ export class QaProjectRoute extends HTMLElement {
       isServerHandle: false,
       locked: false,
       pendingResume: true,
-      activePyRoute: null,
+      ...buildActiveRoutesPatch(null),
+      commits: [],
+      gitBranch: '',
+      gitBranches: [],
+      isGitRepo: false,
       status: 'pending'
     });
     this._renderUI();
@@ -2014,11 +2113,18 @@ export class QaProjectRoute extends HTMLElement {
       try { await IDB.set('projDir', dirHandle); } catch (_) {}
     }
 
-    const scan = await scanProjectFilesByFormat(dirHandle);
+    const [scan, git] = await Promise.all([
+      scanProjectFilesByFormat(dirHandle),
+      fetchGitCommits(dirHandle, fullPath)
+    ]);
     this._csvFiles = scan.csvFiles;
     this._mdFiles = scan.mdFiles;
     this._pyFiles = scan.pyFiles;
     this._stories = scan.pairs;
+    this._commits = git.commits;
+    this._gitBranch = git.branch;
+    this._gitBranches = git.branches;
+    this._isGitRepo = git.isGitRepo;
     this._activeStoryKey = scan.pairs[0]?.key || '';
 
     const nextState = {
@@ -2036,7 +2142,11 @@ export class QaProjectRoute extends HTMLElement {
       pyFiles: scan.pyFiles,
       pairs: scan.pairs,
       activeStoryKey: this._activeStoryKey,
-      activePyRoute: buildActivePyRoute(this.getActiveStory()),
+      ...buildActiveRoutesPatch(this.getActiveStory()),
+      commits: git.commits,
+      gitBranch: git.branch,
+      gitBranches: git.branches,
+      isGitRepo: git.isGitRepo,
       formats: scan.formats
     };
 
@@ -2058,6 +2168,10 @@ export class QaProjectRoute extends HTMLElement {
       pairs: scan.pairs,
       activeStoryKey: this._activeStoryKey,
       activeStory: this.getActiveStory(),
+      commits: git.commits,
+      gitBranch: git.branch,
+      gitBranches: git.branches,
+      isGitRepo: git.isGitRepo,
       formats: scan.formats
     });
   }
@@ -2202,7 +2316,7 @@ export class QaProjectRoute extends HTMLElement {
     this._renderActiveStoryFiles();
     this._publishState({
       activeStoryKey: nextKey,
-      activePyRoute: buildActivePyRoute(this.getActiveStory())
+      ...buildActiveRoutesPatch(this.getActiveStory())
     });
     this._emit('project-story-change', {
       key: nextKey,
@@ -2454,6 +2568,47 @@ export function getProjectPairs() {
   return st?.connected && Array.isArray(st.pairs) ? st.pairs : [];
 }
 
+/** Devuelve la ruta `.csv` activa de la historia seleccionada. */
+export function getProjectActiveCsv() {
+  const st = getFeatureState(FEATURE_NAME);
+  return st?.connected ? (st.activeCsvRoute || null) : null;
+}
+
+/** Devuelve la ruta `.md` activa de la historia seleccionada. */
+export function getProjectActiveMd() {
+  const st = getFeatureState(FEATURE_NAME);
+  return st?.connected ? (st.activeMdRoute || null) : null;
+}
+
+/** Devuelve la ruta `.py` activa de la historia seleccionada. */
+export function getProjectActivePy() {
+  const st = getFeatureState(FEATURE_NAME);
+  return st?.connected ? (st.activePyRoute || null) : null;
+}
+
+/** Devuelve la lista cronológica de commits `.git` del proyecto conectado. */
+export function getProjectCommits() {
+  const st = getFeatureState(FEATURE_NAME);
+  return st?.connected && Array.isArray(st.commits) ? st.commits : [];
+}
+
+/** Devuelve la rama git activa detectada para el proyecto conectado. */
+export function getProjectGitBranch() {
+  const st = getFeatureState(FEATURE_NAME);
+  return st?.connected ? String(st.gitBranch || '').trim() : '';
+}
+
+/** Devuelve la lista de ramas locales del proyecto conectado. */
+export function getProjectGitBranches() {
+  const st = getFeatureState(FEATURE_NAME);
+  return st?.connected && Array.isArray(st.gitBranches) ? st.gitBranches : [];
+}
+
+/** Recarga la lista de commits `.git` del proyecto conectado (opcionalmente para otra rama). */
+export function reloadProjectCommits(branch = '') {
+  return activeController ? activeController.loadGitCommits(branch) : Promise.resolve(null);
+}
+
 /** Devuelve los formatos esperados y plantillas de restauración (.csv, .md y .py). */
 export function getProjectFormats() {
   return PROJECT_FORMATS;
@@ -2492,14 +2647,21 @@ export async function resolveProjectRoute() {
       pyFiles: [],
       pairs: [],
       activeStoryKey: '',
-      activePyRoute: null,
+      ...buildActiveRoutesPatch(null),
+      commits: [],
+      gitBranch: '',
+      gitBranches: [],
+      isGitRepo: false,
       formats: PROJECT_FORMATS,
       status: verified.serverAvailable ? 'missing' : 'pending'
     });
   }
 
   const dirHandle = new ServerDirHandle(verified.path, verified.name);
-  const scan = await scanProjectFilesByFormat(dirHandle);
+  const [scan, git] = await Promise.all([
+    scanProjectFilesByFormat(dirHandle),
+    fetchGitCommits(dirHandle, verified.path)
+  ]);
   return setFeatureState(FEATURE_NAME, {
     connected: true,
     path: verified.path,
@@ -2515,7 +2677,11 @@ export async function resolveProjectRoute() {
     pyFiles: scan.pyFiles,
     pairs: scan.pairs,
     activeStoryKey: scan.pairs[0]?.key || '',
-    activePyRoute: buildActivePyRoute(scan.pairs[0] || null),
+    ...buildActiveRoutesPatch(scan.pairs[0] || null),
+    commits: git.commits,
+    gitBranch: git.branch,
+    gitBranches: git.branches,
+    isGitRepo: git.isGitRepo,
     formats: scan.formats
   });
 }

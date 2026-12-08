@@ -68,6 +68,173 @@ def resolve_dir_path(raw_path):
     return candidates[-1]
 
 
+def _normalize_rel_path(raw):
+    s = _strip_outer_quotes(raw).replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s.lstrip("/")
+
+
+def read_git_commits(raw_path, branch=""):
+    """Obtiene rama y lista cronológica (--reverse --first-parent) de commits desde .git."""
+    resolved = resolve_dir_path(raw_path)
+    if not resolved or not os.path.isdir(resolved):
+        return {
+            "ok": False,
+            "isGitRepo": False,
+            "error": f"La carpeta no existe: {raw_path}",
+            "commits": [],
+            "branch": "",
+            "currentBranch": "",
+            "branches": [],
+        }
+
+    if not shutil.which("git"):
+        return {
+            "ok": True,
+            "isGitRepo": False,
+            "error": "git no está instalado.",
+            "commits": [],
+            "branch": "",
+            "currentBranch": "",
+            "branches": [],
+        }
+
+    try:
+        top_proc = subprocess.run(
+            ["git", "-C", resolved, "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+        if top_proc.returncode != 0:
+            return {
+                "ok": True,
+                "isGitRepo": False,
+                "repoRoot": "",
+                "branch": "",
+                "currentBranch": "",
+                "branches": [],
+                "commits": [],
+            }
+        repo_root = top_proc.stdout.strip()
+
+        cur_proc = subprocess.run(
+            ["git", "-C", repo_root, "symbolic-ref", "-q", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+        current_branch = cur_proc.stdout.strip() if cur_proc.returncode == 0 else ""
+
+        br_proc = subprocess.run(
+            ["git", "-C", repo_root, "for-each-ref", "--format=%(refname:short)", "refs/heads"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+        branches = [b.strip() for b in br_proc.stdout.splitlines() if b.strip()] if br_proc.returncode == 0 else []
+
+        req_branch = _strip_outer_quotes(branch)
+        candidates = []
+        if req_branch:
+            candidates.append(req_branch)
+        if current_branch:
+            candidates.append(current_branch)
+        for fallback in ("main", "master"):
+            if fallback in branches:
+                candidates.append(fallback)
+        candidates.extend(branches)
+        candidates.append("HEAD")
+
+        target_ref = ""
+        seen = set()
+        for cand in candidates:
+            if not cand or cand in seen:
+                continue
+            seen.add(cand)
+            chk = subprocess.run(
+                ["git", "-C", repo_root, "rev-parse", "--verify", "-q", f"{cand}^{{commit}}"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if chk.returncode == 0:
+                target_ref = cand
+                break
+
+        if not target_ref:
+            return {
+                "ok": True,
+                "isGitRepo": True,
+                "repoRoot": repo_root,
+                "branch": current_branch or req_branch,
+                "currentBranch": current_branch,
+                "branches": branches,
+                "commits": [],
+            }
+
+        log_proc = subprocess.run(
+            [
+                "git", "-C", repo_root, "log",
+                "--reverse", "--first-parent",
+                "--format=%H%x1f%cI%x1f%an%x1f%s",
+                target_ref,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        commits = []
+        if log_proc.returncode == 0:
+            for line in log_proc.stdout.splitlines():
+                if not line.strip():
+                    continue
+                parts = line.split("\x1f", 3)
+                if not parts[0].strip():
+                    continue
+                sha = parts[0].strip()
+                fecha_iso = parts[1].strip() if len(parts) > 1 else ""
+                autor = parts[2].strip() if len(parts) > 2 else ""
+                asunto = parts[3].strip() if len(parts) > 3 else ""
+                commits.append({
+                    "hash": sha,
+                    "shortHash": sha[:7],
+                    "fecha": fecha_iso[:19].replace("T", " ") if fecha_iso else "",
+                    "autor": autor,
+                    "asunto": asunto,
+                })
+
+        return {
+            "ok": True,
+            "isGitRepo": True,
+            "repoRoot": repo_root,
+            "branch": target_ref,
+            "currentBranch": current_branch,
+            "branches": branches,
+            "commits": commits,
+        }
+    except Exception as e:
+        return {
+            "ok": True,
+            "isGitRepo": False,
+            "error": str(e),
+            "repoRoot": "",
+            "branch": "",
+            "currentBranch": "",
+            "branches": [],
+            "commits": [],
+        }
+
+
 def pick_directory_native(initial_dir=""):
     """Abre un selector nativo de carpetas. Devuelve (available, path, cancelled)."""
     init_dir = _strip_outer_quotes(initial_dir)
@@ -192,8 +359,11 @@ class RunnerManager:
         env["REPO"] = repo
 
         branch = str(payload.get("branch") or "").strip()
+        csv_rel = _normalize_rel_path(payload.get("csv") or "")
         if branch:
             env["RAMA"] = branch
+        if csv_rel:
+            argv += ["--csv", csv_rel]
         if payload.get("force"):
             argv.append("--forzar")
         if payload.get("restoreCsv"):
@@ -247,7 +417,8 @@ class RunnerManager:
         env["REPO"] = repo
 
         us = str(payload.get("us") or "").strip()
-        csv_name = str(payload.get("csv") or "").strip()
+        csv_rel = _normalize_rel_path(payload.get("csv") or "")
+        py_rel = _normalize_rel_path(payload.get("py") or "")
         tests = str(payload.get("tests") or "").strip()
         commits = str(payload.get("commits") or "").strip()
         replace = bool(payload.get("replace", False))
@@ -261,14 +432,16 @@ class RunnerManager:
         timeout = payload.get("timeout")
 
         if strict_test:
-            if not csv_name:
+            if not csv_rel:
                 return False, "Modo detallado estricto requiere un CSV objetivo (--csv)."
             tests = strict_test
 
         if us:
             argv += ["--us", us]
-        if csv_name:
-            argv += ["--csv", os.path.basename(csv_name)]
+        if csv_rel:
+            argv += ["--csv", csv_rel]
+        if py_rel:
+            argv += ["--py", py_rel]
         if tests:
             argv += ["--test", tests]
         if strict_test:
@@ -392,6 +565,13 @@ def make_handler(runner: RunnerManager):
 
             if parsed.path == "/api/runner/status":
                 return self._send_json(runner.status())
+
+            if parsed.path == "/api/git/commits":
+                raw = (qs.get("path") or [""])[0]
+                branch = (qs.get("branch") or [""])[0].strip()
+                res = read_git_commits(raw, branch)
+                status = HTTPStatus.OK if res.get("ok") else HTTPStatus.NOT_FOUND
+                return self._send_json(res, status)
 
             if parsed.path == "/api/fs/info":
                 raw = (qs.get("path") or [""])[0]

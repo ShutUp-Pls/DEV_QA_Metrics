@@ -79,6 +79,7 @@
 .rn-adv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 0.65rem; }
 .rn-adv-item { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.77rem; color: var(--_rn-sec); font-weight: 600; }
 .rn-adv-item input, .rn-adv-item select { width: 100%; padding: 0.36rem 0.55rem; }
+.rn-adv-item input[readonly] { opacity: 0.78; cursor: default; font-family: var(--rn-mono, var(--_mono)); }
 .rn-adv-wide { grid-column: span 2; }
 @media (max-width: 720px) { .rn-adv-wide { grid-column: span 1; } }
 

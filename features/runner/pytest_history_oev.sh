@@ -85,6 +85,7 @@ LISTAR=0
 REEMPLAZAR=0
 HISTORIA=""
 CSV_OBJETIVO=""
+PY_OBJETIVO=""
 COMMITS_OBJETIVO_RAW=()
 TESTS_OBJETIVO_RAW=()
 EXTRA=()
@@ -100,6 +101,7 @@ while [[ $# -gt 0 ]]; do
     --commit|--commits) [[ $# -ge 2 ]] || { echo "Falta el valor para $1" >&2; exit 1; }; COMMITS_OBJETIVO_RAW+=("$2"); shift 2 ;;
     --test|--tests) [[ $# -ge 2 ]] || { echo "Falta el valor para $1" >&2; exit 1; }; TESTS_OBJETIVO_RAW+=("$2"); shift 2 ;;
     --csv) [[ $# -ge 2 ]] || { echo "Falta el valor para --csv" >&2; exit 1; }; CSV_OBJETIVO="$2"; shift 2 ;;
+    --py) [[ $# -ge 2 ]] || { echo "Falta el valor para --py" >&2; exit 1; }; PY_OBJETIVO="$2"; shift 2 ;;
     --ejecuciones) [[ $# -ge 2 ]] || { echo "Falta el valor para --ejecuciones" >&2; exit 1; }; EJECUCIONES="$2"; shift 2 ;;
     --rama) [[ $# -ge 2 ]] || { echo "Falta el valor para --rama" >&2; exit 1; }; RAMA="$2"; shift 2 ;;
     --repo) [[ $# -ge 2 ]] || { echo "Falta el valor para --repo" >&2; exit 1; }; REPO="$2"; shift 2 ;;
@@ -145,6 +147,33 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 REPO="$PWD"
 git rev-parse --verify -q "$RAMA^{commit}" >/dev/null || { echo "La rama '$RAMA' no existe." >&2; exit 1; }
 
+CSV_OBJETIVO="${CSV_OBJETIVO//\\//}"
+while [[ "$CSV_OBJETIVO" == ./* ]]; do CSV_OBJETIVO="${CSV_OBJETIVO#./}"; done
+CSV_OBJETIVO="${CSV_OBJETIVO#/}"
+
+PY_OBJETIVO="${PY_OBJETIVO//\\//}"
+while [[ "$PY_OBJETIVO" == ./* ]]; do PY_OBJETIVO="${PY_OBJETIVO#./}"; done
+PY_OBJETIVO="${PY_OBJETIVO#/}"
+
+CSV_DEST_DIR=""
+CSV_BASE_NAME=""
+CSV_DEST_REL=""
+if [[ -n "$CSV_OBJETIVO" ]]; then
+  if [[ "$CSV_OBJETIVO" == */* ]]; then
+    CSV_DEST_DIR="${CSV_OBJETIVO%/*}"
+    CSV_BASE_NAME="${CSV_OBJETIVO##*/}"
+    CSV_DEST_REL="$CSV_OBJETIVO"
+  elif [[ -f "$CSV_OBJETIVO" && ! -f "$DIRECTORIO_SRC/$CSV_OBJETIVO" ]]; then
+    CSV_DEST_DIR="."
+    CSV_BASE_NAME="$CSV_OBJETIVO"
+    CSV_DEST_REL="$CSV_OBJETIVO"
+  else
+    CSV_DEST_DIR="$DIRECTORIO_SRC"
+    CSV_BASE_NAME="$CSV_OBJETIVO"
+    CSV_DEST_REL="$DIRECTORIO_SRC/$CSV_OBJETIVO"
+  fi
+fi
+
 case "$SALIDA/" in
   "$REPO"/*) echo "ERROR: SALIDA no puede estar dentro del repo." >&2; exit 1 ;;
 esac
@@ -160,6 +189,10 @@ descubrir() {
   local -A visto=()
   local p
   for p in "${ARCHIVOS_FIJOS[@]}"; do visto["$p"]=1; FIJOS_TODOS+=("$p"); done
+  if [[ -n "$PY_OBJETIVO" && -z "${visto[$PY_OBJETIVO]:-}" ]]; then
+    visto["$PY_OBJETIVO"]=1
+    FIJOS_TODOS+=("$PY_OBJETIVO")
+  fi
   while IFS= read -r -d '' p; do
     p="${p#./}"
     [[ -n "${visto[$p]:-}" ]] && continue
@@ -244,14 +277,18 @@ if coincidencias:
 PY
 }
 
-resolver_selectores_tests() {  # resolver_selectores_tests SNAP_DIR PLAN_JSON HISTORIA [RAW_SELECTORS...]
+resolver_selectores_tests() {  # resolver_selectores_tests SNAP_DIR PLAN_JSON HISTORIA PY_OBJETIVO [RAW_SELECTORS...]
   python3 - "$@" <<'PY'
 import ast, json, os, re, sys
 
 snap_dir = sys.argv[1]
 plan_path = sys.argv[2]
 historia = sys.argv[3].strip().lower()
-raw_args = sys.argv[4:]
+py_objetivo = sys.argv[4].strip().replace("\\", "/")
+while py_objetivo.startswith("./"):
+    py_objetivo = py_objetivo[2:]
+py_objetivo = py_objetivo.lstrip("/")
+raw_args = sys.argv[5:]
 
 selectores = []
 for raw in raw_args:
@@ -260,7 +297,7 @@ for raw in raw_args:
         if part and part not in selectores:
             selectores.append(part)
 
-if not selectores:
+if not selectores and not py_objetivo:
     with open(plan_path, "w", encoding="utf-8") as f:
         json.dump({"pytest_targets": [], "k_expr": "", "selector_groups": [], "notices": []}, f)
     sys.exit(0)
@@ -385,6 +422,21 @@ def agregar_target(t):
     if t not in pytest_targets:
         pytest_targets.append(t)
 
+if py_objetivo:
+    if py_objetivo in py_files:
+        py_files = {py_objetivo: py_files[py_objetivo]}
+    if not selectores:
+        agregar_target(py_objetivo)
+        expandir_archivo_para_gaps(py_objetivo, selector_groups)
+        with open(plan_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "pytest_targets": pytest_targets,
+                "k_expr": "",
+                "selector_groups": selector_groups,
+                "notices": notices,
+            }, f)
+        sys.exit(0)
+
 ident_re = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 
 for sel in selectores:
@@ -480,6 +532,11 @@ for sel in selectores:
             for rel, cname in cands_cls:
                 agregar_target(f"{rel}::{cname}")
                 expandir_clase_para_gaps(rel, cname, selector_groups)
+            continue
+        if py_objetivo and os.path.isfile(os.path.join(snap_dir, py_objetivo)):
+            target = f"{py_objetivo}::{base_norm}{param}"
+            agregar_target(target)
+            selector_groups.append({"mode": "any", "candidates": [target], "is_k_pattern": False})
             continue
 
     # 6) Respaldo: expresión/patrón para pytest -k
@@ -1184,33 +1241,37 @@ generar_csv_error_si_falta() {  # generar_csv_error_si_falta FULL_SHA SHORT_SHA 
     fi
   fi
 
-  python3 - "$SNAP" "$PLAN_JSON" "$DIRECTORIO_SRC" "$CSV_DETECTADO" "$HISTORIA" \
+  python3 - "$SNAP" "$PLAN_JSON" "$DIRECTORIO_SRC" "$CSV_DEST_REL" "$CSV_DETECTADO" "$HISTORIA" \
     "$EJECUCIONES" "$c_full" "$c_short" "$fecha_iso" "$last_log" "$last_rc" \
-    "$has_run_dp" "$strict_tests_arg" <<'PY'
+    "$has_run_dp" "$strict_tests_arg" "$PY_OBJETIVO" <<'PY'
 import ast, csv, json, os, re, sys
 
 (
-    snap_dir, plan_path, dir_src, csv_detectado, historia,
+    snap_dir, plan_path, dir_src, csv_dest_rel, csv_detectado, historia,
     ejecuciones_s, c_full, c_short, fecha_iso, last_log, last_rc_s,
-    has_run_dp_s, strict_raw
-) = sys.argv[1:14]
+    has_run_dp_s, strict_raw, py_objetivo
+) = sys.argv[1:16]
 
 ejecuciones = max(1, int(ejecuciones_s))
 last_rc = int(last_rc_s)
 has_run_dp = has_run_dp_s == "1"
 historia_low = historia.strip().lower()
+py_objetivo = py_objetivo.strip().replace("\\", "/").lstrip("/")
+while py_objetivo.startswith("./"):
+    py_objetivo = py_objetivo[2:]
 strict_targets = [p.strip().lower().split("::")[-1] for p in strict_raw.split(",") if p.strip()]
 
-# Resolver nombre del CSV destino (misma regla que conftest.py)
-if csv_detectado:
-    csv_name = os.path.basename(csv_detectado)
+# Resolver ruta del CSV destino (priorizando siempre la ruta explícita de project-route)
+if csv_dest_rel:
+    csv_path = csv_dest_rel
+elif csv_detectado:
+    csv_path = os.path.join(dir_src, os.path.basename(csv_detectado))
 elif historia_low:
     m = re.search(r"us(\d+)", historia_low, re.IGNORECASE)
     csv_name = f"1-us-{int(m.group(1)):02d}.csv" if m else "otros.csv"
+    csv_path = os.path.join(dir_src, csv_name)
 else:
-    csv_name = "otros.csv"
-
-csv_path = os.path.join(dir_src, csv_name)
+    csv_path = os.path.join(dir_src, "otros.csv")
 
 campos = [
     "fecha_ejecucion", "modulo_archivo", "nombre_caso_prueba",
@@ -1278,6 +1339,8 @@ for root, dirs, files in os.walk(snap_dir):
             continue
         full = os.path.join(root, fn)
         rel = os.path.relpath(full, snap_dir).replace(os.sep, "/")
+        if py_objetivo and rel != py_objetivo:
+            continue
         try:
             with open(full, "r", encoding="utf-8-sig", errors="replace") as f:
                 tree = ast.parse(f.read(), filename=rel)
@@ -1360,7 +1423,7 @@ err_msg = re.sub(r"\s+", " ", err_msg)[:240]
 
 fecha_str = fecha_iso[:19].replace("T", " ")
 
-os.makedirs(dir_src, exist_ok=True)
+os.makedirs(os.path.dirname(csv_path) or ".", exist_ok=True)
 nuevas = []
 for t in faltantes:
     es_dp = ("decision_pendiente" in t["marks_low"]) and (not has_run_dp)
@@ -1421,15 +1484,42 @@ fusionar_commit_en_acumulados() {  # fusionar_commit_en_acumulados FULL_SHA SHOR
 
   shopt -s nullglob
   generados=("$DIRECTORIO_SRC/"*.csv)
+  if [[ -n "$CSV_DEST_DIR" && "$CSV_DEST_DIR" != "$DIRECTORIO_SRC" ]]; then
+    if [[ "$CSV_DEST_DIR" == "." ]]; then
+      [[ -f "$CSV_DEST_REL" ]] && generados=("$CSV_DEST_REL" "${generados[@]}")
+    else
+      generados=("$CSV_DEST_DIR/"*.csv "${generados[@]}")
+    fi
+  fi
   shopt -u nullglob
 
   if (( ${#generados[@]} == 0 )); then
-    echo "!! Aviso [$c_short]: pytest no generó ningún CSV en $DIRECTORIO_SRC; se conservan los datos previos." >&2
+    echo "!! Aviso [$c_short]: pytest no generó ningún CSV; se conservan los datos previos." >&2
     return 0
   fi
 
-  if [[ -n "$CSV_DETECTADO" ]]; then
+  local rel_dest=""
+  if [[ -n "$CSV_DEST_REL" ]]; then
+    rel_dest="$CSV_DEST_REL"
+    if [[ -f "$CSV_DEST_REL" ]]; then
+      a_fusionar=("$CSV_DEST_REL")
+    elif [[ -f "$DIRECTORIO_SRC/$CSV_BASE_NAME" ]]; then
+      a_fusionar=("$DIRECTORIO_SRC/$CSV_BASE_NAME")
+    elif (( ${#generados[@]} == 1 )); then
+      a_fusionar=("${generados[0]}")
+    else
+      local -a por_hist=()
+      [[ -n "$HISTORIA" ]] && mapfile -t por_hist < <(buscar_csv_en_dir "$DIRECTORIO_SRC" "$HISTORIA")
+      if (( ${#por_hist[@]} == 1 )); then
+        a_fusionar=("${por_hist[0]}")
+      else
+        echo "!! Aviso [$c_short]: pytest no generó '$CSV_DEST_REL' (generados: ${generados[*]##*/}). No se modificó el CSV original." >&2
+        return 0
+      fi
+    fi
+  elif [[ -n "$CSV_DETECTADO" ]]; then
     base_csv="$(basename "$CSV_DETECTADO")"
+    rel_dest="$DIRECTORIO_SRC/$base_csv"
     if [[ -f "$DIRECTORIO_SRC/$base_csv" ]]; then
       a_fusionar=("$DIRECTORIO_SRC/$base_csv")
     else
@@ -1452,60 +1542,61 @@ fusionar_commit_en_acumulados() {  # fusionar_commit_en_acumulados FULL_SHA SHOR
     a_fusionar=("${generados[@]}")
   fi
 
-  mkdir -p "$ACUM/$DIRECTORIO_SRC" "$SALIDA/acumulados/$DIRECTORIO_SRC"
   for f in "${a_fusionar[@]}"; do
     base_csv="$(basename "$f")"
-    orig_csv="$ACUM/$DIRECTORIO_SRC/$base_csv"
+    local target_rel="${rel_dest:-$DIRECTORIO_SRC/$base_csv}"
+    orig_csv="$ACUM/$target_rel"
+    mkdir -p "$(dirname "$orig_csv")" "$(dirname "$SALIDA/acumulados/$target_rel")"
     res="$(reemplazar_commit_en_csv "$RAMA_COMMITS_FILE" "$orig_csv" "$f" "$c_full" "$wipe_commit" "$COL_COMMIT" "$COL_TEST" "$FILTRO_TESTS_ACTIVO" "$strict_tests_arg")"
     read -r est prev_n new_n n_tests <<< "$res"
     case "$est" in
       MERGED)
-        cp -a "$orig_csv" "$SALIDA/acumulados/$DIRECTORIO_SRC/$base_csv"
-        CSV_MODIFICADOS["$base_csv"]=1
+        cp -a "$orig_csv" "$SALIDA/acumulados/$target_rel"
+        CSV_MODIFICADOS["$target_rel"]=1
         ACTUALIZADOS_CSV=$((ACTUALIZADOS_CSV + 1))
-        echo ">> [$c_short] $DIRECTORIO_SRC/$base_csv actualizado ($n_tests test(s)): reemplazadas $prev_n filas previas, escritas $new_n filas nuevas (demás tests del commit conservados)."
+        echo ">> [$c_short] $target_rel actualizado ($n_tests test(s)): reemplazadas $prev_n filas previas, escritas $new_n filas nuevas (demás tests del commit conservados)."
         ;;
       REPLACED)
-        cp -a "$orig_csv" "$SALIDA/acumulados/$DIRECTORIO_SRC/$base_csv"
-        CSV_MODIFICADOS["$base_csv"]=1
+        cp -a "$orig_csv" "$SALIDA/acumulados/$target_rel"
+        CSV_MODIFICADOS["$target_rel"]=1
         ACTUALIZADOS_CSV=$((ACTUALIZADOS_CSV + 1))
-        echo ">> [$c_short] $DIRECTORIO_SRC/$base_csv actualizado ($n_tests test(s)): reemplazadas $prev_n filas previas por $new_n filas nuevas."
+        echo ">> [$c_short] $target_rel actualizado ($n_tests test(s)): reemplazadas $prev_n filas previas por $new_n filas nuevas."
         ;;
       REPLACED_COMMIT)
-        cp -a "$orig_csv" "$SALIDA/acumulados/$DIRECTORIO_SRC/$base_csv"
-        CSV_MODIFICADOS["$base_csv"]=1
+        cp -a "$orig_csv" "$SALIDA/acumulados/$target_rel"
+        CSV_MODIFICADOS["$target_rel"]=1
         ACTUALIZADOS_CSV=$((ACTUALIZADOS_CSV + 1))
-        echo ">> [$c_short] $DIRECTORIO_SRC/$base_csv actualizado (commit completo): reemplazadas $prev_n filas previas por $new_n filas nuevas."
+        echo ">> [$c_short] $target_rel actualizado (commit completo): reemplazadas $prev_n filas previas por $new_n filas nuevas."
         ;;
       REPLACED_NO_TESTCOL)
-        cp -a "$orig_csv" "$SALIDA/acumulados/$DIRECTORIO_SRC/$base_csv"
-        CSV_MODIFICADOS["$base_csv"]=1
+        cp -a "$orig_csv" "$SALIDA/acumulados/$target_rel"
+        CSV_MODIFICADOS["$target_rel"]=1
         ACTUALIZADOS_CSV=$((ACTUALIZADOS_CSV + 1))
-        echo ">> [$c_short] $DIRECTORIO_SRC/$base_csv actualizado: reemplazadas $prev_n filas previas por $new_n filas nuevas."
+        echo ">> [$c_short] $target_rel actualizado: reemplazadas $prev_n filas previas por $new_n filas nuevas."
         if (( FILTRO_TESTS_ACTIVO == 1 )); then
-          echo "!! Aviso: no se detectó columna de test en $base_csv; se reemplazó el commit completo. Si existe, define COL_TEST=<columna>." >&2
+          echo "!! Aviso: no se detectó columna de test en $target_rel; se reemplazó el commit completo. Si existe, define COL_TEST=<columna>." >&2
         fi
         ;;
       INSERTED)
-        cp -a "$orig_csv" "$SALIDA/acumulados/$DIRECTORIO_SRC/$base_csv"
-        CSV_MODIFICADOS["$base_csv"]=1
+        cp -a "$orig_csv" "$SALIDA/acumulados/$target_rel"
+        CSV_MODIFICADOS["$target_rel"]=1
         ACTUALIZADOS_CSV=$((ACTUALIZADOS_CSV + 1))
-        echo ">> [$c_short] $DIRECTORIO_SRC/$base_csv actualizado: commit insertado en orden cronológico ($new_n filas nuevas)."
+        echo ">> [$c_short] $target_rel actualizado: commit insertado en orden cronológico ($new_n filas nuevas)."
         ;;
       CREATED)
-        cp -a "$orig_csv" "$SALIDA/acumulados/$DIRECTORIO_SRC/$base_csv"
-        CSV_MODIFICADOS["$base_csv"]=1
+        cp -a "$orig_csv" "$SALIDA/acumulados/$target_rel"
+        CSV_MODIFICADOS["$target_rel"]=1
         ACTUALIZADOS_CSV=$((ACTUALIZADOS_CSV + 1))
-        echo ">> [$c_short] $DIRECTORIO_SRC/$base_csv creado con $new_n filas nuevas."
+        echo ">> [$c_short] $target_rel creado con $new_n filas nuevas."
         ;;
       EMPTY_NEW)
-        echo "!! Aviso [$c_short]: $DIRECTORIO_SRC/$base_csv no produjo filas nuevas; se conservan los resultados previos." >&2
+        echo "!! Aviso [$c_short]: $target_rel no produjo filas nuevas; se conservan los resultados previos." >&2
         ;;
       ERROR_NO_TESTCOL)
-        echo "!! ERROR [$c_short]: no se detectó la columna de test en $base_csv; se abortó la escritura para proteger los demás tests. Define COL_TEST=<columna>." >&2
+        echo "!! ERROR [$c_short]: no se detectó la columna de test en $target_rel; se abortó la escritura para proteger los demás tests. Define COL_TEST=<columna>." >&2
         ;;
       INVARIANT_VIOLATION)
-        echo "!! ERROR CRÍTICO [$c_short]: la fusión habría modificado filas de otros tests en $base_csv; escritura cancelada." >&2
+        echo "!! ERROR CRÍTICO [$c_short]: la fusión habría modificado filas de otros tests en $target_rel; escritura cancelada." >&2
         ;;
     esac
   done
@@ -1618,16 +1709,20 @@ cleanup() {
       fi
     fi
 
-    local basename_csv csv_file
+    local rel_csv basename_csv csv_file
     if (( instalar_desde_acum == 1 )); then
-      for basename_csv in "${!CSV_MODIFICADOS[@]}"; do
-        csv_file="$ACUM/$DIRECTORIO_SRC/$basename_csv"
+      for rel_csv in "${!CSV_MODIFICADOS[@]}"; do
+        csv_file="$ACUM/$rel_csv"
         if [[ -f "$csv_file" ]]; then
-          mkdir -p "$DIRECTORIO_SRC" && cp -a "$csv_file" "$DIRECTORIO_SRC/$basename_csv" \
-            && echo ">> CSV actualizado instalado en $DIRECTORIO_SRC/$basename_csv (original respaldado en $SALIDA/respaldo_original)"
+          mkdir -p "$(dirname "$rel_csv")" && cp -a "$csv_file" "$rel_csv" \
+            && echo ">> CSV actualizado instalado en $rel_csv (original respaldado en $SALIDA/respaldo_original)"
         fi
       done
     else
+      if [[ -n "$CSV_DEST_REL" && -f "$SALIDA/respaldo_original/$CSV_DEST_REL" && ! -f "$CSV_DEST_REL" ]]; then
+        mkdir -p "$(dirname "$CSV_DEST_REL")" && cp -a "$SALIDA/respaldo_original/$CSV_DEST_REL" "$CSV_DEST_REL" \
+          && echo ">> CSV original restaurado en $CSV_DEST_REL"
+      fi
       if [[ -d "$SALIDA/respaldo_original/$DIRECTORIO_SRC" ]]; then
         for csv_file in "$SALIDA/respaldo_original/$DIRECTORIO_SRC/"*.csv; do
           if [[ -f "$csv_file" ]]; then
@@ -1640,10 +1735,10 @@ cleanup() {
         done
       fi
       if (( REEMPLAZO_TOTAL == 1 && ACTUALIZADOS_CSV > 0 )); then
-        echo "!! Aviso: el reemplazo total no se completó (interrumpido=$INTERRUMPIDO, checkouts_fallidos=$CHECKOUTS_FALLIDOS); se conservó intacto el CSV original en $DIRECTORIO_SRC." >&2
-        echo "!! Los resultados parciales quedaron guardados en: $SALIDA/acumulados/$DIRECTORIO_SRC/" >&2
+        echo "!! Aviso: el reemplazo total no se completó (interrumpido=$INTERRUMPIDO, checkouts_fallidos=$CHECKOUTS_FALLIDOS); se conservó intacto el CSV original." >&2
+        echo "!! Los resultados parciales quedaron guardados en: $SALIDA/acumulados/" >&2
       else
-        echo ">> No se modificó ningún CSV en $DIRECTORIO_SRC."
+        echo ">> No se modificó ningún CSV."
       fi
     fi
 
@@ -1660,6 +1755,10 @@ trap 'INTERRUMPIDO=1; exit 130' INT TERM
 # 1) Lo acumulativo SIEMPRE se toma de tu árbol actual (antes del stash)
 mkdir -p "$ACUM/$DIRECTORIO_SRC"
 cp -a "$DIRECTORIO_SRC/"*.csv "$ACUM/$DIRECTORIO_SRC/" 2>/dev/null || true
+if [[ -n "$CSV_DEST_REL" && -f "$CSV_DEST_REL" ]]; then
+  mkdir -p "$(dirname "$ACUM/$CSV_DEST_REL")"
+  cp -a "$CSV_DEST_REL" "$ACUM/$CSV_DEST_REL"
+fi
 
 # 2) Rutas fijas desde el árbol actual (antes del stash)
 if [[ "$FUENTE" == "worktree" ]]; then
@@ -1682,6 +1781,8 @@ STASHED=$STASHED
 STASH_MSG=$STASH_MSG
 SALIDA=$SALIDA
 VENV_REL=$VENV_REL
+DIRECTORIO_SRC=$DIRECTORIO_SRC
+CSV_DEST_REL=$CSV_DEST_REL
 EOF
 
 git checkout -q "$RAMA" || { echo "No se pudo cambiar a '$RAMA'." >&2; exit 1; }
@@ -1698,12 +1799,12 @@ while IFS= read -r -d '' f; do
   sed -i -E "s/^MAX_RESULTADOS[[:space:]]*=.*/MAX_RESULTADOS = $MAX_RESULTADOS_TEMPORAL/" "$f"
 done < <(find "$SNAP" -name conftest.py -print0)
 
-# 5) Resolver selectores --test sobre el snapshot y construir comando pytest
+# 5) Resolver selectores --test/--py sobre el snapshot y construir comando pytest
 if (( ${#TESTS_OBJETIVO_RAW[@]} > 0 )); then
-  resolver_selectores_tests "$SNAP" "$PLAN_JSON" "$HISTORIA" "${TESTS_OBJETIVO_RAW[@]}" \
+  resolver_selectores_tests "$SNAP" "$PLAN_JSON" "$HISTORIA" "$PY_OBJETIVO" "${TESTS_OBJETIVO_RAW[@]}" \
     || { echo "ERROR: no se pudo resolver el plan de tests." >&2; exit 1; }
 else
-  resolver_selectores_tests "$SNAP" "$PLAN_JSON" "$HISTORIA" \
+  resolver_selectores_tests "$SNAP" "$PLAN_JSON" "$HISTORIA" "$PY_OBJETIVO" \
     || { echo "ERROR: no se pudo resolver el plan de tests." >&2; exit 1; }
 fi
 
@@ -1763,8 +1864,8 @@ printf '%s\n' "${RAMA_COMMITS[@]}" > "$RAMA_COMMITS_FILE"
 
 CSV_DETECTADO=""
 CSVS_OBJETIVO=()
-if [[ -n "$CSV_OBJETIVO" ]]; then
-  CSV_DETECTADO="$ACUM/$DIRECTORIO_SRC/$(basename "$CSV_OBJETIVO")"
+if [[ -n "$CSV_DEST_REL" ]]; then
+  CSV_DETECTADO="$ACUM/$CSV_DEST_REL"
   [[ -f "$CSV_DETECTADO" ]] && CSVS_OBJETIVO+=("$CSV_DETECTADO")
 elif [[ -n "$HISTORIA" ]]; then
   mapfile -t CSVS_OBJETIVO < <(buscar_csv_en_dir "$ACUM/$DIRECTORIO_SRC" "$HISTORIA")
@@ -1850,8 +1951,8 @@ elif (( REEMPLAZAR == 1 )); then
     REEMPLAZO_TOTAL=1
     if (( ${#CSVS_OBJETIVO[@]} > 0 )); then
       for f_csv in "${CSVS_OBJETIVO[@]}"; do
-        base_csv="$(basename "$f_csv")"
-        rm -f "$ACUM/$DIRECTORIO_SRC/$base_csv" "$SNAP/$DIRECTORIO_SRC/$base_csv"
+        rel_del="${f_csv#"$ACUM"/}"
+        rm -f "$ACUM/$rel_del" "$SNAP/$rel_del"
       done
     fi
     RESUMEN_ALCANCE="reemplazo total de la rama"
@@ -1899,11 +2000,16 @@ TOTAL=${#COMMITS[@]}
 echo ">> Repo: $REPO"
 echo ">> Rama: $RAMA | Alcance: $RESUMEN_ALCANCE | Commits a ejecutar: $TOTAL (total rama: $TOTAL_RAMA) | Ejecuciones/commit: $EJECUCIONES"
 [[ -n "$HISTORIA" ]] && echo ">> Historia (Marker): $HISTORIA"
+[[ -n "$PY_OBJETIVO" ]] && echo ">> Archivo .py objetivo: $PY_OBJETIVO"
 if (( ${#PYTEST_TARGETS[@]} > 0 )); then
   echo ">> Tests objetivo: ${PYTEST_TARGETS[*]}"
 fi
 [[ -n "$FINAL_K" ]] && echo ">> Filtro -k: $FINAL_K"
-[[ -n "$CSV_DETECTADO" ]] && echo ">> CSV objetivo: $DIRECTORIO_SRC/$(basename "$CSV_DETECTADO")"
+if [[ -n "$CSV_DEST_REL" ]]; then
+  echo ">> CSV objetivo: $CSV_DEST_REL"
+elif [[ -n "$CSV_DETECTADO" ]]; then
+  echo ">> CSV objetivo: $DIRECTORIO_SRC/$(basename "$CSV_DETECTADO")"
+fi
 if (( ${#COMMITS_OBJETIVO_RAW[@]} > 0 )); then
   shorts_sel=()
   for c in "${COMMITS[@]}"; do shorts_sel+=("$(git rev-parse --short "$c")"); done
@@ -1939,6 +2045,12 @@ for c in "${COMMITS[@]}"; do
   # Capturamos únicamente las filas generadas en este commit para fusionarlas limpiamente
   mkdir -p "$DIRECTORIO_SRC"
   rm -f "$DIRECTORIO_SRC/"*.csv
+  if [[ -n "$CSV_DEST_DIR" && "$CSV_DEST_DIR" != "$DIRECTORIO_SRC" && "$CSV_DEST_DIR" != "." ]]; then
+    mkdir -p "$CSV_DEST_DIR"
+    rm -f "$CSV_DEST_DIR/"*.csv
+  elif [[ "$CSV_DEST_DIR" == "." && -n "$CSV_DEST_REL" ]]; then
+    rm -f "$CSV_DEST_REL"
+  fi
 
   last_rc=0
   last_log=""
@@ -1982,14 +2094,14 @@ fi
 echo
 echo ">> Terminado. Resumen por commit: $CSV"
 if (( ACTUALIZADOS_CSV > 0 )); then
-  for basename_csv in "${!CSV_MODIFICADOS[@]}"; do
-    csv_file="$ACUM/$DIRECTORIO_SRC/$basename_csv"
+  for rel_csv in "${!CSV_MODIFICADOS[@]}"; do
+    csv_file="$ACUM/$rel_csv"
     if [[ -f "$csv_file" ]]; then
       lineas=$(wc -l < "$csv_file")
       filas=$(( lineas > 0 ? lineas - 1 : 0 ))
-      echo ">> $DIRECTORIO_SRC/$basename_csv actualizado: $filas filas totales (copia en $SALIDA/acumulados/$DIRECTORIO_SRC/)"
+      echo ">> $rel_csv actualizado: $filas filas totales (copia en $SALIDA/acumulados/$rel_csv)"
     fi
   done
 else
-  echo "!! No se actualizó ningún CSV en $DIRECTORIO_SRC (¿conftest.py generó resultados para el filtro indicado?)" >&2
+  echo "!! No se actualizó ningún CSV (¿conftest.py generó resultados para el filtro indicado?)" >&2
 fi

@@ -907,9 +907,9 @@ function runnerContext() {
   const R = state.report.data;
   const t = state.ui.testIdx >= 0 ? (R?.tests?.[state.ui.testIdx] || null) : null;
   const pair = state.pairs.map.get(state.pairs.activeKey);
-  const presentIdx = t ? new Set(t.xs) : null;
-  const missingHashes = (t && R?.commits)
-    ? R.commits.filter((_, i) => !presentIdx.has(i)).map(c => c.hash)
+  const csvCommitHashes = R?.commits?.map(c => c.hash) || [];
+  const presentHashes = (t && R?.commits)
+    ? t.xs.map(i => R.commits[i]?.hash).filter(Boolean)
     : [];
 
   const tests = R?.tests?.map(item => {
@@ -928,10 +928,10 @@ function runnerContext() {
 
   return {
     tab: (state.ui.tab === 'detalle' && t) ? 'detalle' : 'resumen',
-    test: t ? { name: t.name, fixHash: t.fixCommit?.hash || null, missingHashes } : null,
+    test: t ? { name: t.name, fixHash: t.fixCommit?.hash || null, presentHashes } : null,
     tests,
     commits: R?.commits?.map(c => ({ hash: c.hash, fecha: c.fecha })) || [],
-    csvName: pair?.csvName || '',
+    csvCommitHashes,
     usHint: inferUsMarker(t),
     pairLabel: pair?.label || ''
   };

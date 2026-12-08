@@ -5,7 +5,11 @@ import {
   setFeatureState,
   bindFeatureController,
   unbindFeatureController,
-  getProjectRouteFsPath
+  getProjectRouteFsPath,
+  getProjectRouteActiveCsv,
+  getProjectRouteActivePy,
+  getProjectRouteCommits,
+  getProjectRouteGitBranch
 } from '../interactions.js';
 import {
   createStyleManager,
@@ -43,6 +47,13 @@ function shellQuote(arg) {
   return /^[a-zA-Z0-9_./:@=^,+~-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
 }
 
+function hashMatches(a, b) {
+  const ha = String(a || '').trim().toLowerCase();
+  const hb = String(b || '').trim().toLowerCase();
+  if (!ha || !hb) return false;
+  return ha === hb || ha.startsWith(hb) || hb.startsWith(ha);
+}
+
 function loadPrefs() {
   try { return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}'); }
   catch (_) { return {}; }
@@ -67,6 +78,11 @@ export class QaRunner extends HTMLElement {
     this._readyPromise = null;
     this._config = { ...DEFAULT_CONFIG };
     this._linkedRepo = '';
+    this._linkedCsvRoute = null;
+    this._linkedPyRoute = null;
+    this._projectCommits = [];
+    this._projectBranch = '';
+    this._branchUserEdited = false;
     this._context = null;
 
     this._testMode = 'all';         // 'all' | 'selected'
@@ -114,8 +130,8 @@ export class QaRunner extends HTMLElement {
           <qa-checklist
             data-ref="commitsChecklist"
             part="commits-checklist"
-            search-placeholder="Buscar por hash, fecha o estado..."
-            empty-text="Sin commits registrados en el CSV."
+            search-placeholder="Buscar por hash, fecha, mensaje o estado..."
+            empty-text="Sin commits detectados en el repositorio git."
             no-match-text="No hay commits que coincidan con la búsqueda."
           ></qa-checklist>
         </div>
@@ -139,8 +155,14 @@ export class QaRunner extends HTMLElement {
             <input type="text" data-ref="usInput">
           </div>
           <div data-ref="advCsvWrap" class="rn-adv-item">
-            <label class="rn-chk-label"><input type="checkbox" data-ref="useCsv" checked> CSV objetivo (<code>--csv</code>)</label>
-            <input type="text" data-ref="csvInput">
+            <label>CSV objetivo (<code>--csv</code>)
+              <input type="text" data-ref="csvInput" readonly placeholder="Sin archivo .csv seleccionado en la ruta">
+            </label>
+          </div>
+          <div data-ref="advPyWrap" class="rn-adv-item">
+            <label>Archivo de tests (<code>--py</code>)
+              <input type="text" data-ref="pyInput" readonly placeholder="Sin archivo .py seleccionado en la ruta">
+            </label>
           </div>
           <div class="rn-adv-item">
             <label>Rama git
@@ -255,16 +277,14 @@ export class QaRunner extends HTMLElement {
         this._renderCommandPreview();
       },
       onAction: ({ actionId }) => {
-        const commits = this._context?.commits || [];
+        const commits = this._resolveCommits();
         this._initializedCommits = true;
         if (actionId === 'all') {
           this._commitMode = 'all';
           this._selectedCommits = new Set(commits.map(c => c.hash));
         } else if (actionId === 'missing') {
           this._commitMode = 'missing';
-          const validSet = new Set(commits.map(c => c.hash));
-          const missing = this._isDetailMode() ? (this._context?.test?.missingHashes || []) : [];
-          this._selectedCommits = new Set(missing.filter(h => validSet.has(h)));
+          this._selectedCommits = new Set(this._getMissingCommitHashes());
         }
         this._commitsChecklist.setState({
           selected: this._selectedCommits,
@@ -283,8 +303,9 @@ export class QaRunner extends HTMLElement {
     this._useUs = q('useUs');
     this._usInput = q('usInput');
     this._advCsvWrap = q('advCsvWrap');
-    this._useCsv = q('useCsv');
     this._csvInput = q('csvInput');
+    this._advPyWrap = q('advPyWrap');
+    this._pyInput = q('pyInput');
     this._branch = q('branch');
     this._fuente = q('fuente');
     this._timeout = q('timeout');
@@ -392,10 +413,43 @@ export class QaRunner extends HTMLElement {
 
   /** Actualiza la ruta del repositorio recibida vía interacción con `projectRoute`. */
   setRepo(repoPath) {
-    const next = String(repoPath || '').trim();
-    if (this._linkedRepo === next) return;
-    this._linkedRepo = next;
-    this._publishState({ repo: this._resolveRepo() });
+    this.setProjectContext({ repo: repoPath });
+  }
+
+  /**
+   * Sincroniza rutas activas (.csv, .py, repo), rama y lista de commits `.git`
+   * desde la única fuente de verdad (`projectRoute` vía `features/interactions.js`).
+   */
+  setProjectContext({
+    repo = this._linkedRepo,
+    csvRoute = this._linkedCsvRoute,
+    pyRoute = this._linkedPyRoute,
+    commits = this._projectCommits,
+    gitBranch = this._projectBranch
+  } = {}) {
+    const nextRepo = String(repo || '').trim();
+    const repoChanged = nextRepo !== this._linkedRepo;
+    const nextBranch = String(gitBranch || '').trim();
+
+    this._linkedRepo = nextRepo;
+    this._linkedCsvRoute = csvRoute ? { ...csvRoute } : null;
+    this._linkedPyRoute = pyRoute ? { ...pyRoute } : null;
+    this._projectCommits = Array.isArray(commits) ? commits : [];
+    this._projectBranch = nextBranch;
+
+    if (repoChanged) {
+      this._branchUserEdited = false;
+      this._initializedCommits = false;
+      this._selectedCommits.clear();
+    }
+
+    if (nextBranch && (!this._branchUserEdited || repoChanged)) {
+      this._branch.value = nextBranch;
+    }
+
+    this._syncRouteInputs();
+    this._syncCommitSelectionOnContext({ resetPairDefaults: repoChanged });
+    this._renderCommitPicker();
     this._syncRunningUI();
     this._renderCommandPreview();
   }
@@ -410,10 +464,8 @@ export class QaRunner extends HTMLElement {
     if (resetPairDefaults || !this._usInput.value.trim()) {
       this._usInput.value = this._context?.usHint || '';
     }
-    if (resetPairDefaults || !this._csvInput.value.trim()) {
-      this._csvInput.value = this._context?.csvName || '';
-    }
 
+    this._syncRouteInputs();
     this._applyModeUI();
     this._renderTestPicker();
     this._renderCommitPicker();
@@ -549,7 +601,7 @@ export class QaRunner extends HTMLElement {
     );
     if (!okConfirm) return;
 
-    const payload = { repo: p.repo, branch: p.branch };
+    const payload = { repo: p.repo, branch: p.branch, csv: p.csv };
     const cmd = this._buildRecoverCliPreview(payload);
 
     this._consoleOutput.textContent = `$ ${cmd}\n`;
@@ -604,7 +656,8 @@ export class QaRunner extends HTMLElement {
 
     const prefs = loadPrefs();
     const rcfg = this._config;
-    this._branch.value = prefs.branch || rcfg.rama || 'main';
+    const activeBranch = this._projectBranch || getProjectRouteGitBranch();
+    this._branch.value = activeBranch || prefs.branch || rcfg.rama || 'main';
     this._execs.value = prefs.execs || rcfg.ejecuciones || 5;
     this._fuente.value = prefs.fuente || rcfg.fuente || 'worktree';
     this._venv.value = prefs.venv ?? rcfg.venv ?? '';
@@ -637,13 +690,47 @@ export class QaRunner extends HTMLElement {
     return this._context?.tab === 'detalle';
   }
 
+  _resolveCommits() {
+    if (this._projectCommits.length) return this._projectCommits;
+    const fromRoute = getProjectRouteCommits();
+    if (fromRoute.length) return fromRoute;
+    return this._context?.commits || [];
+  }
+
   _getLastCommitHash() {
-    const commits = this._context?.commits || [];
+    const commits = this._resolveCommits();
     return commits.length ? commits[commits.length - 1].hash : '';
   }
 
   _resolveRepo() {
     return this._linkedRepo || getProjectRouteFsPath();
+  }
+
+  _resolveCsvPath() {
+    const r = this._linkedCsvRoute || getProjectRouteActiveCsv();
+    return r?.status === 'ok' && r.path ? r.path : '';
+  }
+
+  _resolvePyPath() {
+    const r = this._linkedPyRoute || getProjectRouteActivePy();
+    return r?.status === 'ok' && r.path ? r.path : '';
+  }
+
+  _syncRouteInputs() {
+    if (this._csvInput) this._csvInput.value = this._resolveCsvPath();
+    if (this._pyInput) this._pyInput.value = this._resolvePyPath();
+  }
+
+  _getMissingCommitHashes() {
+    const commits = this._resolveCommits();
+    if (!commits.length) return [];
+    const present = this._isDetailMode()
+      ? (this._context?.test?.presentHashes || [])
+      : (this._context?.csvCommitHashes || []);
+    if (!present.length) return commits.map(c => c.hash);
+    return commits
+      .filter(c => !present.some(h => hashMatches(c.hash, h)))
+      .map(c => c.hash);
   }
 
   _applyModeUI() {
@@ -654,7 +741,6 @@ export class QaRunner extends HTMLElement {
     this._stepTests.classList.toggle('hidden', detail);
     this._stepCommitsLbl.textContent = detail ? 'Selección de commits' : '2 · ¿En qué commits?';
     this._advUsWrap.classList.toggle('hidden', detail);
-    this._advCsvWrap.classList.toggle('hidden', detail);
   }
 
   _syncTestSelectionOnContext({ resetPairDefaults = false } = {}) {
@@ -747,7 +833,7 @@ export class QaRunner extends HTMLElement {
   }
 
   _syncCommitSelectionOnContext({ resetPairDefaults = false } = {}) {
-    const commits = this._context?.commits || [];
+    const commits = this._resolveCommits();
     const validSet = new Set(commits.map(c => c.hash));
     const lastHash = this._getLastCommitHash();
 
@@ -775,8 +861,7 @@ export class QaRunner extends HTMLElement {
     }
 
     if (this._commitMode === 'missing') {
-      const missing = this._isDetailMode() ? (this._context?.test?.missingHashes || []) : [];
-      this._selectedCommits = new Set(missing.filter(h => validSet.has(h)));
+      this._selectedCommits = new Set(this._getMissingCommitHashes());
       return;
     }
 
@@ -811,20 +896,20 @@ export class QaRunner extends HTMLElement {
   }
 
   _getCommitSummary() {
-    const commits = this._context?.commits || [];
+    const commits = this._resolveCommits();
     const detail = this._isDetailMode();
     const lastHash = this._getLastCommitHash();
-    const missingCount = detail ? (this._context?.test?.missingHashes || []).length : 0;
+    const missingCount = this._getMissingCommitHashes().length;
 
     if (this._commitMode === 'all') {
       return detail
-        ? 'Todos los commits de la rama · solo este test (--reemplazar y --estricto)'
-        : 'Todos los commits de la rama (--reemplazar)';
+        ? `Todos los commits de la rama (${commits.length}) · solo este test (--reemplazar y --estricto)`
+        : `Todos los commits de la rama (${commits.length}, --reemplazar)`;
     }
     if (this._commitMode === 'missing') {
-      return (detail && missingCount > 0)
-        ? `Solo faltantes · ${missingCount} sin registro en CSV + detección automática en rama`
-        : 'Solo faltantes · detecta automáticamente commits pendientes en la rama';
+      return missingCount > 0
+        ? `Solo faltantes · ${missingCount} de ${commits.length} sin registro en CSV`
+        : 'Solo faltantes · todos los commits de la rama ya figuran en el CSV';
     }
     const count = this._selectedCommits.size;
     if (count === 0) return 'Ningún commit seleccionado';
@@ -845,30 +930,36 @@ export class QaRunner extends HTMLElement {
   }
 
   _renderCommitPicker() {
-    const commits = this._context?.commits || [];
+    const commits = this._resolveCommits();
     const detail = this._isDetailMode();
     const lastHash = this._getLastCommitHash();
     const fixHash = detail ? (this._context?.test?.fixHash || null) : null;
-    const missingSet = new Set(detail ? (this._context?.test?.missingHashes || []) : []);
+    const missingSet = new Set(this._getMissingCommitHashes());
 
     const items = [...commits].reverse().map(c => {
       const isLast = c.hash === lastHash;
-      const isFix = Boolean(fixHash && c.hash === fixHash);
+      const isFix = Boolean(fixHash && hashMatches(c.hash, fixHash));
       const isMissing = missingSet.has(c.hash);
       const badges = [];
       if (isLast) badges.push({ label: 'último', tone: 'info', size: 'xs', pill: true });
       if (isFix) badges.push({ label: 'fix', tone: 'ok', size: 'xs', pill: true });
       if (isMissing) badges.push({ label: 'faltante', tone: 'warn', size: 'xs', pill: true, bordered: true });
 
+      const titleParts = [c.hash];
+      if (c.asunto) titleParts.push(c.asunto);
+      if (c.autor) titleParts.push(`(${c.autor})`);
+
       return {
         id: c.hash,
-        label: c.hash.slice(0, 7),
-        title: c.hash,
+        label: c.shortHash || c.hash.slice(0, 7),
+        title: titleParts.join(' · '),
         strong: true,
         meta: String(c.fecha || '').slice(0, 16),
         searchText: [
           c.hash,
           c.fecha,
+          c.autor || '',
+          c.asunto || '',
           isLast ? 'ultimo último' : '',
           isFix ? 'fix solucion solución' : '',
           isMissing ? 'faltante' : ''
@@ -890,15 +981,15 @@ export class QaRunner extends HTMLElement {
   _buildPayload() {
     const detail = this._isDetailMode();
     const t = this._context?.test || null;
+    const csv = this._resolveCsvPath();
+    const py = this._resolvePyPath();
 
     let tests = '';
     let us = '';
-    let csv = '';
 
     if (detail) {
       tests = t?.name || '';
       us = this._context?.usHint || '';
-      csv = this._context?.csvName || '';
     } else {
       if (this._testMode === 'selected') {
         const orderedTests = (this._context?.tests || [])
@@ -907,12 +998,11 @@ export class QaRunner extends HTMLElement {
         tests = orderedTests.join(',');
       }
       us = this._useUs.checked ? this._usInput.value.trim() : '';
-      csv = this._useCsv.checked ? this._csvInput.value.trim() : '';
     }
 
     let commits = '';
     if (this._commitMode === 'selected') {
-      const orderedCommits = (this._context?.commits || [])
+      const orderedCommits = this._resolveCommits()
         .filter(c => this._selectedCommits.has(c.hash))
         .map(c => c.hash.slice(0, 7));
       commits = orderedCommits.join(',');
@@ -925,12 +1015,13 @@ export class QaRunner extends HTMLElement {
     return {
       us,
       csv,
+      py,
       tests,
       strictTest,
       commits,
       replace,
       execs: Math.max(1, parseInt(this._execs.value, 10) || 5),
-      branch: this._branch.value.trim() || 'main',
+      branch: this._branch.value.trim() || this._projectBranch || 'main',
       fuente: this._fuente.value || 'worktree',
       venv: this._venv.value.trim(),
       timeout: Math.max(0, parseInt(this._timeout.value, 10) || 0),
@@ -951,11 +1042,12 @@ export class QaRunner extends HTMLElement {
     return `./${scriptName.replace(/^\.\//, '')}`;
   }
 
-  _buildRecoverCliPreview({ repo = '', branch = '' } = {}) {
+  _buildRecoverCliPreview({ repo = '', branch = '', csv = '' } = {}) {
     const parts = [];
     if (repo) parts.push(`REPO=${shellQuote(repo)}`);
     if (branch && branch !== 'main') parts.push(`RAMA=${shellQuote(branch)}`);
     parts.push(this._recoverScriptCommand());
+    if (csv) parts.push('--csv', shellQuote(csv));
     return parts.join(' ');
   }
 
@@ -972,6 +1064,7 @@ export class QaRunner extends HTMLElement {
 
     if (p.us) parts.push('--us', shellQuote(p.us));
     if (p.csv) parts.push('--csv', shellQuote(p.csv));
+    if (p.py) parts.push('--py', shellQuote(p.py));
     if (p.commits) parts.push('--commit', shellQuote(p.commits));
     if (p.tests) parts.push('--test', shellQuote(p.tests));
     if (p.strictTest) parts.push('--estricto');
@@ -1146,12 +1239,19 @@ export class QaRunner extends HTMLElement {
     });
 
     const watchEls = [
-      this._useUs, this._usInput, this._useCsv, this._csvInput,
+      this._useUs, this._usInput,
       this._execs, this._branch, this._fuente, this._venv, this._timeout,
       this._extra, this._autoRefresh
     ];
     for (const el of watchEls) {
-      el.addEventListener('change', () => { this._renderCommandPreview(); this._savePrefs(); });
+      el.addEventListener('change', () => {
+        if (el === this._branch) {
+          this._branchUserEdited = true;
+          this._publishState({ branch: this._branch.value.trim() });
+        }
+        this._renderCommandPreview();
+        this._savePrefs();
+      });
       el.addEventListener('input', () => { this._renderCommandPreview(); });
     }
 

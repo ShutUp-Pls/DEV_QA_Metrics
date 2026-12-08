@@ -39,7 +39,12 @@ export {
   getProjectRoutePyFiles,
   getProjectRoutePairs,
   getProjectRouteActiveStory,
+  getProjectRouteActiveCsv,
+  getProjectRouteActiveMd,
   getProjectRouteActivePy,
+  getProjectRouteCommits,
+  getProjectRouteGitBranch,
+  getProjectRouteGitBranches,
   getProjectRouteFormats,
   onProjectRouteAvailability
 } from './interactions.js';
@@ -57,7 +62,14 @@ export {
   getProjectMdFiles,
   getProjectPyFiles,
   getProjectPairs,
+  getProjectActiveCsv,
+  getProjectActiveMd,
+  getProjectActivePy,
+  getProjectCommits,
+  getProjectGitBranch,
+  getProjectGitBranches,
   getProjectFormats,
+  reloadProjectCommits,
   syncActiveProjectStory,
   resolveProjectRoute
 } from './project-route/project-route.js';

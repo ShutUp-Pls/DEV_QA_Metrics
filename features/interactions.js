@@ -15,7 +15,13 @@ export const PROJECT_ROUTE_INITIAL_STATE = Object.freeze({
   pyFiles: [],
   pairs: [],
   activeStoryKey: '',
+  activeCsvRoute: null,
+  activeMdRoute: null,
   activePyRoute: null,
+  commits: [],
+  gitBranch: '',
+  gitBranches: [],
+  isGitRepo: false,
   formats: null
 });
 
@@ -25,6 +31,10 @@ export const RUNNER_INITIAL_STATE = Object.freeze({
   serverAvailable: false,
   recoverAvailable: false,
   repo: '',
+  csvPath: '',
+  pyPath: '',
+  branch: '',
+  commitCount: 0,
   status: 'idle'
 });
 
@@ -133,22 +143,42 @@ export const getProjectRouteActiveStory = (st = getFeatureState('projectRoute'))
   return st.pairs.find(p => p.key === st.activeStoryKey) || null;
 };
 
-export const getProjectRouteActivePy = (st = getFeatureState('projectRoute')) => {
+function resolveStoryFileRoute(st, ext, cachedKey) {
   if (!isProjectRouteConnected(st)) return null;
-  if (st.activePyRoute) return st.activePyRoute;
+  if (st[cachedKey]) return st[cachedKey];
   const story = getProjectRouteActiveStory(st);
   if (!story) return null;
-  const ok = story.pyStatus === 'ok' && Boolean(story.pyPath);
+  const raw = String(story[`${ext}Path`] || '').replace(/\\/g, '/').replace(/^\/+|^\.\//g, '').trim();
+  const ok = story[`${ext}Status`] === 'ok' && Boolean(raw);
   return {
     storyKey: story.key || '',
-    path: ok ? String(story.pyPath || '').replace(/\\/g, '/').replace(/^\/+|^\.\//g, '').trim() : '',
-    rawPath: String(story.pyPath || '').replace(/\\/g, '/').replace(/^\/+|^\.\//g, '').trim(),
-    name: ok ? (story.pyName || '') : '',
-    handle: ok ? (story.pyHandle || null) : null,
-    status: story.pyStatus || 'missing',
-    reason: story.pyReason || 'Sin archivo .py'
+    ext,
+    path: ok ? raw : '',
+    rawPath: raw,
+    name: ok ? (story[`${ext}Name`] || '') : '',
+    handle: ok ? (story[`${ext}Handle`] || null) : null,
+    status: story[`${ext}Status`] || 'missing',
+    reason: story[`${ext}Reason`] || `Sin archivo .${ext}`
   };
-};
+}
+
+export const getProjectRouteActiveCsv = (st = getFeatureState('projectRoute')) =>
+  resolveStoryFileRoute(st, 'csv', 'activeCsvRoute');
+
+export const getProjectRouteActiveMd = (st = getFeatureState('projectRoute')) =>
+  resolveStoryFileRoute(st, 'md', 'activeMdRoute');
+
+export const getProjectRouteActivePy = (st = getFeatureState('projectRoute')) =>
+  resolveStoryFileRoute(st, 'py', 'activePyRoute');
+
+export const getProjectRouteCommits = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) && Array.isArray(st.commits) ? st.commits : []);
+
+export const getProjectRouteGitBranch = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) ? String(st.gitBranch || '').trim() : '');
+
+export const getProjectRouteGitBranches = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) && Array.isArray(st.gitBranches) ? st.gitBranches : []);
 
 export const getProjectRouteFormats = (st = getFeatureState('projectRoute')) =>
   (st?.formats || null);
@@ -167,16 +197,66 @@ export function onProjectRouteAvailability(targetFeature, { id = '', onLoaded, o
   });
 }
 
-onProjectRouteAvailability('runner', {
-  id: 'projectRoute:syncRepo->runner',
-  onLoaded: ({ sourceState, setTargetState, targetController }) => {
-    const repo = getProjectRouteFsPath(sourceState);
-    setTargetState({ repo });
-    targetController?.setRepo?.(repo);
+function syncRunnerFromProjectRoute({ sourceState, setTargetState, targetController }) {
+  const connected = isProjectRouteConnected(sourceState);
+  const repo = connected ? getProjectRouteFsPath(sourceState) : '';
+  const csvRoute = connected ? getProjectRouteActiveCsv(sourceState) : null;
+  const pyRoute = connected ? getProjectRouteActivePy(sourceState) : null;
+  const commits = connected ? getProjectRouteCommits(sourceState) : [];
+  const gitBranch = connected ? getProjectRouteGitBranch(sourceState) : '';
+
+  setTargetState({
+    repo,
+    csvPath: csvRoute?.status === 'ok' ? csvRoute.path : '',
+    pyPath: pyRoute?.status === 'ok' ? pyRoute.path : '',
+    branch: gitBranch,
+    commitCount: commits.length
+  });
+  targetController?.setProjectContext?.({ repo, csvRoute, pyRoute, commits, gitBranch });
+}
+
+function sameFileRoute(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.storyKey === b.storyKey
+    && a.path === b.path
+    && a.rawPath === b.rawPath
+    && a.status === b.status
+    && a.handle === b.handle
+    && a.reason === b.reason;
+}
+
+defineInteraction({
+  id: 'projectRoute:syncContext->runner',
+  source: 'projectRoute',
+  target: 'runner',
+  when: (next, prev) => {
+    if (next === prev) return true;
+    const connA = isProjectRouteConnected(next);
+    const connB = isProjectRouteConnected(prev);
+    if (connA !== connB) return true;
+    if (!connA) return false;
+    return getProjectRouteFsPath(next) !== getProjectRouteFsPath(prev)
+      || !sameFileRoute(getProjectRouteActiveCsv(next), getProjectRouteActiveCsv(prev))
+      || !sameFileRoute(getProjectRouteActivePy(next), getProjectRouteActivePy(prev))
+      || next.commits !== prev.commits
+      || next.gitBranch !== prev.gitBranch;
   },
-  onUnloaded: ({ setTargetState, targetController }) => {
-    setTargetState({ repo: '' });
-    targetController?.setRepo?.('');
+  effect: syncRunnerFromProjectRoute
+});
+
+defineInteraction({
+  id: 'runner:syncBranch->projectRoute',
+  source: 'runner',
+  target: 'projectRoute',
+  runOnBind: false,
+  when: (next, prev) => {
+    const b = String(next?.branch || '').trim();
+    const pb = String(prev?.branch || '').trim();
+    return Boolean(b && b !== pb && b !== getProjectRouteGitBranch());
+  },
+  effect: ({ sourceState, targetController }) => {
+    targetController?.loadGitCommits?.(sourceState.branch);
   }
 });
 
