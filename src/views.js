@@ -1133,10 +1133,8 @@ export function notificarMdGuardado(res, { silentToast = false } = {}) {
         : `✔ Guardado en ${res.fileName}`,
       res.restored ? 'warn' : 'ok'
     );
-  } else if (res.error) {
-    showToast(`No se pudo escribir directo (${res.error}), copia descargada: ${res.fileName}`, 'warn');
   } else {
-    showToast(`Copia descargada: ${res.fileName}`, 'warn');
+    showToast(`No se pudo guardar ${res.fileName}: ${res.error || 'error de escritura'}`, 'err');
   }
 }
 

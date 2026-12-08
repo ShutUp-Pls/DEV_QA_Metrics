@@ -9,7 +9,6 @@
   --_pr-box-bg: #fafafa; --_pr-box-connected-bg: #fafafa; --_pr-box-connected-bd: #ccc;
   --_pr-input-bg: #fff; --_pr-focus-bd: #999; --_pr-focus-ring: transparent;
   --_pr-select-bg: #e5e5e5; --_pr-select-hover-bg: #e5e5e5;
-  --_pr-banner-bg: #f5f5f5; --_pr-banner-bd: #999; --_pr-banner-color: inherit;
   --_pr-tr: none;
 }
 :host([hidden]), :host(.hidden) { display: none !important; }
@@ -25,7 +24,6 @@
   --_pr-box-bg: #f9fafb; --_pr-box-connected-bg: #f9fafb; --_pr-box-connected-bd: var(--bd, #e5e7eb);
   --_pr-input-bg: #fff; --_pr-focus-ring: rgba(37, 99, 235, .16);
   --_pr-select-bg: #f3f4f6; --_pr-select-hover-bg: var(--n-200, #e5e7eb);
-  --_pr-banner-bg: #eff6ff; --_pr-banner-bd: #bfdbfe; --_pr-banner-color: #1e3a8a;
 }
 :host([theme="dark"]) {
   --_pr-pri: #3b82f6; --_pr-sec: #cbd5e1; --_pr-txt: #f3f4f6; --_pr-mut: #9ca3af;
@@ -33,20 +31,10 @@
   --_pr-box-bg: #252526; --_pr-box-connected-bg: #252526; --_pr-box-connected-bd: #334155;
   --_pr-input-bg: #18181b; --_pr-focus-ring: rgba(59, 130, 246, .24);
   --_pr-select-bg: #2d2d30; --_pr-select-hover-bg: #3c3c3c;
-  --_pr-banner-bg: rgba(37, 99, 235, .16); --_pr-banner-bd: #3b82f6; --_pr-banner-color: #dbeafe;
 }
 
 * { box-sizing: border-box; }
 .hidden { display: none !important; }
-.pr-row { display: flex; gap: 0.45rem; align-items: center; flex-wrap: wrap; }
-.pr-ml-auto { margin-left: auto; }
-
-.pr-banner {
-  display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap;
-  background: var(--pr-banner-bg, var(--_pr-banner-bg)); color: var(--pr-banner-color, var(--_pr-banner-color));
-  border: 1px solid var(--pr-banner-bd, var(--_pr-banner-bd)); border-left: 4px solid var(--pr-pri, var(--_pr-pri));
-  border-radius: var(--pr-radius, var(--_pr-rad)); padding: 0.75rem 1rem; margin-bottom: 1rem; font-size: 0.86rem;
-}
 .pr-panel { background: var(--pr-bg, var(--_pr-card-bg)); color: var(--pr-color, var(--_pr-txt)); border: 1px solid var(--pr-border, var(--_pr-bd)); border-radius: var(--pr-radius, var(--_pr-rad)); padding: 0.85rem 1rem; margin-bottom: 1rem; }
 .pr-box { border: 1px solid var(--_pr-box-bd); border-radius: var(--_pr-box-r); padding: 0.75rem 0.85rem; background: var(--pr-box-bg, var(--_pr-box-bg)); display: flex; flex-direction: column; gap: 0.65rem; transition: var(--_pr-tr); }
 .pr-box.connected { border-color: var(--pr-connected-border, var(--_pr-box-connected-bd)); background: var(--pr-connected-bg, var(--_pr-box-connected-bg)); }

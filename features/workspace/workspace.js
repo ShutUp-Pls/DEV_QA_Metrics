@@ -25,8 +25,7 @@ import {
   createSheet,
   createEditor,
   createSegmentedSwitch,
-  showToast,
-  descargarBlob
+  showToast
 } from '../../components/index.js';
 
 const TAG_NAME = 'qa-workspace';
@@ -1114,7 +1113,6 @@ export class QaWorkspace extends HTMLElement {
         source,
         createdNow: false,
         restored: true,
-        downloaded: false,
         dirty: this._md.dirty,
         fileName: this._md.pair?.mdName || this._md.fileName || 'documentacion.md',
         content: rawToSave,
@@ -1130,7 +1128,7 @@ export class QaWorkspace extends HTMLElement {
     if (source === 'editor' && !wasDirty) return null;
 
     const pair = this._md.pair;
-    let writeError = null;
+    const fileName = pair?.mdName || this._md.fileName || 'documentacion.md';
     let result = null;
 
     try {
@@ -1146,47 +1144,40 @@ export class QaWorkspace extends HTMLElement {
         pair.mdReason = 'MD válido';
         createdNow = true;
       }
-      if (targetHandle && await ensurePermission(targetHandle, true)) {
-        const w = await targetHandle.createWritable();
-        await w.write(rawToSave);
-        await w.close();
-        this._md.savedRaw = rawToSave;
-        this._md.dirty = false;
-        result = {
-          ok: true,
-          source,
-          createdNow,
-          restored,
-          downloaded: false,
-          fileName: pair?.mdName || this._md.fileName || 'documentacion.md',
-          content: rawToSave,
-          pair
-        };
+      if (!targetHandle || !await ensurePermission(targetHandle, true)) {
+        throw new Error('sin permiso de escritura o archivo .md no conectado');
       }
-    } catch (e) {
-      writeError = e.message;
-    }
-
-    if (!result) {
-      const fileName = this._md.fileName || 'documentacion.md';
-      descargarBlob(new Blob([rawToSave], { type: 'text/markdown;charset=utf-8' }), fileName);
+      const w = await targetHandle.createWritable();
+      await w.write(rawToSave);
+      await w.close();
       this._md.savedRaw = rawToSave;
       this._md.dirty = false;
+      result = {
+        ok: true,
+        source,
+        createdNow,
+        restored,
+        fileName: pair?.mdName || fileName,
+        content: rawToSave,
+        pair
+      };
+    } catch (e) {
+      this._md.dirty = this._md.raw !== this._md.savedRaw;
       result = {
         ok: false,
         source,
         createdNow: false,
         restored,
-        downloaded: true,
+        dirty: this._md.dirty,
         fileName,
         content: rawToSave,
         pair,
-        error: writeError
+        error: e.message || 'No se pudo escribir el archivo .md'
       };
     }
 
     this._renderMdEditor({ preserveScroll: true, preserveFocusRange: !restored });
-    this._publishState({ mdDirty: false });
+    this._publishState({ mdDirty: this._md.dirty });
     this._hooks.onMdSaved?.(result);
     this._emit('workspace-md-saved', result);
     return result;
@@ -1331,29 +1322,22 @@ export class QaWorkspace extends HTMLElement {
     if (!wasDirty) return;
 
     try {
-      if (f.handle && await ensurePermission(f.handle, true)) {
-        const w = await f.handle.createWritable();
-        await w.write(f.content);
-        await w.close();
-        f.savedContent = f.content;
-        this._renderCodeEditor({ preserveScroll: true });
-        this._publishState({ codeDirty: this.hasUnsavedCode() });
-        this._hooks.onCodeSaved?.({ ok: true, path: f.path, restored });
-        this._emit('workspace-code-saved', { ok: true, path: f.path, restored });
-        showToast(
-          restored
-            ? `🛡 Estructura mínima restaurada y guardada en ${f.path}`
-            : `✔ Guardado en ${f.path}`,
-          restored ? 'warn' : 'ok'
-        );
-        return;
+      if (!f.handle || !await ensurePermission(f.handle, true)) {
+        throw new Error('sin permiso de escritura');
       }
-      throw new Error('sin permiso de escritura');
+      const w = await f.handle.createWritable();
+      await w.write(f.content);
+      await w.close();
+      f.savedContent = f.content;
+      this._renderCodeEditor({ preserveScroll: true });
+      this._publishState({ codeDirty: this.hasUnsavedCode() });
+      this._hooks.onCodeSaved?.({ ok: true, path: f.path, restored });
+      this._emit('workspace-code-saved', { ok: true, path: f.path, restored });
+      showToast(`✔ Guardado en ${f.path}`, 'ok');
     } catch (e) {
-      this._renderCodeEditor();
-      showToast(`No se pudo guardar directo (${e.message}). Descargando copia...`, 'warn');
-      descargarBlob(new Blob([f.content], { type: 'text/plain;charset=utf-8' }), f.name);
-      this._hooks.onCodeSaved?.({ ok: false, path: f.path, restored, downloaded: true, error: e.message });
+      this._renderCodeEditor({ preserveScroll: true });
+      showToast(`No se pudo guardar ${f.path}: ${e.message}`, 'err');
+      this._hooks.onCodeSaved?.({ ok: false, path: f.path, restored, error: e.message });
     }
   }
 

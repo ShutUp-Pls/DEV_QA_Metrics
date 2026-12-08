@@ -7,7 +7,6 @@ export {
   joinFsPath,
   ServerDirHandle,
   ServerFileHandle,
-  IDB,
   ensurePermission,
   FALLBACK_CFG,
   CFG,

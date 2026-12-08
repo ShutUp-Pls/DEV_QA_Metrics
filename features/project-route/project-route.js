@@ -13,7 +13,6 @@ import {
   cleanInputPath,
   joinFsPath,
   ServerDirHandle,
-  IDB,
   ensurePermission,
   readConfigJson,
   updateConfigJson
@@ -1175,8 +1174,6 @@ export class QaProjectRoute extends HTMLElement {
     this._fullPath = '';
     this._locked = false;
     this._refreshing = false;
-    this._pendingHandle = null;
-    this._configFileHandle = null;
     this._defaultRoute = '';
     this._lastAppliedPath = '';
     this._lastAttemptedInput = '';
@@ -1200,14 +1197,6 @@ export class QaProjectRoute extends HTMLElement {
     const wrap = document.createElement('div');
     wrap.className = 'pr-root';
     wrap.innerHTML = `
-      <div class="pr-banner hidden" data-ref="banner" part="banner">
-        <span data-ref="bannerTxt"></span>
-        <div class="pr-row pr-ml-auto">
-          <qa-button data-ref="btnResume" variant="primary" size="sm">🔗 Reanudar ruta por defecto</qa-button>
-          <qa-button data-ref="btnClear" variant="ghost" size="sm">🗑️ Quitar por defecto</qa-button>
-        </div>
-      </div>
-
       <section class="pr-panel" part="panel">
         <div class="pr-box" data-ref="box" part="box">
           <div class="pr-bar-row" part="bar-row">
@@ -1317,10 +1306,6 @@ export class QaProjectRoute extends HTMLElement {
     root.append(wrap);
 
     const q = ref => wrap.querySelector(`[data-ref="${ref}"]`);
-    this._banner = q('banner');
-    this._bannerTxt = q('bannerTxt');
-    this._btnResume = q('btnResume');
-    this._btnClear = q('btnClear');
     this._box = q('box');
     this._pathBar = q('pathBar');
     this._input = q('input');
@@ -1452,7 +1437,6 @@ export class QaProjectRoute extends HTMLElement {
     const wasConnected = Boolean(this._dirHandle || this._fullPath);
     this._dirHandle = null;
     this._fullPath = '';
-    this._pendingHandle = null;
     this._lastAppliedPath = '';
     this._lastAttemptedInput = '';
     this._refreshing = false;
@@ -1467,7 +1451,6 @@ export class QaProjectRoute extends HTMLElement {
     this._gitBranches = [];
     this._isGitRepo = false;
 
-    this._hideBanner();
     if (clearInput) this._input.value = '';
 
     this._publishState({
@@ -1478,7 +1461,6 @@ export class QaProjectRoute extends HTMLElement {
       isServerHandle: false,
       locked: this._locked,
       refreshing: false,
-      pendingResume: false,
       status: 'idle',
       csvFiles: [],
       mdFiles: [],
@@ -1805,10 +1787,7 @@ export class QaProjectRoute extends HTMLElement {
         this._publishState({ status: 'missing' });
       } else {
         if (!silentToast) {
-          showToast(
-            'Para cargar una ruta escrita manualmente, inicia la app con "python3 server.py" o usa 📂 Seleccionar.',
-            'warn'
-          );
+          showToast('Servidor local no disponible. Inicia la app con "python3 server.py".', 'warn');
         }
         this._publishState({ status: 'error' });
       }
@@ -1821,32 +1800,21 @@ export class QaProjectRoute extends HTMLElement {
     return true;
   }
 
-  /** Abre el selector de carpetas (nativo vía server.py o File System Access API). */
+  /** Abre el selector nativo de carpetas vía server.py. */
   async selectDirectory() {
     if (this._locked || this.disabled) return false;
 
     const initialDir = this._fullPath || cleanInputPath(this._input.value);
     const native = await pickDirectoryNative(initialDir);
-    if (native.available) {
-      if (native.cancelled || !native.path) return false;
-      const handle = new ServerDirHandle(native.path);
-      await this._connectHandle(handle, native.path);
-      return true;
-    }
-
-    if (!('showDirectoryPicker' in window)) {
-      showToast('Tu navegador no soporta selección de carpetas (usa Chrome/Edge o inicia con python3 server.py).', 'err');
+    if (!native.available) {
+      showToast('Selector nativo no disponible. Inicia la app con "python3 server.py" o escribe la ruta manualmente.', 'warn');
       return false;
     }
+    if (native.cancelled || !native.path) return false;
 
-    try {
-      const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
-      await this._connectHandle(handle, handle.name);
-      return true;
-    } catch (e) {
-      if (e.name !== 'AbortError') showToast('Error al conectar proyecto: ' + e.message, 'err');
-      return false;
-    }
+    const handle = new ServerDirHandle(native.path);
+    await this._connectHandle(handle, native.path);
+    return true;
   }
 
   /** Alterna entre editar la ruta y establecerla/guardarla en config.json. */
@@ -1876,64 +1844,38 @@ export class QaProjectRoute extends HTMLElement {
 
     const routeToSave = this._fullPath || this._dirHandle.name;
 
-    if (!this._dirHandle.isServerHandle) {
-      try {
-        await IDB.set('projDir', this._dirHandle);
-        await IDB.del('pairsDir');
-      } catch (_) {}
-    }
+    const res = await updateConfigJson(cfg => ({
+      ...cfg,
+      RUTAS_DEFECTO: { ...(cfg.RUTAS_DEFECTO || {}), proyecto: routeToSave }
+    }));
 
-    const res = await updateConfigJson(
-      cfg => ({
-        ...cfg,
-        RUTAS_DEFECTO: { ...(cfg.RUTAS_DEFECTO || {}), proyecto: routeToSave }
-      }),
-      { configFileHandle: this._configFileHandle }
-    );
-    if (res.handle) this._configFileHandle = res.handle;
-
-    if (res.mode === 'aborted') {
-      showToast('Guardado de config.json cancelado.', 'warn');
+    if (!res.ok) {
+      showToast(res.error || 'No se pudo guardar config.json en el servidor.', 'err');
       return false;
     }
 
     this._defaultRoute = routeToSave;
     this._locked = true;
-    this._pendingHandle = null;
-    this._hideBanner();
-    this._publishState({ locked: true, pendingResume: false });
+    this._publishState({ locked: true });
     this._renderUI();
 
     this._emit('project-config-change', { config: res.config, route: routeToSave, mode: res.mode });
     this._emit('project-lock-change', { locked: true, path: routeToSave });
 
-    showToast(
-      res.mode === 'download'
-        ? '🔒 Ruta establecida (config.json descargado; reemplázalo en la carpeta de la app).'
-        : '🔒 Ruta establecida y guardada en config.json.',
-      'ok'
-    );
+    showToast('🔒 Ruta establecida y guardada en config.json.', 'ok');
     return true;
   }
 
-  /** Elimina la ruta por defecto de config.json e IndexedDB y desconecta. */
+  /** Elimina la ruta por defecto de config.json y desconecta. */
   async clearDefaultRoute() {
-    try {
-      await IDB.del('projDir');
-      await IDB.del('pairsDir');
-    } catch (_) {}
+    const res = await updateConfigJson(cfg => ({
+      ...cfg,
+      RUTAS_DEFECTO: { ...(cfg.RUTAS_DEFECTO || {}), proyecto: '' }
+    }));
 
-    const res = await updateConfigJson(
-      cfg => ({
-        ...cfg,
-        RUTAS_DEFECTO: { ...(cfg.RUTAS_DEFECTO || {}), proyecto: '' }
-      }),
-      { configFileHandle: this._configFileHandle }
-    );
-    if (res.handle) this._configFileHandle = res.handle;
-
-    if (res.mode === 'aborted') {
-      showToast('Se limpió la ruta en memoria; recuerda actualizar config.json.', 'warn');
+    if (!res.ok) {
+      showToast(res.error || 'No se pudo actualizar config.json en el servidor.', 'err');
+      return false;
     }
 
     this._defaultRoute = '';
@@ -1942,29 +1884,12 @@ export class QaProjectRoute extends HTMLElement {
     this._emit('project-config-change', { config: res.config, route: '', mode: res.mode });
     this._emit('project-lock-change', { locked: false, path: '' });
     showToast('Ruta por defecto eliminada.', 'ok');
-  }
-
-  /** Reactiva permisos del navegador sobre el handle guardado en IndexedDB. */
-  async resumeDefaultRoute() {
-    if (!this._pendingHandle) {
-      return this.selectDirectory();
-    }
-
-    const granted = await ensurePermission(this._pendingHandle, true);
-    if (!granted) {
-      showToast('Permiso no concedido. Puedes reintentar o seleccionar la carpeta manualmente.', 'warn');
-      return false;
-    }
-
-    const handle = this._pendingHandle;
-    this._locked = true;
-    await this._connectHandle(handle, handle.name, { silentToast: true });
     return true;
   }
 
   /**
    * Hidrata la ruta por defecto leyendo config.json (exclusivo de esta feature)
-   * y conectando vía server.py o IndexedDB. Evita ejecuciones paralelas duplicadas.
+   * y conectando vía server.py. Evita ejecuciones paralelas duplicadas.
    */
   async hydrateFromConfig() {
     if (this._hydratePromise) return this._hydratePromise;
@@ -1983,84 +1908,26 @@ export class QaProjectRoute extends HTMLElement {
     const defName = extractDefaultProjectRoute(cfgRes.data);
     this._defaultRoute = defName;
 
-    let savedProj = null;
-    try {
-      this._configFileHandle = await IDB.get('configFile');
-      savedProj = await IDB.get('projDir');
-    } catch (_) { /* IndexedDB no disponible */ }
-
     if (!defName) {
       this._renderUI();
       return { ok: true, connected: false, configLoaded: cfgRes.ok };
     }
 
-    // 1) Intentar conectar directamente vía server.py
     const verified = await verifyDirectoryPath(defName);
-    if (verified.serverAvailable) {
-      if (verified.ok) {
-        this._locked = true;
-        await this._connectHandle(
-          new ServerDirHandle(verified.path, verified.name),
-          verified.path,
-          { silentToast: true }
-        );
-        return { ok: true, connected: true, configLoaded: cfgRes.ok };
-      }
-
-      // El servidor respondió pero la carpeta ya no existe
-      this._fullPath = defName;
-      this._locked = false;
-      this._lastAttemptedInput = defName;
-      this._input.value = defName;
-      this._publishState({
-        connected: false,
-        path: defName,
-        name: '',
-        dirHandle: null,
-        isServerHandle: false,
-        locked: false,
-        pendingResume: false,
-        ...buildActiveRoutesPatch(null),
-        commits: [],
-        gitBranch: '',
-        gitBranches: [],
-        isGitRepo: false,
-        status: 'missing'
-      });
-      this._renderUI();
-      showToast(`La ruta guardada no existe: ${defName}`, 'warn');
-      return { ok: false, connected: false, configLoaded: cfgRes.ok };
-    }
-
-    // 2) Respaldo navegador (IndexedDB + permisos)
-    let needPrompt = false;
-    if (savedProj && savedProj.name === defName) {
-      if (await ensurePermission(savedProj, false)) {
-        this._locked = true;
-        await this._connectHandle(savedProj, savedProj.name, { silentToast: true });
-        return { ok: true, connected: true, configLoaded: cfgRes.ok };
-      }
-      this._pendingHandle = savedProj;
-      needPrompt = true;
+    if (verified.ok) {
+      this._locked = true;
+      await this._connectHandle(
+        new ServerDirHandle(verified.path, verified.name),
+        verified.path,
+        { silentToast: true }
+      );
+      return { ok: true, connected: true, configLoaded: cfgRes.ok };
     }
 
     this._fullPath = defName;
     this._locked = false;
     this._lastAttemptedInput = defName;
     this._input.value = defName;
-
-    if (needPrompt) {
-      this._showBanner(
-        `Ruta por defecto encontrada (${defName}). Haz clic para reactivar los permisos del navegador:`,
-        '🔗 Reanudar ruta por defecto'
-      );
-    } else if (!this._dirHandle) {
-      this._showBanner(
-        `Ruta por defecto declarada (${defName}), pero este navegador aún no tiene permiso sobre ella:`,
-        `📂 Seleccionar "${defName}"`
-      );
-    }
-
     this._publishState({
       connected: false,
       path: defName,
@@ -2068,16 +1935,21 @@ export class QaProjectRoute extends HTMLElement {
       dirHandle: null,
       isServerHandle: false,
       locked: false,
-      pendingResume: true,
       ...buildActiveRoutesPatch(null),
       commits: [],
       gitBranch: '',
       gitBranches: [],
       isGitRepo: false,
-      status: 'pending'
+      status: verified.serverAvailable ? 'missing' : 'error'
     });
     this._renderUI();
-    return { ok: true, connected: false, pendingResume: true, configLoaded: cfgRes.ok };
+    showToast(
+      verified.serverAvailable
+        ? `La ruta guardada no existe: ${defName}`
+        : 'Servidor local no disponible. Inicia la app con "python3 server.py".',
+      'warn'
+    );
+    return { ok: false, connected: false, configLoaded: cfgRes.ok };
   }
 
   /* ── Internos ── */
@@ -2087,17 +1959,11 @@ export class QaProjectRoute extends HTMLElement {
     const changedProject = fullPath !== this._fullPath || dirHandle !== this._dirHandle;
     this._dirHandle = dirHandle;
     this._fullPath = fullPath;
-    this._pendingHandle = null;
     this._lastAppliedPath = fullPath;
     this._lastAttemptedInput = fullPath;
     if (changedProject) this._storyOverrides.clear();
 
-    this._hideBanner();
     this._input.value = fullPath;
-
-    if (!dirHandle.isServerHandle && this._defaultRoute && dirHandle.name === this._defaultRoute) {
-      try { await IDB.set('projDir', dirHandle); } catch (_) {}
-    }
 
     const [scan, git] = await Promise.all([
       scanProjectFilesByFormat(dirHandle),
@@ -2121,7 +1987,6 @@ export class QaProjectRoute extends HTMLElement {
       isServerHandle: Boolean(dirHandle.isServerHandle),
       locked: this._locked,
       refreshing: false,
-      pendingResume: false,
       status: 'connected',
       csvFiles: scan.csvFiles,
       mdFiles: scan.mdFiles,
@@ -2381,22 +2246,9 @@ export class QaProjectRoute extends HTMLElement {
     this.dispatchEvent(new CustomEvent(name, { bubbles: true, composed: true, detail }));
   }
 
-  _showBanner(text, resumeLabel) {
-    this._bannerTxt.textContent = text;
-    this._btnResume.textContent = resumeLabel;
-    this._btnResume.setVisible(true);
-    this._banner.classList.remove('hidden');
-  }
-
-  _hideBanner() {
-    this._banner.classList.add('hidden');
-  }
-
   _syncTheme() {
     const t = this.theme;
     this._styles.setTheme(t);
-    this._btnResume.theme = t;
-    this._btnClear.theme = t;
     this._btnSelect.theme = t;
     this._btnRefresh.theme = t;
     this._btnToggleLock.theme = t;
@@ -2501,9 +2353,6 @@ export class QaProjectRoute extends HTMLElement {
         fullPath: this._fullPath
       });
     });
-
-    this._btnResume.addEventListener('click', () => this.resumeDefaultRoute());
-    this._btnClear.addEventListener('click', () => this.clearDefaultRoute());
   }
 }
 
@@ -2639,7 +2488,7 @@ export async function resolveProjectRoute() {
       gitBranches: [],
       isGitRepo: false,
       formats: PROJECT_FORMATS,
-      status: verified.serverAvailable ? 'missing' : 'pending'
+      status: verified.serverAvailable ? 'missing' : 'error'
     });
   }
 
@@ -2656,7 +2505,6 @@ export async function resolveProjectRoute() {
     isServerHandle: true,
     locked: true,
     refreshing: false,
-    pendingResume: false,
     status: 'connected',
     csvFiles: scan.csvFiles,
     mdFiles: scan.mdFiles,

@@ -51,11 +51,11 @@ export function initWorkspace(hooks = {}) {
     onMdSync: () => hooks.onMdSync?.(),
     onMdSaved: res => {
       state.md.raw = res.content;
-      if (res.restoredOnly) {
-        state.md.dirty = Boolean(res.dirty);
-      } else {
+      if (res.ok) {
         state.md.savedRaw = res.content;
         state.md.dirty = false;
+      } else {
+        state.md.dirty = Boolean(res.dirty ?? (state.md.raw !== state.md.savedRaw));
       }
       hooks.onMdSaved?.(res);
     },
@@ -175,7 +175,7 @@ export async function removeTestFromPyFile(t) {
 
 /**
  * Sincroniza `state.md.raw` hacia `<qa-workspace>` y ejecuta el guardado a disco
- * (con guardián de integridad o respaldo por descarga).
+ * (con guardián de integridad vía server.py).
  */
 export async function writeMdToDisk({ skipIntegrity = false } = {}) {
   renderMdEditorForCurrentTest({ preserveScroll: true, preserveFocusRange: true });

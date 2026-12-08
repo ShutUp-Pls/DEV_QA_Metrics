@@ -8,7 +8,6 @@ export const PROJECT_ROUTE_INITIAL_STATE = Object.freeze({
   isServerHandle: false,
   locked: false,
   refreshing: false,
-  pendingResume: false,
   status: 'idle',
   csvFiles: [],
   mdFiles: [],

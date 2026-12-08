@@ -1,7 +1,5 @@
 // features/common.js — NEXO COMÚN de features/.
-// Conserva intactas las secciones 2 (rutas), 3 (ServerHandles), 4 (IDB/permisos) y 5 (config.json).
-
-import { descargarBlob } from '../components/index.js';
+// Conserva intactas las secciones 2 (rutas), 3 (ServerHandles), 4 (permisos) y 5 (config.json).
 
 /* ══════════════════════════════════════════════════════════════════════
  * 2 · Utilidades y constantes genéricas de rutas
@@ -130,45 +128,8 @@ export class ServerDirHandle {
 }
 
 /* ══════════════════════════════════════════════════════════════════════
- * 4 · Persistencia local (IndexedDB) y permisos del navegador
+ * 4 · Permisos sobre handles
  * ══════════════════════════════════════════════════════════════════════ */
-
-export const IDB = {
-  open() {
-    return new Promise((res, rej) => {
-      const req = indexedDB.open('qa_metricas_routes_v1', 1);
-      req.onupgradeneeded = () => req.result.createObjectStore('kv');
-      req.onsuccess = () => res(req.result);
-      req.onerror = () => rej(req.error);
-    });
-  },
-  async get(key) {
-    const db = await this.open();
-    return new Promise((res, rej) => {
-      const req = db.transaction('kv', 'readonly').objectStore('kv').get(key);
-      req.onsuccess = () => res(req.result ?? null);
-      req.onerror = () => rej(req.error);
-    });
-  },
-  async set(key, val) {
-    const db = await this.open();
-    return new Promise((res, rej) => {
-      const tx = db.transaction('kv', 'readwrite');
-      tx.objectStore('kv').put(val, key);
-      tx.oncomplete = () => res();
-      tx.onerror = () => rej(tx.error);
-    });
-  },
-  async del(key) {
-    const db = await this.open();
-    return new Promise((res, rej) => {
-      const tx = db.transaction('kv', 'readwrite');
-      tx.objectStore('kv').delete(key);
-      tx.oncomplete = () => res();
-      tx.onerror = () => rej(tx.error);
-    });
-  }
-};
 
 /** Verifica (y opcionalmente solicita) permiso de lectura/escritura sobre un handle. */
 export async function ensurePermission(handle, ask = false) {
@@ -293,30 +254,20 @@ let lastConfigSnapshot = null;
 
 /** Lee config.json desde la raíz del proyecto sin depender de src/. */
 export async function readConfigJson() {
-  const urls = [];
-  try { urls.push(new URL('../config.json', import.meta.url).href); } catch (_) {}
-  urls.push('./config.json');
-
-  let lastErr = null;
-  for (const url of [...new Set(urls)]) {
-    try {
-      const resp = await fetch(url, { cache: 'no-store' });
-      if (!resp.ok) {
-        lastErr = new Error(`HTTP ${resp.status} al cargar ${url}`);
-        continue;
-      }
-      const data = await resp.json();
-      lastConfigSnapshot = structuredClone(data);
-      return { ok: true, data, url };
-    } catch (e) {
-      lastErr = e;
-    }
+  const url = new URL('../config.json', import.meta.url).href;
+  try {
+    const resp = await fetch(url, { cache: 'no-store' });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status} al cargar ${url}`);
+    const data = await resp.json();
+    lastConfigSnapshot = structuredClone(data);
+    return { ok: true, data, url };
+  } catch (e) {
+    return {
+      ok: false,
+      data: lastConfigSnapshot ? structuredClone(lastConfigSnapshot) : null,
+      error: e
+    };
   }
-  return {
-    ok: false,
-    data: lastConfigSnapshot ? structuredClone(lastConfigSnapshot) : null,
-    error: lastErr
-  };
 }
 
 /** Carga config.json e hidrata `CFG` en memoria. */
@@ -330,73 +281,36 @@ export async function loadConfig() {
   return { ok: false, error: res.error, data: CFG };
 }
 
-/**
- * Escribe un objeto completo en config.json: vía server.py, mediante FileHandle
- * guardado en IndexedDB, con selector de archivos o descarga de respaldo.
- * @returns {Promise<{ mode: 'direct'|'saved'|'aborted'|'download', handle: any }>}
- */
-export async function writeConfigJson(cfgData, { configFileHandle = null } = {}) {
+/** Escribe un objeto completo en config.json vía server.py. */
+export async function writeConfigJson(cfgData) {
   const jsonText = JSON.stringify(cfgData, null, 2) + '\n';
-  lastConfigSnapshot = structuredClone(cfgData);
-
-  // 1) Guardado directo vía server.py
   try {
     const resp = await fetch('/api/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: jsonText
     });
-    if (resp.ok) {
-      const data = await resp.json();
-      if (data.ok) return { mode: 'direct', handle: configFileHandle };
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+      return { ok: false, mode: 'error', error: data.error || `HTTP ${resp.status} al guardar config.json` };
     }
-  } catch (_) { /* servidor local no activo; usar respaldo del navegador */ }
-
-  // 2) Handle conocido de config.json
-  let handle = configFileHandle;
-  if (!handle) {
-    try { handle = await IDB.get('configFile'); } catch (_) {}
+    lastConfigSnapshot = structuredClone(cfgData);
+    return { ok: true, mode: 'direct' };
+  } catch (e) {
+    return { ok: false, mode: 'error', error: e?.message || 'No se pudo conectar con server.py para guardar config.json.' };
   }
-  if (handle && await ensurePermission(handle, true)) {
-    const w = await handle.createWritable();
-    await w.write(jsonText);
-    await w.close();
-    return { mode: 'direct', handle };
-  }
-
-  // 3) Selector de guardado del navegador
-  if ('showSaveFilePicker' in window) {
-    try {
-      const picked = await window.showSaveFilePicker({
-        suggestedName: 'config.json',
-        types: [{ description: 'Configuración JSON', accept: { 'application/json': ['.json'] } }]
-      });
-      const w = await picked.createWritable();
-      await w.write(jsonText);
-      await w.close();
-      try { await IDB.set('configFile', picked); } catch (_) {}
-      return { mode: 'saved', handle: picked };
-    } catch (e) {
-      if (e.name === 'AbortError') return { mode: 'aborted', handle };
-    }
-  }
-
-  // 4) Respaldo por descarga
-  const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-  descargarBlob(blob, 'config.json');
-  return { mode: 'download', handle };
 }
 
 /**
  * Lee el config.json actual, aplica una transformación parcial sin perder el resto
  * de las secciones, persiste el resultado y sincroniza `CFG`.
  */
-export async function updateConfigJson(updater, opts = {}) {
+export async function updateConfigJson(updater) {
   const readRes = await readConfigJson();
   const base = readRes.data || structuredClone(CFG);
   const next = typeof updater === 'function' ? updater(structuredClone(base)) : { ...base, ...updater };
-  const writeRes = await writeConfigJson(next, opts);
-  if (writeRes.mode !== 'aborted') setCFG(next);
+  const writeRes = await writeConfigJson(next);
+  if (writeRes.ok) setCFG(next);
   return { ...writeRes, config: next };
 }
 
