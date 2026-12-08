@@ -625,7 +625,7 @@ export function closeMetricsMenu() {
   metricsCtxMenuCtrl?.close('api');
 }
 
-/** Renderiza la tabla de métricas del último commit a la izquierda de los gráficos. */
+/** Renderiza la tabla de métricas del último commit integrada en la grilla de gráficos. */
 export function renderTestMetricsTable() {
   const R = state.report.data;
   const t = (R && state.ui.tab === 'detalle' && state.ui.testIdx >= 0)
@@ -1471,7 +1471,10 @@ export function drawTestMetricCharts() {
   const t = state.ui.testIdx >= 0 ? state.report.data.tests[state.ui.testIdx] : null;
   const grid = $('gridM');
   const sec = $('secGraficosTest');
-  grid.innerHTML = '';
+  const tableCard = $('metricsTableCard');
+  [...grid.children].forEach(el => {
+    if (el !== tableCard) el.remove();
+  });
   if (!t) {
     sec?.classList.add('hidden');
     return;
@@ -1479,7 +1482,10 @@ export function drawTestMetricCharts() {
   sec?.classList.remove('hidden');
   $('grafTestName').textContent = `${t.name} (${(t.skipping || t.unexecuted) ? '—' : t.score})`;
   if (t.unexecuted || !t.xs.length) {
-    grid.innerHTML = '<p class="note">Este test aún no tiene ejecuciones registradas en el CSV. Ejecútalo desde la Consola pytest para generar su historial de métricas.</p>';
+    const note = document.createElement('p');
+    note.className = 'note';
+    note.textContent = 'Este test aún no tiene ejecuciones registradas en el CSV. Ejecútalo desde la Consola pytest para generar su historial de métricas.';
+    grid.appendChild(note);
     return;
   }
   if (!window.Chart) return;
