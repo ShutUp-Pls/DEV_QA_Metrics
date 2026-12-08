@@ -214,6 +214,7 @@ export const PY_FORMAT = Object.freeze({
   testDefRe: /^[ \t]*(?:async\s+)?def\s+(test_[a-zA-Z0-9_]*)\s*\(/gm,
   pytestImportRe: /^\s*(?:import\s+pytest\b|from\s+pytest\s+import\b)/m,
   pytestMarkRe: /@pytest\.mark\.([a-zA-Z_][a-zA-Z0-9_]*)|pytestmark\s*=[^\n]*pytest\.mark\.([a-zA-Z_][a-zA-Z0-9_]*)/gi,
+  requiredFixture: 'fases',
   buildDefaultHeader({ usTitle = '', usMarker = '' } = {}) {
     const lines = [];
     const cleanTitle = String(usTitle || '').replace(/"""/g, "'''").trim();
@@ -226,6 +227,27 @@ export const PY_FORMAT = Object.freeze({
       lines.push('', `pytestmark = pytest.mark.${marker}`);
     }
     return lines.join('\n') + '\n';
+  },
+  buildDefaultTestBlock(spec = {}) {
+    const testName = String(spec.testName || '').trim();
+    const labelId = spec.labelId || '';
+    const titulo = String(spec.titulo || testName).replace(/"""/g, "'''").trim();
+    const docRaw = labelId ? `[${labelId}] ${titulo}` : titulo;
+    const doc = docRaw.endsWith('.') ? docRaw : `${docRaw}.`;
+
+    return [
+      `def ${testName}(fases):`,
+      `    """${doc}"""`,
+      `    with fases.setup():`,
+      `        pass`,
+      ``,
+      `    try:`,
+      `        with fases.call():`,
+      `            pytest.skip("Pendiente de implementación")`,
+      `    finally:`,
+      `        with fases.teardown():`,
+      `            pass`
+    ].join('\n');
   }
 });
 

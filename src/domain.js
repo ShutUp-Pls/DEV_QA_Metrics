@@ -2084,16 +2084,7 @@ export function buildDefaultMdCaseBlock(spec, { globalRuta = state.md.ruta || st
 
 /** Construye la plantilla mínima por defecto de una función de prueba para el `.py`. */
 export function buildDefaultPyTestBlock(spec) {
-  const testName = String(spec.testName || '').trim();
-  const labelId = spec.labelId || '';
-  const titulo = String(spec.titulo || testName).replace(/"""/g, "'''").trim();
-  const doc = labelId ? `[${labelId}] ${titulo}` : titulo;
-
-  return [
-    `def ${testName}():`,
-    `    """${doc}."""`,
-    `    pytest.skip("Pendiente de implementación")`
-  ].join('\n');
+  return PY_FORMAT.buildDefaultTestBlock(spec);
 }
 
 function buildDefaultMdDocumentHeader({ usTitle = '', storyFields = null, ruta = '', acs = [] } = {}) {

@@ -2008,7 +2008,7 @@ function syncAddTestModalUI() {
   if (serialBadge) serialBadge.textContent = target ? target.labelId : '—';
   if (sigPrefix) sigPrefix.textContent = target ? target.prefix : 'test_';
   if (sigPreview) {
-    sigPreview.textContent = fullTestName ? `def ${fullTestName}():` : '';
+    sigPreview.textContent = fullTestName ? `def ${fullTestName}(fases):` : '';
     sigPreview.classList.toggle('hidden', !fullTestName);
   }
 

@@ -376,6 +376,789 @@ function inspectDefHeader(lines, defLine, endLine) {
   return { headerEnd: defLine, hasColon: false, unclosedParens: lex.bracketDepth > 0 };
 }
 
+const PHASE_SETUP_RE = /^(?:async\s+)?with\b[^\n#]*\bfases\.setup\s*\(/;
+const PHASE_CALL_RE = /^(?:async\s+)?with\b[^\n#]*\bfases\.call\s*\(/;
+const PHASE_TEARDOWN_RE = /^(?:async\s+)?with\b[^\n#]*\bfases\.teardown\s*\(/;
+const TRY_STMT_RE = /^try\s*:/;
+const TRY_CLAUSE_RE = /^(?:except\b|else\s*:)/;
+const FINALLY_STMT_RE = /^finally\s*:/;
+const DEFAULT_CALL_SKIP = 'pytest.skip("Pendiente de implementación")';
+
+function buildDefaultTestPhasesLines(ind1Len) {
+  const ind1 = ' '.repeat(ind1Len);
+  const ind2 = ' '.repeat(ind1Len + 4);
+  const ind3 = ' '.repeat(ind1Len + 8);
+  return [
+    `${ind1}with fases.setup():`,
+    `${ind2}pass`,
+    '',
+    `${ind1}try:`,
+    `${ind2}with fases.call():`,
+    `${ind3}${DEFAULT_CALL_SKIP}`,
+    `${ind1}finally:`,
+    `${ind2}with fases.teardown():`,
+    `${ind3}pass`
+  ];
+}
+
+function findDefParamBounds(lines, defLine, headerEnd) {
+  const first = lines[defLine];
+  const openMatch = first.match(/^[ \t]*(?:async\s+)?def\s+[A-Za-z_][A-Za-z0-9_]*\s*\(/);
+  if (!openMatch) return null;
+  const openCol = openMatch[0].length - 1;
+
+  let quote = null;
+  let tripleQuote = null;
+  let depth = 0;
+
+  for (let k = defLine; k <= headerEnd; k++) {
+    const line = lines[k];
+    const startCol = k === defLine ? openCol : 0;
+    for (let i = startCol; i < line.length; i++) {
+      const ch = line[i];
+      if (tripleQuote) {
+        if (ch === '\\') { i++; continue; }
+        if (line.startsWith(tripleQuote, i)) { tripleQuote = null; i += 2; }
+        continue;
+      }
+      if (quote) {
+        if (ch === '\\') { i++; continue; }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '#') break;
+      if (ch === '"' || ch === "'") {
+        const tri = ch + ch + ch;
+        if (line.startsWith(tri, i)) { tripleQuote = tri; i += 2; }
+        else quote = ch;
+        continue;
+      }
+      if (ch === '(' || ch === '[' || ch === '{') {
+        depth++;
+      } else if (ch === ')' || ch === ']' || ch === '}') {
+        depth--;
+        if (depth === 0 && ch === ')') {
+          return { openLine: defLine, openCol, closeLine: k, closeCol: i };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function parseTopLevelParamNames(lines, bounds) {
+  const chunks = [];
+  let cur = '';
+  let quote = null;
+  let tripleQuote = null;
+  let depth = 0;
+
+  for (let k = bounds.openLine; k <= bounds.closeLine; k++) {
+    const line = lines[k];
+    const from = k === bounds.openLine ? bounds.openCol + 1 : 0;
+    const to = k === bounds.closeLine ? bounds.closeCol : line.length;
+    for (let i = from; i < to; i++) {
+      const ch = line[i];
+      if (tripleQuote) {
+        cur += ch;
+        if (ch === '\\' && i + 1 < to) { cur += line[++i]; continue; }
+        if (line.slice(i, to).startsWith(tripleQuote)) {
+          cur += tripleQuote.slice(1);
+          i += 2;
+          tripleQuote = null;
+        }
+        continue;
+      }
+      if (quote) {
+        cur += ch;
+        if (ch === '\\' && i + 1 < to) { cur += line[++i]; continue; }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '#') break;
+      if (ch === '"' || ch === "'") {
+        const tri = ch + ch + ch;
+        if (line.slice(i, to).startsWith(tri)) {
+          tripleQuote = tri;
+          cur += tri;
+          i += 2;
+        } else {
+          quote = ch;
+          cur += ch;
+        }
+        continue;
+      }
+      if (ch === '(' || ch === '[' || ch === '{') {
+        depth++;
+        cur += ch;
+      } else if (ch === ')' || ch === ']' || ch === '}') {
+        if (depth > 0) depth--;
+        cur += ch;
+      } else if (ch === ',' && depth === 0) {
+        if (cur.trim()) chunks.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    if (k < bounds.closeLine) cur += ' ';
+  }
+  if (cur.trim()) chunks.push(cur.trim());
+
+  return chunks
+    .map(c => c.split(/[=:]/)[0].replace(/^\s*\*+/, '').trim())
+    .filter(Boolean);
+}
+
+function ensureDefHasParam(lines, defLine, headerEnd, paramName = 'fases') {
+  const bounds = findDefParamBounds(lines, defLine, headerEnd);
+  if (!bounds) return { mutated: false, deltaLines: 0 };
+
+  const names = parseTopLevelParamNames(lines, bounds);
+  if (names.includes(paramName)) return { mutated: false, deltaLines: 0 };
+
+  if (bounds.openLine === bounds.closeLine) {
+    const line = lines[bounds.closeLine];
+    const inside = line.slice(bounds.openCol + 1, bounds.closeCol);
+    const trimmed = inside.trim();
+    const replacement = !trimmed
+      ? paramName
+      : (trimmed.endsWith(',') ? `${inside.trimEnd()} ${paramName}` : `${inside.trimEnd()}, ${paramName}`);
+    lines[bounds.closeLine] = line.slice(0, bounds.openCol + 1) + replacement + line.slice(bounds.closeCol);
+    return { mutated: true, deltaLines: 0 };
+  }
+
+  const closeLineText = lines[bounds.closeLine];
+  const beforeClose = closeLineText.slice(0, bounds.closeCol);
+  if (beforeClose.trim() === '') {
+    let lastParamIdx = -1;
+    for (let k = bounds.closeLine - 1; k >= bounds.openLine; k--) {
+      const seg = k === bounds.openLine ? lines[k].slice(bounds.openCol + 1) : lines[k];
+      const { code } = splitTrailingPyComment(seg);
+      if (code.trim()) { lastParamIdx = k; break; }
+    }
+    if (lastParamIdx >= 0 && names.length > 0) {
+      const { code, comment } = splitTrailingPyComment(lines[lastParamIdx]);
+      if (!code.trimEnd().endsWith(',')) {
+        lines[lastParamIdx] = `${code.trimEnd()},${comment ? '  ' + comment : ''}`;
+      }
+    }
+    const paramIndent = lastParamIdx > bounds.openLine
+      ? ' '.repeat(indentLen(lines[lastParamIdx]))
+      : ' '.repeat(indentLen(lines[defLine]) + 4);
+    lines.splice(bounds.closeLine, 0, `${paramIndent}${paramName},`);
+    return { mutated: true, deltaLines: 1 };
+  }
+
+  const trimmed = beforeClose.trimEnd();
+  const suffix = trimmed.endsWith(',') ? ` ${paramName}` : `, ${paramName}`;
+  lines[bounds.closeLine] = trimmed + suffix + closeLineText.slice(bounds.closeCol);
+  return { mutated: true, deltaLines: 0 };
+}
+
+function inspectFunctionDocstring(lines, bodyStart, bodyEnd, baseIndent) {
+  let idx = bodyStart;
+  while (idx <= bodyEnd) {
+    const t = lines[idx].trim();
+    if (!t || t.startsWith('#')) { idx++; continue; }
+    break;
+  }
+  if (idx > bodyEnd || indentLen(lines[idx]) <= baseIndent) {
+    return { hasDocstring: false, docEnd: bodyStart - 1 };
+  }
+
+  const first = lines[idx].trim();
+  const triMatch = first.match(/^[rRuUfFbB]{0,2}("""|''')/);
+  if (triMatch) {
+    const quote = triMatch[1];
+    const restSame = first.slice(triMatch[0].length);
+    const closeSame = restSame.indexOf(quote);
+    if (closeSame >= 0) {
+      const tail = restSame.slice(closeSame + 3).trim();
+      if (!tail || tail.startsWith('#')) {
+        return { hasDocstring: true, docStart: idx, docEnd: idx };
+      }
+      return { hasDocstring: false, docEnd: bodyStart - 1 };
+    }
+    for (let k = idx + 1; k <= bodyEnd; k++) {
+      if (lines[k].indexOf(quote) >= 0) {
+        return { hasDocstring: true, docStart: idx, docEnd: k };
+      }
+    }
+  }
+  return { hasDocstring: false, docEnd: bodyStart - 1 };
+}
+
+function inspectCompoundHeader(lines, startIdx, limitIdx) {
+  let lex = { tripleQuote: null, singleQuote: null, bracketDepth: 0, lineContinuation: false };
+  for (let k = startIdx; k <= limitIdx; k++) {
+    const line = lines[k];
+    lex = scanPythonLine(line, lex);
+    if (!lex.tripleQuote && !lex.singleQuote && lex.bracketDepth === 0 && !lex.lineContinuation) {
+      const { code, comment } = splitTrailingPyComment(line);
+      let quote = null;
+      let depth = 0;
+      let colonIdx = -1;
+      for (let i = 0; i < code.length; i++) {
+        const ch = code[i];
+        if (quote) {
+          if (ch === '\\') { i++; continue; }
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '(' || ch === '[' || ch === '{') {
+          depth++;
+        } else if (ch === ')' || ch === ']' || ch === '}') {
+          if (depth > 0) depth--;
+        } else if (ch === ':' && depth === 0) {
+          colonIdx = i;
+          break;
+        }
+      }
+      const hasColon = colonIdx >= 0;
+      const inlineBody = hasColon && code.slice(colonIdx + 1).trim().length > 0;
+      return { headerEnd: k, hasColon, inlineBody, code, comment };
+    }
+  }
+  const { code, comment } = splitTrailingPyComment(lines[startIdx]);
+  return { headerEnd: startIdx, hasColon: false, inlineBody: false, code, comment };
+}
+
+function findBlockBounds(lines, startIdx, limitIdx, blockIndent) {
+  const hdr = inspectCompoundHeader(lines, startIdx, limitIdx);
+  if (hdr.inlineBody) {
+    return {
+      start: startIdx,
+      headerEnd: hdr.headerEnd,
+      end: hdr.headerEnd,
+      indent: blockIndent,
+      hasStmt: true,
+      inlineBody: true,
+      hasColon: hdr.hasColon
+    };
+  }
+
+  let end = hdr.headerEnd;
+  let hasStmt = false;
+  let lex = { tripleQuote: null, singleQuote: null, bracketDepth: 0, lineContinuation: false };
+
+  for (let k = hdr.headerEnd + 1; k <= limitIdx; k++) {
+    const line = lines[k];
+    const t = line.trim();
+    const inCont = Boolean(lex.tripleQuote || lex.singleQuote || lex.bracketDepth > 0 || lex.lineContinuation);
+    if (inCont) {
+      if (t) end = k;
+      lex = scanPythonLine(line, lex);
+      continue;
+    }
+    if (!t) continue;
+    const ind = indentLen(line);
+    if (ind <= blockIndent) {
+      if (!t.startsWith('#')) break;
+      let nextCode = k + 1;
+      while (nextCode <= limitIdx && (!lines[nextCode].trim() || lines[nextCode].trim().startsWith('#'))) nextCode++;
+      if (nextCode > limitIdx || indentLen(lines[nextCode]) <= blockIndent) break;
+    }
+    end = k;
+    if (!t.startsWith('#')) hasStmt = true;
+    lex = scanPythonLine(line, lex);
+  }
+
+  return {
+    start: startIdx,
+    headerEnd: hdr.headerEnd,
+    end,
+    indent: blockIndent,
+    hasStmt,
+    inlineBody: false,
+    hasColon: hdr.hasColon
+  };
+}
+
+function findChildPhaseBlock(lines, startIdx, endIdx, parentIndent, patternRe) {
+  let lex = { tripleQuote: null, singleQuote: null, bracketDepth: 0, lineContinuation: false };
+  let childIndent = null;
+
+  for (let k = startIdx; k <= endIdx; k++) {
+    const line = lines[k];
+    const inCont = Boolean(lex.tripleQuote || lex.singleQuote || lex.bracketDepth > 0 || lex.lineContinuation);
+    if (inCont) {
+      lex = scanPythonLine(line, lex);
+      continue;
+    }
+    const t = line.trim();
+    if (!t || t.startsWith('#')) continue;
+    const ind = indentLen(line);
+    if (ind <= parentIndent) break;
+    if (childIndent === null || ind < childIndent) childIndent = ind;
+    lex = scanPythonLine(line, lex);
+  }
+  if (childIndent === null) return null;
+
+  lex = { tripleQuote: null, singleQuote: null, bracketDepth: 0, lineContinuation: false };
+  for (let k = startIdx; k <= endIdx; k++) {
+    const line = lines[k];
+    const inCont = Boolean(lex.tripleQuote || lex.singleQuote || lex.bracketDepth > 0 || lex.lineContinuation);
+    if (inCont) {
+      lex = scanPythonLine(line, lex);
+      continue;
+    }
+    const t = line.trim();
+    if (!t || t.startsWith('#')) continue;
+    const ind = indentLen(line);
+    if (ind <= parentIndent) break;
+    if (ind === childIndent) {
+      const { code } = splitTrailingPyComment(t);
+      if (patternRe.test(code)) {
+        return findBlockBounds(lines, k, endIdx, ind);
+      }
+    }
+    lex = scanPythonLine(line, lex);
+  }
+  return null;
+}
+
+function scanTopLevelBlocks(lines, startIdx, endIdx, baseIndent) {
+  let lex = { tripleQuote: null, singleQuote: null, bracketDepth: 0, lineContinuation: false };
+  let topIndent = null;
+
+  for (let k = startIdx; k <= endIdx; k++) {
+    const line = lines[k];
+    const inCont = Boolean(lex.tripleQuote || lex.singleQuote || lex.bracketDepth > 0 || lex.lineContinuation);
+    if (inCont) {
+      lex = scanPythonLine(line, lex);
+      continue;
+    }
+    const t = line.trim();
+    if (!t || t.startsWith('#')) continue;
+    const ind = indentLen(line);
+    if (ind <= baseIndent) break;
+    if (topIndent === null || ind < topIndent) topIndent = ind;
+    lex = scanPythonLine(line, lex);
+  }
+
+  const effectiveTop = topIndent ?? (baseIndent + 4);
+  const blocks = [];
+  lex = { tripleQuote: null, singleQuote: null, bracketDepth: 0, lineContinuation: false };
+
+  for (let k = startIdx; k <= endIdx; k++) {
+    const line = lines[k];
+    const inCont = Boolean(lex.tripleQuote || lex.singleQuote || lex.bracketDepth > 0 || lex.lineContinuation);
+    if (inCont) {
+      lex = scanPythonLine(line, lex);
+      continue;
+    }
+    const t = line.trim();
+    if (!t || t.startsWith('#')) continue;
+    const ind = indentLen(line);
+    if (ind <= baseIndent) break;
+    if (ind !== effectiveTop) {
+      lex = scanPythonLine(line, lex);
+      continue;
+    }
+
+    const { code } = splitTrailingPyComment(t);
+    let kind = 'other';
+    if (PHASE_SETUP_RE.test(code)) kind = 'setup';
+    else if (TRY_STMT_RE.test(code)) kind = 'try';
+    else if (TRY_CLAUSE_RE.test(code)) kind = 'try-clause';
+    else if (FINALLY_STMT_RE.test(code)) kind = 'finally';
+    else if (PHASE_CALL_RE.test(code)) kind = 'call';
+    else if (PHASE_TEARDOWN_RE.test(code)) kind = 'teardown';
+
+    if (kind !== 'other') {
+      const bounds = findBlockBounds(lines, k, endIdx, ind);
+      blocks.push({ kind, ...bounds });
+      k = bounds.end;
+      lex = { tripleQuote: null, singleQuote: null, bracketDepth: 0, lineContinuation: false };
+      continue;
+    }
+    lex = scanPythonLine(line, lex);
+  }
+
+  return { blocks, topIndent: effectiveTop };
+}
+
+function hasExecutableCode(rawLines) {
+  let lex = { tripleQuote: null, singleQuote: null, bracketDepth: 0, lineContinuation: false };
+  for (const line of rawLines) {
+    const inCont = Boolean(lex.tripleQuote || lex.singleQuote || lex.bracketDepth > 0 || lex.lineContinuation);
+    const t = line.trim();
+    if (!inCont && t && !t.startsWith('#')) return true;
+    lex = scanPythonLine(line, lex);
+  }
+  return false;
+}
+
+function trimBlankEdgeLines(rawLines) {
+  let s = 0;
+  let e = rawLines.length - 1;
+  while (s <= e && !rawLines[s].trim()) s++;
+  while (e >= s && !rawLines[e].trim()) e--;
+  return s <= e ? rawLines.slice(s, e + 1) : [];
+}
+
+function reindentBlock(rawLines, targetIndent) {
+  let lex = { tripleQuote: null, singleQuote: null, bracketDepth: 0, lineContinuation: false };
+  const outsideTri = [];
+  let minInd = Infinity;
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const inTri = Boolean(lex.tripleQuote);
+    outsideTri.push(!inTri);
+    if (!inTri && rawLines[i].trim()) {
+      const ind = indentLen(rawLines[i]);
+      if (ind < minInd) minInd = ind;
+    }
+    lex = scanPythonLine(rawLines[i], lex);
+  }
+
+  if (!Number.isFinite(minInd)) return rawLines.map(l => (l.trim() ? l : ''));
+  const delta = targetIndent - minInd;
+  if (delta === 0) return [...rawLines];
+
+  return rawLines.map((line, i) => {
+    if (!outsideTri[i]) return line;
+    if (!line.trim()) return '';
+    if (delta > 0) return ' '.repeat(delta) + line;
+    const expanded = line.replace(/^[ \t]*/, m => m.replace(/\t/g, '    '));
+    const curInd = indentLen(expanded);
+    return ' '.repeat(Math.max(0, curInd + delta)) + expanded.trimStart();
+  });
+}
+
+function fixPhaseBlockLines(rawBlockLines, targetIndent, defaultStmt) {
+  const out = reindentBlock(rawBlockLines, targetIndent);
+  if (!out.length) return out;
+  const hdr = inspectCompoundHeader(out, 0, out.length - 1);
+  if (!hdr.hasColon) {
+    out[hdr.headerEnd] = `${hdr.code}:${hdr.comment ? '  ' + hdr.comment : ''}`;
+  }
+  if (!hdr.inlineBody && !hasExecutableCode(out.slice(hdr.headerEnd + 1))) {
+    out.splice(hdr.headerEnd + 1, 0, `${' '.repeat(targetIndent + 4)}${defaultStmt}`);
+  }
+  return out;
+}
+
+function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
+  const baseIndent = indentLen(lines[defLine]);
+  const bodyStart = headerEnd + 1;
+  const bodyEnd = endLine;
+  const ind1Len = baseIndent + 4;
+  const ind1 = ' '.repeat(ind1Len);
+  const ind2 = ' '.repeat(ind1Len + 4);
+  const ind3 = ' '.repeat(ind1Len + 8);
+
+  const doc = inspectFunctionDocstring(lines, bodyStart, bodyEnd, baseIndent);
+  const afterDoc = doc.hasDocstring ? doc.docEnd + 1 : bodyStart;
+  const rawAfterDoc = afterDoc <= bodyEnd ? lines.slice(afterDoc, bodyEnd + 1) : [];
+
+  // 1) Sin sentencias ejecutables tras la firma/docstring: insertar plantilla completa de fases
+  if (!hasExecutableCode(rawAfterDoc)) {
+    const template = buildDefaultTestPhasesLines(ind1Len);
+    lines.splice(afterDoc, Math.max(0, bodyEnd - afterDoc + 1), ...template);
+    return { mutated: true, needsPytestImport: true };
+  }
+
+  const { blocks } = scanTopLevelBlocks(lines, afterDoc, bodyEnd, baseIndent);
+
+  // Emparejar cada try con sus except/else y finally hermanos
+  const tryGroups = [];
+  for (let i = 0; i < blocks.length; i++) {
+    if (blocks[i].kind !== 'try') continue;
+    const tryBlock = blocks[i];
+    let clausesEnd = tryBlock.end;
+    let finallyBlock = null;
+    let j = i + 1;
+    while (j < blocks.length && blocks[j].kind === 'try-clause') {
+      clausesEnd = blocks[j].end;
+      j++;
+    }
+    if (j < blocks.length && blocks[j].kind === 'finally') {
+      finallyBlock = blocks[j];
+    }
+    const callBlock = findChildPhaseBlock(lines, tryBlock.headerEnd + 1, tryBlock.end, tryBlock.indent, PHASE_CALL_RE);
+    const teardownBlock = finallyBlock
+      ? findChildPhaseBlock(lines, finallyBlock.headerEnd + 1, finallyBlock.end, finallyBlock.indent, PHASE_TEARDOWN_RE)
+      : null;
+    tryGroups.push({
+      tryBlock,
+      clausesEnd,
+      finallyBlock,
+      groupEnd: finallyBlock ? finallyBlock.end : clausesEnd,
+      callBlock,
+      teardownBlock
+    });
+  }
+
+  const setupBlock = blocks.find(b => b.kind === 'setup') || null;
+  const primaryTry = tryGroups.find(g => g.callBlock && g.teardownBlock)
+    || tryGroups.find(g => g.callBlock || g.finallyBlock)
+    || tryGroups[0]
+    || null;
+
+  const isAlreadyValid = Boolean(
+    setupBlock?.hasColon && setupBlock.hasStmt &&
+    primaryTry?.callBlock?.hasColon && primaryTry.callBlock.hasStmt &&
+    primaryTry.finallyBlock &&
+    primaryTry.teardownBlock?.hasColon && primaryTry.teardownBlock.hasStmt
+  );
+  if (isAlreadyValid) {
+    return { mutated: false, needsPytestImport: false };
+  }
+
+  let needsPytestImport = false;
+  const newSection = [];
+
+  if (primaryTry) {
+    const { tryBlock, clausesEnd, finallyBlock, groupEnd, callBlock, teardownBlock } = primaryTry;
+    const tryIndLen = tryBlock.indent;
+    const tryInd = ' '.repeat(tryIndLen);
+    const tryInd2 = ' '.repeat(tryIndLen + 4);
+    const tryInd3 = ' '.repeat(tryIndLen + 8);
+
+    // 2a) Región previa al try (setup obligatorio)
+    if (setupBlock && setupBlock.end < tryBlock.start) {
+      if (setupBlock.start > afterDoc) {
+        newSection.push(...lines.slice(afterDoc, setupBlock.start));
+      }
+      const fixedSetup = fixPhaseBlockLines(
+        lines.slice(setupBlock.start, setupBlock.end + 1),
+        setupBlock.indent,
+        'pass'
+      );
+      newSection.push(...fixedSetup);
+      if (setupBlock.end + 1 < tryBlock.start) {
+        newSection.push(...lines.slice(setupBlock.end + 1, tryBlock.start));
+      }
+    } else {
+      const preLines = lines.slice(afterDoc, tryBlock.start);
+      const trimmedPre = trimBlankEdgeLines(preLines);
+      if (hasExecutableCode(trimmedPre)) {
+        newSection.push(`${tryInd}with fases.setup():`);
+        newSection.push(...reindentBlock(trimmedPre, tryIndLen + 4));
+        newSection.push('');
+      } else {
+        if (trimmedPre.length) newSection.push(...trimmedPre);
+        newSection.push(`${tryInd}with fases.setup():`, `${tryInd2}pass`, '');
+      }
+    }
+
+    // 2b) Cuerpo del try (extraer teardown huérfano si quedó dentro del try sin finally)
+    let tryEndEff = tryBlock.end;
+    let extractedTeardownLines = null;
+    if (!finallyBlock) {
+      const nestedTeardown = findChildPhaseBlock(
+        lines,
+        tryBlock.headerEnd + 1,
+        tryBlock.end,
+        tryBlock.indent,
+        PHASE_TEARDOWN_RE
+      );
+      if (nestedTeardown) {
+        extractedTeardownLines = fixPhaseBlockLines(
+          lines.slice(nestedTeardown.start, nestedTeardown.end + 1),
+          tryIndLen + 4,
+          'pass'
+        );
+        tryEndEff = nestedTeardown.start - 1;
+        while (tryEndEff > tryBlock.headerEnd && !lines[tryEndEff].trim()) tryEndEff--;
+      }
+    }
+
+    newSection.push(...lines.slice(tryBlock.start, tryBlock.headerEnd + 1));
+    const innerTryLines = tryEndEff > tryBlock.headerEnd
+      ? lines.slice(tryBlock.headerEnd + 1, tryEndEff + 1)
+      : [];
+
+    if (callBlock && callBlock.end <= tryEndEff) {
+      if (callBlock.start > tryBlock.headerEnd + 1) {
+        newSection.push(...lines.slice(tryBlock.headerEnd + 1, callBlock.start));
+      }
+      const callRaw = lines.slice(callBlock.start, callBlock.end + 1);
+      if (!callBlock.hasStmt) needsPytestImport = true;
+      newSection.push(...fixPhaseBlockLines(callRaw, callBlock.indent, DEFAULT_CALL_SKIP));
+      if (callBlock.end < tryEndEff) {
+        newSection.push(...lines.slice(callBlock.end + 1, tryEndEff + 1));
+      }
+    } else {
+      const trimmedTry = trimBlankEdgeLines(innerTryLines);
+      if (hasExecutableCode(trimmedTry)) {
+        newSection.push(`${tryInd2}with fases.call():`);
+        newSection.push(...reindentBlock(trimmedTry, tryIndLen + 8));
+      } else {
+        newSection.push(`${tryInd2}with fases.call():`, `${tryInd3}${DEFAULT_CALL_SKIP}`);
+        needsPytestImport = true;
+      }
+    }
+
+    // 2c) Cláusulas except/else originales
+    if (clausesEnd > tryBlock.end) {
+      newSection.push(...lines.slice(tryBlock.end + 1, clausesEnd + 1));
+    }
+
+    // 2d) Bloque finally + with fases.teardown()
+    let consumedTrailing = null;
+    if (finallyBlock) {
+      newSection.push(...lines.slice(finallyBlock.start, finallyBlock.headerEnd + 1));
+      if (teardownBlock) {
+        if (teardownBlock.start > finallyBlock.headerEnd + 1) {
+          newSection.push(...lines.slice(finallyBlock.headerEnd + 1, teardownBlock.start));
+        }
+        newSection.push(...fixPhaseBlockLines(
+          lines.slice(teardownBlock.start, teardownBlock.end + 1),
+          teardownBlock.indent,
+          'pass'
+        ));
+        if (teardownBlock.end < finallyBlock.end) {
+          newSection.push(...lines.slice(teardownBlock.end + 1, finallyBlock.end + 1));
+        }
+      } else {
+        const innerFin = trimBlankEdgeLines(lines.slice(finallyBlock.headerEnd + 1, finallyBlock.end + 1));
+        if (hasExecutableCode(innerFin)) {
+          newSection.push(`${tryInd2}with fases.teardown():`);
+          newSection.push(...reindentBlock(innerFin, tryIndLen + 8));
+        } else {
+          newSection.push(`${tryInd2}with fases.teardown():`, `${tryInd3}pass`);
+        }
+      }
+    } else {
+      const standaloneTeardown = blocks.find(b => b.kind === 'teardown' && b.start > groupEnd) || null;
+      if (extractedTeardownLines) {
+        newSection.push(`${tryInd}finally:`, ...extractedTeardownLines);
+      } else if (standaloneTeardown) {
+        consumedTrailing = standaloneTeardown;
+        newSection.push(
+          `${tryInd}finally:`,
+          ...fixPhaseBlockLines(
+            lines.slice(standaloneTeardown.start, standaloneTeardown.end + 1),
+            tryIndLen + 4,
+            'pass'
+          )
+        );
+      } else {
+        newSection.push(`${tryInd}finally:`, `${tryInd2}with fases.teardown():`, `${tryInd3}pass`);
+      }
+    }
+
+    // 2e) Líneas restantes posteriores al bloque try/finally
+    if (groupEnd < bodyEnd) {
+      const trailing = [];
+      for (let k = groupEnd + 1; k <= bodyEnd; k++) {
+        if (consumedTrailing && k >= consumedTrailing.start && k <= consumedTrailing.end) continue;
+        trailing.push(lines[k]);
+      }
+      if (trailing.some(l => l.trim())) {
+        newSection.push(...trailing);
+      }
+    }
+  } else {
+    // 3) No existe bloque try: reconstruir setup + try/call + finally/teardown preservando código
+    const consumedRanges = [];
+    let setupOut = [`${ind1}with fases.setup():`, `${ind2}pass`];
+    let extractedCall = null;
+
+    if (setupBlock) {
+      let setupEndEff = setupBlock.end;
+      const nestedCall = findChildPhaseBlock(
+        lines,
+        setupBlock.headerEnd + 1,
+        setupBlock.end,
+        setupBlock.indent,
+        PHASE_CALL_RE
+      );
+      if (nestedCall) {
+        extractedCall = lines.slice(nestedCall.start, nestedCall.end + 1);
+        setupEndEff = nestedCall.start - 1;
+        while (setupEndEff > setupBlock.headerEnd && !lines[setupEndEff].trim()) setupEndEff--;
+      }
+      setupOut = fixPhaseBlockLines(
+        lines.slice(setupBlock.start, setupEndEff + 1),
+        ind1Len,
+        'pass'
+      );
+      consumedRanges.push([setupBlock.start, setupBlock.end]);
+    }
+
+    let finallyOut = [`${ind1}finally:`, `${ind2}with fases.teardown():`, `${ind3}pass`];
+    const orphanFinally = blocks.find(b => b.kind === 'finally') || null;
+    const standaloneTeardown = blocks.find(b => b.kind === 'teardown') || null;
+    if (orphanFinally) {
+      const tdChild = findChildPhaseBlock(
+        lines,
+        orphanFinally.headerEnd + 1,
+        orphanFinally.end,
+        orphanFinally.indent,
+        PHASE_TEARDOWN_RE
+      );
+      if (tdChild) {
+        finallyOut = [
+          `${ind1}finally:`,
+          ...fixPhaseBlockLines(lines.slice(tdChild.start, tdChild.end + 1), ind1Len + 4, 'pass')
+        ];
+      } else {
+        const innerFin = trimBlankEdgeLines(lines.slice(orphanFinally.headerEnd + 1, orphanFinally.end + 1));
+        finallyOut = hasExecutableCode(innerFin)
+          ? [`${ind1}finally:`, `${ind2}with fases.teardown():`, ...reindentBlock(innerFin, ind1Len + 8)]
+          : [`${ind1}finally:`, `${ind2}with fases.teardown():`, `${ind3}pass`];
+      }
+      consumedRanges.push([orphanFinally.start, orphanFinally.end]);
+    } else if (standaloneTeardown) {
+      finallyOut = [
+        `${ind1}finally:`,
+        ...fixPhaseBlockLines(lines.slice(standaloneTeardown.start, standaloneTeardown.end + 1), ind1Len + 4, 'pass')
+      ];
+      consumedRanges.push([standaloneTeardown.start, standaloneTeardown.end]);
+    }
+
+    const standaloneCall = blocks.find(b => b.kind === 'call') || null;
+    if (standaloneCall) {
+      consumedRanges.push([standaloneCall.start, standaloneCall.end]);
+    }
+
+    const remainingLines = [];
+    for (let k = afterDoc; k <= bodyEnd; k++) {
+      if (consumedRanges.some(([a, b]) => k >= a && k <= b)) continue;
+      remainingLines.push(lines[k]);
+    }
+    const trimmedRemaining = trimBlankEdgeLines(remainingLines);
+
+    const tryOut = [`${ind1}try:`];
+    if (extractedCall) {
+      if (!hasExecutableCode(extractedCall.slice(1))) needsPytestImport = true;
+      tryOut.push(...fixPhaseBlockLines(extractedCall, ind1Len + 4, DEFAULT_CALL_SKIP));
+      if (hasExecutableCode(trimmedRemaining)) {
+        tryOut.push(...reindentBlock(trimmedRemaining, ind1Len + 4));
+      }
+    } else if (standaloneCall) {
+      if (!standaloneCall.hasStmt) needsPytestImport = true;
+      tryOut.push(...fixPhaseBlockLines(
+        lines.slice(standaloneCall.start, standaloneCall.end + 1),
+        ind1Len + 4,
+        DEFAULT_CALL_SKIP
+      ));
+      if (hasExecutableCode(trimmedRemaining)) {
+        tryOut.push(...reindentBlock(trimmedRemaining, ind1Len + 4));
+      }
+    } else if (hasExecutableCode(trimmedRemaining)) {
+      tryOut.push(`${ind2}with fases.call():`, ...reindentBlock(trimmedRemaining, ind1Len + 8));
+    } else {
+      tryOut.push(`${ind2}with fases.call():`, `${ind3}${DEFAULT_CALL_SKIP}`);
+      needsPytestImport = true;
+    }
+
+    newSection.push(...setupOut, '', ...tryOut, ...finallyOut);
+  }
+
+  const prevSlice = lines.slice(afterDoc, bodyEnd + 1);
+  if (prevSlice.length === newSection.length && prevSlice.every((l, i) => l === newSection[i])) {
+    return { mutated: false, needsPytestImport: false };
+  }
+
+  lines.splice(afterDoc, Math.max(0, bodyEnd - afterDoc + 1), ...newSection);
+  return { mutated: true, needsPytestImport };
+}
+
 export function ensurePytestImport(content) {
   const text = String(content || '').replace(/\r\n/g, '\n');
   if (/^\s*(?:import\s+pytest\b|from\s+pytest\s+import\b)/m.test(text)) return text;
@@ -504,8 +1287,8 @@ export function ensurePythonTestsIntegrity(
 
     if (!range) {
       const fallbackBlock = [
-        `def ${spec.testName}():`,
-        `    pytest.skip("Pendiente de implementación")`
+        `def ${spec.testName}(fases):`,
+        ...buildDefaultTestPhasesLines(4)
       ].join('\n');
       const block = typeof buildDefaultBlock === 'function'
         ? buildDefaultBlock(spec)
@@ -518,8 +1301,6 @@ export function ensurePythonTestsIntegrity(
     }
 
     const lines = out.split('\n');
-    const baseIndent = indentLen(lines[range.defLine]);
-    const indentStr = ' '.repeat(baseIndent);
     let mutated = false;
 
     const hdr = inspectDefHeader(lines, range.defLine, range.endLine);
@@ -533,11 +1314,20 @@ export function ensurePythonTestsIntegrity(
       mutated = true;
     }
 
-    const fixedHeaderEnd = hdr.unclosedParens ? range.defLine : hdr.headerEnd;
-    if (!pythonFuncHasBody(lines, { ...range, endLine: Math.max(range.endLine, fixedHeaderEnd) })) {
-      lines.splice(fixedHeaderEnd + 1, 0, `${indentStr}    pytest.skip("Pendiente de implementación")`);
-      needsPytestImport = true;
+    let curHeaderEnd = hdr.unclosedParens ? range.defLine : hdr.headerEnd;
+    let curEndLine = Math.max(range.endLine, curHeaderEnd);
+
+    const paramRes = ensureDefHasParam(lines, range.defLine, curHeaderEnd, 'fases');
+    if (paramRes.mutated) {
+      curHeaderEnd += paramRes.deltaLines;
+      curEndLine += paramRes.deltaLines;
       mutated = true;
+    }
+
+    const phaseRes = ensureTestPhasesStructure(lines, range.defLine, curHeaderEnd, curEndLine);
+    if (phaseRes.mutated) {
+      mutated = true;
+      if (phaseRes.needsPytestImport) needsPytestImport = true;
     }
 
     if (mutated) {
