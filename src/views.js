@@ -26,7 +26,8 @@ import {
   $, escapeHtml, fmt, rgb, renderButton, showToast, copiarAlPortapapeles,
   createLineChart, createBarChart, createEditableLineChart,
   absoluteBands, evolutionBands,
-  createGroupedColumnsTable, createModal, createChecklist
+  createSectionedTable, createGroupedColumnsTable, createContextMenu,
+  createModal, createChecklist
 } from '../components/index.js';
 import {
   CFG, label, DUP, isProjectRouteConnected, syncActiveProjectStory,
@@ -244,15 +245,20 @@ const isPendingStoryText = v => !String(v || '').trim() || /^pendiente de defini
 
 let diagEditCol = null;
 const chartEditCols = new Set();
+let metricsTableCtrl = null;
+let metricsCtxMenuCtrl = null;
+let metricsTableCollapseState = { sections: {}, inactive: {} };
 
-onTabShow('resumen', () => getWorkspaceCtrl()?.closeSheetMenu());
+onTabShow('resumen', () => closeMetricsMenu());
 onTabShow('detalle', () => (state.report.data ? renderDetalleTab() : undefined));
 
-/** Cierra los editores abiertos del panel (ficha + gráficos) y reinicia plegado del test. */
+/** Cierra los editores abiertos del panel (ficha + métricas/gráficos) y reinicia plegado del test. */
 export function resetDetalleUiState() {
   diagEditCol = null;
   chartEditCols.clear();
-  getWorkspaceCtrl()?.closeSheetEditors({ rerender: false, resetTable: true });
+  metricsTableCollapseState = { sections: {}, inactive: {} };
+  closeMetricsMenu();
+  getWorkspaceCtrl()?.closeSheetEditors({ rerender: false });
 }
 
 function cerrarEditores() {
@@ -275,7 +281,7 @@ export function refrescarListaTests(keepCurrent = false, preserveUi = false, ren
 
   if (!R.tests.length) {
     state.ui.testIdx = -1;
-    getWorkspaceCtrl()?.closeSheetMenu();
+    closeMetricsMenu();
     sel?.setState({
       options: buildTestSelectorOptions(R),
       value: getTestSelectorValue(R),
@@ -284,6 +290,7 @@ export function refrescarListaTests(keepCurrent = false, preserveUi = false, ren
     renderTestScoreBadge();
     if (renderNow && state.ui.tab === 'detalle') {
       renderCodeReportPanel({ preserveMdScroll: preserveUi });
+      renderTestMetricsTable();
       try { drawTestMetricCharts(); } catch (e) { console.error('[charts:test]', e); }
       try { drawGlobalCharts(); } catch (e) { console.error('[charts:global]', e); }
     }
@@ -309,7 +316,7 @@ export function refrescarListaTests(keepCurrent = false, preserveUi = false, ren
 export async function seleccionarTest(rawValue = undefined, { preserveUi = false } = {}) {
   const raw = rawValue !== undefined ? String(rawValue) : ($('testSelector')?.value ?? '');
   if (raw === 'all') {
-    getWorkspaceCtrl()?.closeSheetMenu();
+    closeMetricsMenu();
     if (state.ui.tab !== 'resumen') {
       showTab('resumen');
     } else {
@@ -327,6 +334,7 @@ export async function seleccionarTest(rawValue = undefined, { preserveUi = false
     if (!preserveUi) cerrarEditores();
     renderCodeReportPanel({ preserveMdScroll: preserveUi });
     if (!preserveUi) getWorkspaceCtrl()?.setSheetScrollTop(0);
+    renderTestMetricsTable();
     drawTestMetricCharts();
     drawGlobalCharts();
     return;
@@ -345,6 +353,7 @@ export async function seleccionarTest(rawValue = undefined, { preserveUi = false
   if (!preserveUi) cerrarEditores();
   renderCodeReportPanel({ preserveMdScroll: preserveUi });
   if (!preserveUi) getWorkspaceCtrl()?.setSheetScrollTop(0);
+  renderTestMetricsTable();
   drawTestMetricCharts();
   await autoLoadCodeForCurrentTest(false, { preserveView: preserveUi });
 }
@@ -366,6 +375,7 @@ export async function renderDetalleTab({ preserveUi = false } = {}) {
     renderTestScoreBadge();
     renderCodeReportPanel({ preserveMdScroll: preserveUi });
     if (!preserveUi) getWorkspaceCtrl()?.setSheetScrollTop(0);
+    renderTestMetricsTable();
     requestAnimationFrame(() => {
       try { drawTestMetricCharts(); } catch (e) { console.error('[charts:test]', e); }
       try { drawGlobalCharts(); } catch (e) { console.error('[charts:global]', e); }
@@ -380,6 +390,7 @@ export async function renderDetalleTab({ preserveUi = false } = {}) {
   if (!preserveUi) cerrarEditores();
   renderCodeReportPanel({ preserveMdScroll: preserveUi });
   if (!preserveUi) getWorkspaceCtrl()?.setSheetScrollTop(0);
+  renderTestMetricsTable();
 
   const codeLoad = autoLoadCodeForCurrentTest(false, { preserveView: preserveUi });
   requestAnimationFrame(() => {
@@ -551,8 +562,131 @@ export function sincronizarVistaDesdeMd() {
 
   renderCodeReportPanel({ skipMdEditor: true });
   if (state.ui.tab === 'detalle') {
+    renderTestMetricsTable();
     drawTestMetricCharts();
     drawGlobalCharts();
+  }
+}
+
+function ensureMetricsContextMenu() {
+  if (metricsCtxMenuCtrl) return metricsCtxMenuCtrl;
+  const ctxEl = $('metricCtxMenu');
+  if (!ctxEl) return null;
+
+  metricsCtxMenuCtrl = createContextMenu(ctxEl, {
+    theme: 'light',
+    onClose: () => {
+      metricsTableCtrl?.setSelectedRow(null);
+    },
+    onToggle: async ({ context: rowId, toggleId, checked }) => {
+      const activeEditorValue = metricsTableCtrl?.hasActiveEditor()
+        ? metricsTableCtrl.getActiveEditorValue()
+        : null;
+      const ok = (await onMetricTableToggle({
+        rowId,
+        toggleId,
+        checked,
+        activeEditorValue
+      })) !== false;
+
+      if (metricsCtxMenuCtrl?.open && metricsCtxMenuCtrl.context === rowId) {
+        const freshM = state.report.data?.tests?.[state.ui.testIdx]?.metrics?.[rowId];
+        if (freshM) metricsCtxMenuCtrl.setSubtitle(metricCtxSubText(freshM));
+      }
+      return ok;
+    },
+    onAction: ({ context: rowId, actionId }) => {
+      onMetricTableAction({ rowId, actionId });
+    }
+  });
+  return metricsCtxMenuCtrl;
+}
+
+function openMetricsContextMenu(col, clientX, clientY, originalEvt) {
+  const freshM = state.report.data?.tests?.[state.ui.testIdx]?.metrics?.[col];
+  if (!freshM) return;
+  const menu = ensureMetricsContextMenu();
+  if (!menu) return;
+
+  metricsTableCtrl?.setSelectedRow(col);
+  menu.open({
+    x: clientX,
+    y: clientY,
+    context: col,
+    title: label(col),
+    subtitle: metricCtxSubText(freshM),
+    toggles: [{ id: 'aplica', label: '¿Aplica?', checked: !freshM.ignored }],
+    actions: [{ id: 'edit-diag', label: '✏️ Editar diagnóstico' }],
+    originalEvent: originalEvt
+  });
+}
+
+export function closeMetricsMenu() {
+  metricsCtxMenuCtrl?.close('api');
+}
+
+/** Renderiza la tabla de métricas del último commit a la izquierda de los gráficos. */
+export function renderTestMetricsTable() {
+  const R = state.report.data;
+  const t = (R && state.ui.tab === 'detalle' && state.ui.testIdx >= 0)
+    ? (R.tests[state.ui.testIdx] || null)
+    : null;
+  const mount = $('testMetricsTable');
+  const card = $('metricsTableCard');
+  const noticesEl = $('metricsTableNotices');
+
+  if (!t || !mount) {
+    closeMetricsMenu();
+    if (metricsTableCtrl) {
+      metricsTableCtrl.destroy();
+      metricsTableCtrl = null;
+    }
+    if (noticesEl) noticesEl.innerHTML = '';
+    card?.classList.add('hidden');
+    return;
+  }
+
+  card?.classList.remove('hidden');
+
+  if (noticesEl) {
+    const notices = [];
+    if (t.unexecuted) {
+      notices.push(
+        `<div class="metrics-notice pass"><b>🆕 Test sin ejecuciones en el CSV:</b> todavía no tiene métricas registradas. Ejecútalo desde la Consola pytest para registrar sus resultados.</div>`
+      );
+    } else if (t.absent) {
+      notices.push(
+        `<div class="metrics-notice skip"><b>⚠ Ausente en el último commit:</b> este test no figura en el último commit del CSV; las métricas corresponden a su última ejecución registrada.</div>`
+      );
+    }
+    noticesEl.innerHTML = notices.join('');
+  }
+
+  ensureMetricsContextMenu();
+  metricsTableCtrl = createSectionedTable(mount, {
+    ...metricsTableSpec(t, R),
+    collapseState: metricsTableCollapseState,
+    theme: 'light',
+    interactiveRows: true,
+    preventContextMenu: true,
+    onToggleSection: () => closeMetricsMenu(),
+    onToggleInactive: () => closeMetricsMenu(),
+    onRowClick: (col, evt) => {
+      evt.stopPropagation();
+      openMetricsContextMenu(col, evt.clientX, evt.clientY, evt);
+    },
+    onRowContextMenu: (col, evt) => {
+      openMetricsContextMenu(col, evt.clientX, evt.clientY, evt);
+    },
+    onCellEditSave: (col, _colKey, value) => {
+      const m = state.report.data?.tests?.[state.ui.testIdx]?.metrics?.[col];
+      if (m) actualizarEstadoDiagnostico(col, !m.ignored, value);
+    },
+    onCellEditCancel: () => cerrarEditorDiagnostico()
+  });
+
+  if (metricsCtxMenuCtrl?.open && metricsCtxMenuCtrl.context != null) {
+    metricsTableCtrl?.setSelectedRow(metricsCtxMenuCtrl.context);
   }
 }
 
@@ -702,19 +836,6 @@ export function renderCodeReportPanel({
   }));
 
   const notices = [];
-  if (t.unexecuted) {
-    notices.push({
-      tone: 'pass',
-      title: '🆕 Test sin ejecuciones en el CSV:',
-      text: 'todavía no tiene métricas registradas. Completa su documentación/código y ejecútalo desde la Consola pytest para registrar sus resultados.'
-    });
-  } else if (t.absent) {
-    notices.push({
-      tone: 'skip',
-      title: '⚠ Ausente en el último commit:',
-      text: 'este test no figura en el último commit del CSV; las métricas corresponden a su última ejecución registrada.'
-    });
-  }
   if (t.failing) {
     notices.push({
       kind: 'error',
@@ -729,22 +850,7 @@ export function renderCodeReportPanel({
     fields,
     addField: null,
     notices,
-    tableSection: {
-      title: '📊 Métricas del último commit',
-      table: metricsTableSpec(t, R),
-      contextMenu: {
-        getMenu: col => {
-          const freshM = state.report.data?.tests?.[state.ui.testIdx]?.metrics?.[col];
-          if (!freshM) return null;
-          return {
-            title: label(col),
-            subtitle: metricCtxSubText(freshM),
-            toggles: [{ id: 'aplica', label: '¿Aplica?', checked: !freshM.ignored }],
-            actions: [{ id: 'edit-diag', label: '✏️ Editar diagnóstico' }]
-          };
-        }
-      }
-    },
+    tableSection: null,
     note: {
       title: '📝 Nota (.md)',
       value: desc,
@@ -769,24 +875,16 @@ export function renderCodeReportPanel({
 
 export function abrirEditorDiagnostico(col) {
   diagEditCol = col;
-  getWorkspaceCtrl()?.closeSheetInlineEditors({ rerender: false });
-  renderCodeReportPanel();
-  getWorkspaceCtrl()?.focusSheetTableEditor();
+  renderTestMetricsTable();
+  metricsTableCtrl?.focusActiveEditor();
 }
 
 export function cerrarEditorDiagnostico() {
   diagEditCol = null;
-  renderCodeReportPanel();
+  renderTestMetricsTable();
 }
 
-export function onSheetInlineEditorToggle({ open }) {
-  if (open && diagEditCol !== null) {
-    diagEditCol = null;
-    renderCodeReportPanel({ skipMdEditor: true });
-  }
-}
-
-export async function onSheetMetricToggle({ rowId: col, toggleId, checked: aplica, activeEditorValue }) {
+async function onMetricTableToggle({ rowId: col, toggleId, checked: aplica, activeEditorValue }) {
   if (toggleId !== 'aplica') return true;
   const t = state.report.data?.tests?.[state.ui.testIdx];
   const m = t?.metrics?.[col];
@@ -804,7 +902,7 @@ export async function onSheetMetricToggle({ rowId: col, toggleId, checked: aplic
   return actualizarEstadoDiagnostico(col, aplica, texto);
 }
 
-export function onSheetMetricAction({ rowId: col, actionId }) {
+function onMetricTableAction({ rowId: col, actionId }) {
   if (actionId === 'edit-diag') abrirEditorDiagnostico(col);
 }
 
@@ -982,7 +1080,7 @@ export async function actualizarEstadoDiagnostico(col, aplica, texto = '') {
     return false;
   }
 
-  getWorkspaceCtrl()?.setSheetTableEditorBusy(true);
+  metricsTableCtrl?.setEditorBusy(true);
 
   const { info: { labelId }, doc, plan } = res;
   let cambio = false;
@@ -998,7 +1096,7 @@ export async function actualizarEstadoDiagnostico(col, aplica, texto = '') {
 
   diagEditCol = null;
   if (!cambio) {
-    renderCodeReportPanel();
+    renderTestMetricsTable();
     return true;
   }
 
@@ -1100,8 +1198,10 @@ export function notificarMdGuardado(res, { silentToast = false } = {}) {
   }
 
   if (res.restored) {
+    aplicarAlcanceMetricas();
     render();
     if (state.ui.tab === 'detalle') {
+      renderTestMetricsTable();
       drawTestMetricCharts();
       drawGlobalCharts();
     }
@@ -1790,7 +1890,7 @@ function ensureExportModalEl() {
 export function openExportDialog(format, onConfirm) {
   const R = state.report.data;
   if (!R?.tests?.length) return;
-  getWorkspaceCtrl()?.closeSheetMenu();
+  closeMetricsMenu();
 
   ensureExportModalEl();
   exportDlg.format = format === 'md' ? 'md' : 'pdf';
@@ -1994,7 +2094,7 @@ function ensureAddTestModalEl() {
  */
 export function openAddTestDialog({ usHint = '' } = {}, onConfirm) {
   if (!state.pairs.activeKey) return;
-  getWorkspaceCtrl()?.closeSheetMenu();
+  closeMetricsMenu();
 
   const acs = listarCriteriosAceptacion(state.report.data, state.md.raw);
   if (!acs.length) {
@@ -2284,7 +2384,7 @@ export function openCreateStoryDialog(
   { projectRootPath = '', canPickDir = false, projectDirs = [], onPickDir = null } = {},
   onConfirm
 ) {
-  getWorkspaceCtrl()?.closeSheetMenu();
+  closeMetricsMenu();
 
   const defaults = suggestNextStoryDefaults(
     getProjectPairs(),

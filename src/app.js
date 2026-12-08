@@ -14,9 +14,7 @@ import {
   destroyAllCharts, openExportDialog, openAddTestDialog, openCreateStoryDialog,
   sincronizarVistaDesdeMd, guardarMdActualizado, notificarMdGuardado,
   guardarDocCampoEnInforme, anadirCriterioEnInforme,
-  guardarNotaEnInforme,
-  onSheetInlineEditorToggle, onSheetMetricToggle, onSheetMetricAction,
-  actualizarEstadoDiagnostico, cerrarEditorDiagnostico, renderCodeReportPanel
+  guardarNotaEnInforme, renderCodeReportPanel
 } from './views.js';
 import {
   initWorkspace, resetWorkspace, flushWorkspaceMdSync,
@@ -1262,22 +1260,13 @@ function bindEvents() {
       }
     },
     onFieldSave: ({ fieldId, value, name }) => guardarDocCampoEnInforme(fieldId, value, { name }),
-    onFieldToggle: detail => onSheetInlineEditorToggle(detail),
     onFieldAdd: ({ parentId, value, name }) => anadirCriterioEnInforme({ parentId, name, description: value, value }),
     onFieldDelete: ({ fieldId }) => (
       String(fieldId || '').startsWith('ac-item:')
         ? eliminarSubcampoAcSeleccionado(fieldId)
         : eliminarCriterioSeleccionado(fieldId)
     ),
-    onNoteSave: ({ value }) => guardarNotaEnInforme(value),
-    onNoteToggle: detail => onSheetInlineEditorToggle(detail),
-    onTableToggle: detail => onSheetMetricToggle(detail),
-    onTableAction: detail => onSheetMetricAction(detail),
-    onTableEditSave: (col, _colKey, value) => {
-      const m = state.report.data?.tests?.[state.ui.testIdx]?.metrics?.[col];
-      if (m) actualizarEstadoDiagnostico(col, !m.ignored, value);
-    },
-    onTableEditCancel: () => cerrarEditorDiagnostico()
+    onNoteSave: ({ value }) => guardarNotaEnInforme(value)
   });
 
   // Switch de referencia (Mediana / Promedio) — declarado en HTML

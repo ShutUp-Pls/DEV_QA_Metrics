@@ -661,13 +661,7 @@ export class QaWorkspace extends HTMLElement {
       onFieldAdd: null,
       onFieldDelete: null,
       onNoteSave: null,
-      onNoteToggle: null,
-      onTableToggle: null,
-      onTableAction: null,
-      onTableEditSave: null,
-      onTableEditCancel: null,
-      onTableSectionToggle: null,
-      onTableInactiveToggle: null
+      onNoteToggle: null
     };
 
     const root = this.attachShadow({ mode: 'open' });
@@ -738,13 +732,7 @@ export class QaWorkspace extends HTMLElement {
       onFieldAdd: detail => this._hooks.onFieldAdd?.(detail),
       onFieldDelete: detail => this._hooks.onFieldDelete?.(detail),
       onNoteSave: detail => this._hooks.onNoteSave?.(detail),
-      onNoteToggle: detail => this._hooks.onNoteToggle?.(detail),
-      onTableToggle: detail => this._hooks.onTableToggle?.(detail),
-      onTableAction: detail => this._hooks.onTableAction?.(detail),
-      onTableEditSave: (rowId, colKey, value) => this._hooks.onTableEditSave?.(rowId, colKey, value),
-      onTableEditCancel: (rowId, colKey) => this._hooks.onTableEditCancel?.(rowId, colKey),
-      onTableSectionToggle: (sectionId, open) => this._hooks.onTableSectionToggle?.(sectionId, open),
-      onTableInactiveToggle: (sectionId, open) => this._hooks.onTableInactiveToggle?.(sectionId, open)
+      onNoteToggle: detail => this._hooks.onNoteToggle?.(detail)
     });
 
     this._docSwitch = createSegmentedSwitch(q('docSwitch'), {
@@ -940,7 +928,7 @@ export class QaWorkspace extends HTMLElement {
       this._md.pair = null;
     }
 
-    this._sheetEl.closeEditors({ rerender: false, resetTable: true });
+    this._sheetEl.closeEditors({ rerender: false });
     this._renderCodeEditor();
     this._renderMdEditor();
     this._publishState({
@@ -974,11 +962,6 @@ export class QaWorkspace extends HTMLElement {
 
   closeSheetEditors(opts) { this._sheetEl.closeEditors(opts); }
   closeSheetInlineEditors(opts) { this._sheetEl.closeInlineEditors(opts); }
-  closeSheetMenu() { this._sheetEl.closeMenu(); }
-  focusSheetTableEditor() { this._sheetEl.focusTableEditor(); }
-  setSheetTableEditorBusy(busy) { this._sheetEl.setTableEditorBusy(busy); }
-  getSheetTableEditorValue() { return this._sheetEl.getTableEditorValue(); }
-  hasActiveSheetTableEditor() { return this._sheetEl.hasActiveTableEditor(); }
 
   /* ── Switch Ficha / Editor .md ── */
 
@@ -986,7 +969,6 @@ export class QaWorkspace extends HTMLElement {
     const next = mode === 'md' ? 'md' : 'vista';
     const prev = this._docViewMode;
     this._docViewMode = next;
-    this._sheetEl.closeMenu();
     this._applyLayoutVisual();
 
     if (next === 'md' && this._rightMode !== 'md') {

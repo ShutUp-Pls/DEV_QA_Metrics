@@ -5,7 +5,7 @@
 
 import {
   state, mdInfoDe, buildDefaultPyTestBlock, getActivePyRoute, getCandidateFuncNames,
-  setTestResolvedPath, asegurarIntegridadMd, parseMd, aplicarAlcanceMetricas, inferUsMarker
+  setTestResolvedPath, asegurarIntegridadMd, parseMd, inferUsMarker
 } from './domain.js';
 import { escapeRegExp } from '../components/index.js';
 import {
@@ -40,7 +40,6 @@ export function initWorkspace(hooks = {}) {
           const regTest = state.registry.tests.get(id);
           if (regTest && doc?.titulo) regTest.titulo = doc.titulo;
         }
-        aplicarAlcanceMetricas();
       }
       return check;
     },
@@ -68,11 +67,7 @@ export function initWorkspace(hooks = {}) {
     onFieldAdd: hooks.onFieldAdd || null,
     onFieldDelete: hooks.onFieldDelete || null,
     onNoteSave: hooks.onNoteSave || null,
-    onNoteToggle: hooks.onNoteToggle || null,
-    onTableToggle: hooks.onTableToggle || null,
-    onTableAction: hooks.onTableAction || null,
-    onTableEditSave: hooks.onTableEditSave || null,
-    onTableEditCancel: hooks.onTableEditCancel || null
+    onNoteToggle: hooks.onNoteToggle || null
   });
   return workspaceCtrl;
 }
