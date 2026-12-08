@@ -32,6 +32,10 @@ export function initWorkspace(hooks = {}) {
         state.registry.storyFields = { ...state.md.storyFields };
         state.registry.acs.clear();
         for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
+        for (const [id, doc] of Object.entries(state.md.docs || {})) {
+          const regTest = state.registry.tests.get(id);
+          if (regTest && doc?.titulo) regTest.titulo = doc.titulo;
+        }
         aplicarAlcanceMetricas();
       }
       return check;

@@ -113,6 +113,15 @@ export const MD_FORMAT = Object.freeze({
     }
     return `- **AC${num}:** ${body}`;
   },
+  formatAcTestItem(token, titulo = '') {
+    const cleanToken = String(token ?? '').replace(/^\[|\]$/g, '').trim();
+    const cleanTitle = String(titulo ?? '')
+      .replace(/\r\n/g, '\n')
+      .replace(/\s*\n\s*/g, ' ')
+      .trim();
+    if (!cleanToken) return '';
+    return cleanTitle ? `  - **[${cleanToken}]:** ${cleanTitle}` : `  - **[${cleanToken}]:**`;
+  },
   buildAcSection(acs = []) {
     const list = [...(acs || [])]
       .filter(a => Number.isFinite(Number(a?.num)) && Number(a.num) >= 1)
@@ -120,10 +129,23 @@ export const MD_FORMAT = Object.freeze({
     if (!list.length) {
       return `${this.acSectionHeader}\n> ${this.acDefaultValue}`;
     }
-    return [
-      this.acSectionHeader,
-      ...list.map(a => this.formatAcItem(Number(a.num), a))
-    ].join('\n');
+    const lines = [this.acSectionHeader];
+    for (const a of list) {
+      lines.push(this.formatAcItem(Number(a.num), a));
+      const tests = [...(a.tests || [])]
+        .filter(t => t && (t.token || t.serialStr || t.serial != null))
+        .sort((x, y) => {
+          const sx = Number(x.serial ?? parseInt(x.serialStr || x.token, 10) ?? 0);
+          const sy = Number(y.serial ?? parseInt(y.serialStr || y.token, 10) ?? 0);
+          return sx - sy || String(x.letter || '').localeCompare(String(y.letter || ''));
+        });
+      for (const t of tests) {
+        const token = t.token || `${t.serialStr || ''}${t.letter || ''}`;
+        const line = this.formatAcTestItem(token, t.titulo || t.testName || '');
+        if (line) lines.push(line);
+      }
+    }
+    return lines.join('\n');
   },
   buildStorySection({ como = '', quiero = '', para = '' } = {}) {
     const def = this.storyDefaultValue;
@@ -171,13 +193,12 @@ export const MD_FORMAT = Object.freeze({
   },
   buildDefaultCaseBlock(spec, { globalRuta = '' } = {}) {
     const labelId = spec.labelId || String(spec.id || '').toUpperCase().replace('_', '-');
-    const titulo = String(spec.titulo || spec.testName).trim();
     const testName = String(spec.testName || '').trim();
     const ruta = normalizeRelPath(spec.rutaImpl);
     const gRuta = normalizeRelPath(globalRuta);
 
     const lines = [
-      `### Caso de Prueba [${labelId}]: ${titulo}`,
+      `### [${labelId}]`,
       `> **Firma Implementación:** \`${testName}\``
     ];
     if (ruta && ruta !== gRuta) {
@@ -409,7 +430,7 @@ function inspectMdFormat(text) {
   const raw = String(text || '').replace(/\r\n/g, '\n');
   if (!raw.trim()) return null;
 
-  const hasCaseHeading = /^#{3,4}\s+Caso de Prueba\s*\[[^\]]+\]/im.test(raw);
+  const hasCaseHeading = /^(?:#{3,4}\s+Caso de Prueba\s*\[[^\]]+\]|###\s+\[AC\d+[-_]\d+[a-z]?\])/im.test(raw);
   const hasFirma = /\*\*Firma Implementaci[oó]n:\*\*/i.test(raw);
   const hasCasesSection = /^##\s+Casos de Prueba\b/im.test(raw);
   const hasAcSection = /^##\s+Criterios de Aceptaci[oó]n\b/im.test(raw);
