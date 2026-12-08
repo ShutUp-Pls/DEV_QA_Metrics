@@ -159,7 +159,7 @@ export const MD_FORMAT = Object.freeze({
       const quoted = trimmedStory
         .replace(/\r\n/g, '\n')
         .split('\n')
-        .map(l => `> ${l}`)
+        .map(l => (l.trim() === '' ? '>' : `> ${l}`))
         .join('\n');
       parts.push(`## Historia de Usuario\n${quoted}`, '---');
     }
@@ -1186,7 +1186,7 @@ export class QaProjectRoute extends HTMLElement {
                   autocomplete="off"
                   spellcheck="false"
                 >
-                <span class="pr-file-ind is-missing" data-ref="csvInd">✕ Sin archivo</span>
+                <qa-badge class="pr-file-ind" data-ref="csvInd" tone="danger" pill bordered size="xs">✕ Sin archivo</qa-badge>
               </div>
 
               <div class="pr-file-row">
@@ -1202,7 +1202,7 @@ export class QaProjectRoute extends HTMLElement {
                   autocomplete="off"
                   spellcheck="false"
                 >
-                <span class="pr-file-ind is-missing" data-ref="mdInd">✕ Sin archivo</span>
+                <qa-badge class="pr-file-ind" data-ref="mdInd" tone="danger" pill bordered size="xs">✕ Sin archivo</qa-badge>
               </div>
 
               <div class="pr-file-row">
@@ -1218,7 +1218,7 @@ export class QaProjectRoute extends HTMLElement {
                   autocomplete="off"
                   spellcheck="false"
                 >
-                <span class="pr-file-ind is-missing" data-ref="pyInd">✕ Sin archivo</span>
+                <qa-badge class="pr-file-ind" data-ref="pyInd" tone="danger" pill bordered size="xs">✕ Sin archivo</qa-badge>
               </div>
 
               <datalist id="prCsvDatalist" data-ref="csvList"></datalist>
@@ -2130,13 +2130,15 @@ export class QaProjectRoute extends HTMLElement {
         inp.value = pathVal;
       }
 
-      ind.className = `pr-file-ind is-${status}`;
       ind.title = reason;
       if (status === 'ok') {
+        ind.tone = 'ok';
         ind.textContent = '✔ Válido';
       } else if (status === 'invalid') {
+        ind.tone = 'warn';
         ind.textContent = '⚠ Inválido';
       } else {
+        ind.tone = 'danger';
         ind.textContent = pathVal ? '✕ No existe' : '✕ Sin archivo';
       }
     }
@@ -2186,6 +2188,9 @@ export class QaProjectRoute extends HTMLElement {
     this._btnRefresh.theme = t;
     this._btnToggleLock.theme = t;
     if (this._storySelector) this._storySelector.theme = t;
+    for (const ind of Object.values(this._fileInds)) {
+      if (ind) ind.theme = t;
+    }
   }
 
   _syncPlaceholder() {

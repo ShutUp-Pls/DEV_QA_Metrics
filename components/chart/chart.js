@@ -1,5 +1,5 @@
 // components/chart/chart.js — COMPONENTE NIVEL 1: gráfico Chart.js interactivo y editable (<qa-chart>).
-// Hereda <qa-switch> y <qa-button> (Nivel 0).
+// Hereda <qa-switch>, <qa-button> y <qa-badge> (Nivel 0).
 
 import {
   escapeHtml,
@@ -10,6 +10,7 @@ import {
 } from '../common.js';
 import { createSegmentedSwitch } from '../switch/switch.js';
 import { renderButton } from '../button/button.js';
+import '../badge/badge.js';
 
 const TAG_NAME = 'qa-chart';
 const CSS_URL = new URL('./chart.css', import.meta.url).href;
@@ -739,8 +740,8 @@ export class QaChart extends HTMLElement {
     head.innerHTML = `
       <div class="ch-title-wrap">
         <span class="ch-title" part="title"></span>
-        <span class="ch-status-pill hidden" part="badge"></span>
-        <span class="ch-manual-badge hidden" part="custom-badge"></span>
+        <qa-badge class="ch-status-pill hidden" part="badge" pill size="sm"></qa-badge>
+        <qa-badge class="ch-manual-badge hidden" part="custom-badge" pill bordered size="xs"></qa-badge>
       </div>
       <div class="ch-mode-wrap hidden" part="mode-switch"></div>
     `;
@@ -953,6 +954,8 @@ export class QaChart extends HTMLElement {
     const t = this.theme;
     this._styles.setTheme(t);
     if (this._modeSwitch) this._modeSwitch.theme = t;
+    if (this._badgeEl) this._badgeEl.theme = t;
+    if (this._customBadgeEl) this._customBadgeEl.theme = t;
     this._editWrap?.querySelectorAll('qa-button').forEach(b => { b.theme = t; });
   }
 
@@ -979,7 +982,7 @@ export class QaChart extends HTMLElement {
 
     if (this._badge) {
       this._badgeEl.textContent = this._badge.text || '';
-      this._badgeEl.style.background = this._badge.bg || '';
+      this._badgeEl.bg = this._badge.bg || '';
       this._badgeEl.title = this._badge.title || '';
       this._badgeEl.classList.remove('hidden');
     } else {

@@ -1,5 +1,5 @@
 // components/table/table.js — COMPONENTE NIVEL 1: tabla configurable (<qa-table>).
-// Hereda <qa-button> (Nivel 0).
+// Hereda <qa-button> y <qa-badge> (Nivel 0).
 
 import {
   escapeHtml,
@@ -10,6 +10,7 @@ import {
   setElementVisible
 } from '../common.js';
 import { renderButton } from '../button/button.js';
+import { renderBadge } from '../badge/badge.js';
 
 const TAG_NAME = 'qa-table';
 const CSS_URL = new URL('./table.css', import.meta.url).href;
@@ -35,13 +36,18 @@ export const TABLE_DEFAULTS = Object.freeze({
   })
 });
 
-function renderBadgesHtml(badges = []) {
+function renderBadgesHtml(badges = [], theme = 'default') {
   if (!Array.isArray(badges) || !badges.length) return '';
   return badges.map(b => {
     if (!b || !b.text) return '';
-    const tone = b.tone && b.tone !== 'neutral' ? ` tbl-badge-${b.tone}` : '';
-    const title = b.title ? ` title="${escapeHtml(b.title)}"` : '';
-    return `<span class="tbl-badge${escapeHtml(tone)}"${title}>${escapeHtml(b.text)}</span>`;
+    return renderBadge({
+      label: b.text,
+      tone: b.tone || 'neutral',
+      size: 'xs',
+      theme,
+      title: b.title || '',
+      className: 'tbl-badge'
+    });
   }).join('');
 }
 
@@ -323,7 +329,7 @@ export class QaTable extends HTMLElement {
 
   _syncButtonsTheme() {
     const t = this.theme;
-    this._table.querySelectorAll('qa-button').forEach(b => { b.theme = t; });
+    this._table.querySelectorAll('qa-button, qa-badge').forEach(el => { el.theme = t; });
   }
 
   /* ── Internos: atributos ── */
@@ -421,10 +427,22 @@ export class QaTable extends HTMLElement {
 
       const badges = [];
       if (activeCount > 0) {
-        badges.push(`<span class="tbl-sec-badge">${escapeHtml(labels.activeCount(activeCount))}</span>`);
+        badges.push(renderBadge({
+          label: labels.activeCount(activeCount),
+          tone: 'info',
+          size: 'xs',
+          pill: true,
+          theme: this.theme
+        }));
       }
       if (inactiveCount > 0) {
-        badges.push(`<span class="tbl-sec-badge tbl-sec-badge-muted">${escapeHtml(labels.inactiveCount(inactiveCount))}</span>`);
+        badges.push(renderBadge({
+          label: labels.inactiveCount(inactiveCount),
+          tone: 'neutral',
+          size: 'xs',
+          pill: true,
+          theme: this.theme
+        }));
       }
 
       const secCls = [
@@ -543,7 +561,7 @@ export class QaTable extends HTMLElement {
           `<div class="tbl-colgrp-inner">` +
             `<span class="tbl-chevron">▶</span>` +
             `<span>${escapeHtml(g.title)}</span>` +
-            `<span class="tbl-sec-badge tbl-sec-badge-muted">${escapeHtml(meta)}</span>` +
+            renderBadge({ label: meta, tone: 'neutral', size: 'xs', pill: true, theme }) +
           `</div>` +
         `</th>`;
       }
@@ -597,7 +615,7 @@ export class QaTable extends HTMLElement {
             : '';
           const nameContent = row.nameHtml !== undefined
             ? row.nameHtml
-            : `${escapeHtml(row.name ?? '')}${renderBadgesHtml(row.badges)}`;
+            : `${escapeHtml(row.name ?? '')}${renderBadgesHtml(row.badges, theme)}`;
           const actionBtn = renderActionButtonHtml(row.actionButton, theme);
 
           const nameCell =

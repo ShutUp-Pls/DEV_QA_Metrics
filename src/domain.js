@@ -1122,9 +1122,9 @@ function formatDocBlock(headerLine, valor) {
   const lines = String(valor || '')
     .replace(/\r\n/g, '\n')
     .split('\n')
-    .map(line => line.trim())
+    .map(line => line.trim().replace(/^(?:•\s*|[-*]\s+)/, '').trim())
     .filter(Boolean)
-    .map(line => `    - ${line.replace(/^(?:•\s*|[-*]\s+)/, '').trim()}`);
+    .map(line => `    - ${line}`);
   return lines.length ? `${headerLine}\n${lines.join('\n')}` : headerLine;
 }
 
@@ -1316,6 +1316,10 @@ export function parseHistoriaUsuario(rawSection) {
 
   if (matches.length) {
     out.structured = true;
+    const leading = cleaned.slice(0, matches[0].start).trim();
+    if (leading && matches[0].key !== 'como' && !matches.some(x => x.key === 'como')) {
+      out.como = leading;
+    }
     for (let i = 0; i < matches.length; i++) {
       const cur = matches[i];
       const end = i + 1 < matches.length ? matches[i + 1].start : cleaned.length;
@@ -1518,9 +1522,9 @@ export function parseAcGroupsFromMd(rawMd = state.md.raw) {
 
   const secMatch = src.match(AC_SECTION_RE);
   if (secMatch) {
-    const namedRe = /^[ \t]*(?:[-*+]|\d+\.|#{3,4})\s+\*\*AC(\d+)\s*:\s*([^*\n]+?):?\*\*\s*:?\s*(.*)$/i;
-    const itemRe = /^[ \t]*(?:[-*+]|\d+\.|#{3,4})\s+(?:\*\*|`)?AC(\d+)\s*:?\s*(?:\*\*|`)?(?:\s*[:\-–—]\s*|\s+)(.*)$/i;
-    const bareRe = /^[ \t]*(?:[-*+]|\d+\.|#{3,4})\s+(?:\*\*|`)?AC(\d+)\s*:?\s*(?:\*\*|`)?[ \t]*:?[ \t]*$/i;
+    const namedRe = /^[ \t]*(?:(?:[-*+]|\d+\.|#{3,4})\s+)?\*\*AC(\d+)\s*:\s*([^*\n]+?):?\*\*\s*:?\s*(.*)$/i;
+    const itemRe = /^[ \t]*(?:(?:[-*+]|\d+\.|#{3,4})\s+)?(?:\*\*|`)?AC(\d+)\s*:?\s*(?:\*\*|`)?(?:\s*[:\-–—]\s*|\s+)(.*)$/i;
+    const bareRe = /^[ \t]*(?:(?:[-*+]|\d+\.|#{3,4})\s+)?(?:\*\*|`)?AC(\d+)\s*:?\s*(?:\*\*|`)?[ \t]*:?[ \t]*$/i;
 
     for (const line of secMatch[2].split('\n')) {
       let num = null;
@@ -2178,225 +2182,248 @@ export function removeTestFromCsvText(csvText, testName) {
   return { content: joined, removedCount };
 }
 
-function sectionHasNonEmptyContent(body, fieldKey) {
-  const cfg = DOC_FIELDS[fieldKey];
-  if (!cfg) return true;
-  const m = body.match(cfg.matchRe);
-  if (!m) return false;
-  let rest = body.slice(m.index + m[0].length);
-  const nextM = rest.match(NEXT_DOC_OR_HEADING);
+const LOOSE_DOC_FIELD_RES = {
+  setup: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Setup[^:\n]*:\*\*|\d+\.\s+Setup[^:\n]*:)/im,
+  pasos: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Ejecuci[oó]n[^:\n]*:\*\*|\d+\.\s+Ejecuci[oó]n[^:\n]*:)/im,
+  oraculo: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Verificaci[oó]n[^:\n]*:\*\*|\d+\.\s+Verificaci[oó]n[^:\n]*:)/im,
+  teardown: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Teardown[^:\n]*:\*\*|\d+\.\s+Teardown[^:\n]*:)/im,
+  metricas: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*M[eé]tricas[^:\n]*:\*\*|\d+\.\s+M[eé]tricas[^:\n]*:)/im,
+  diagnostico: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Diagn[oó]stico[^:\n]*:\*\*|\d+\.\s+Diagn[oó]stico[^:\n]*:)/im,
+  ajustes: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*(?:Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:\*\*|\d+\.\s+(?:Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:)/im
+};
+
+const LOOSE_NEXT_DOC_OR_HEADING = /^[ \t]*(?:(?:(?:\d+\.\s*|[-*]\s*)?\*\*|\d+\.\s+)(?:Setup|Ejecuci[oó]n|Verificaci[oó]n|Teardown|M[eé]tricas|Diagn[oó]stico|Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:(?:\*\*)?|#{2,5}\s)/im;
+
+function extractLooseFieldText(chunk, fieldKey) {
+  const re = LOOSE_DOC_FIELD_RES[fieldKey];
+  if (!re) return '';
+  const m = chunk.match(re);
+  if (!m) return '';
+  let rest = chunk.slice(m.index + m[0].length);
+  const nextM = rest.match(LOOSE_NEXT_DOC_OR_HEADING);
   if (nextM) rest = rest.slice(0, nextM.index);
-  const cleaned = rest
+  return rest
     .split('\n')
-    .map(l => l.replace(/^\s*(?:[-*•]\s*)/, '').trim())
-    .filter(Boolean);
-  return cleaned.length > 0;
+    .map(l => l.trim().replace(/^(?:•\s*|[-*]\s+)/, '').trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+function buildCanonicalCaseBlock({
+  labelId,
+  titulo,
+  testName,
+  rutaImpl = '',
+  globalRuta = '',
+  fields = {},
+  nota = ''
+}) {
+  const cleanLabel = String(labelId || '').toUpperCase().replace('_', '-');
+  const cleanTest = String(testName || '').trim();
+  const cleanTitle = String(titulo || cleanTest || cleanLabel).trim();
+  const ruta = normalizeRelPath(rutaImpl);
+  const gRuta = normalizeRelPath(globalRuta);
+
+  const lines = [`### Caso de Prueba [${cleanLabel}]: ${cleanTitle}`];
+  if (cleanTest) {
+    lines.push(`> **Firma Implementación:** \`${cleanTest}\``);
+  }
+  if (ruta && ruta !== gRuta) {
+    lines.push(`> **Ruta Implementación:** \`${ruta}\``);
+  }
+  lines.push('');
+
+  for (const fieldKey of REQUIRED_MD_FIELDS) {
+    const val = String(fields[fieldKey] || '').trim() || DEFAULT_MD_VALUES[fieldKey];
+    lines.push(formatDocBlock(MD_FORMAT.fieldHeaders[fieldKey], val));
+  }
+
+  const rawAjustes = String(fields.ajustes || '').trim();
+  if (rawAjustes && !/^(?:ninguna?|n\/a|-)\.?$/i.test(rawAjustes)) {
+    lines.push(formatDocBlock(MD_FORMAT.fieldHeaders.ajustes, rawAjustes));
+  }
+
+  lines.push('', formatNotaBlock(nota, '#### Notas:'));
+  return lines.join('\n');
+}
+
+function extractLegacyDescriptionsMap(rawMd) {
+  const out = new Map();
+  const descSection = String(rawMd || '').match(/^##\s*Descripciones de Implementaci[oó]n[^\n]*\n([\s\S]*?)(?=\n##\s|$)/im);
+  if (!descSection) return out;
+  for (let block of descSection[1].split(/^####\s*\[/m).slice(1)) {
+    const corte = block.search(/^###\s/m);
+    if (corte >= 0) block = block.slice(0, corte);
+    const idMatch = block.match(/^(AC\d+-\d+[a-z]?)\]/i);
+    if (!idMatch) continue;
+    const id = idMatch[1].toLowerCase().replace('-', '_');
+    const nl = block.indexOf('\n');
+    const descripcion = nl >= 0 ? block.slice(nl + 1).trim() : '';
+    if (descripcion) out.set(id, descripcion);
+  }
+  return out;
 }
 
 /**
- * Guardián de integridad del `.md`: garantiza que, aunque el usuario borre el archivo
- * completo o elimine metadatos protegidos / secciones mínimas, al guardar se restauren
- * el encabezado, cada caso registrado en `registry` y su plantilla por defecto.
+ * Guardián de integridad canónico del `.md`: preserva las secciones editables
+ * (Historia de Usuario, Criterios de Aceptación, campos 1..7 y Notas) y restaura
+ * estrictamente cualquier parte del formato estándar o metadatos protegidos que
+ * el usuario haya alterado o borrado al guardar.
  */
 export function asegurarIntegridadMd(rawMd, registry = state.registry) {
+  const out = String(rawMd || '').replace(/\r\n/g, '\n');
   const specs = [...(registry?.tests?.values() || [])].filter(s => s.labelId && s.testName);
   const pair = state.pairs.map.get(state.pairs.activeKey);
+  const parsedTitle = out.match(/^#\s+([^\n]+)/m)?.[1]?.trim() || '';
   const fallbackTitle = registry?.usTitle || pair?.title || (pair?.label ? `Documentación de Pruebas: ${pair.label}` : '');
   const fallbackStory = registry?.usStory || '';
   const fallbackStoryFields = registry?.storyFields?.structured ? registry.storyFields : null;
-  const fallbackRuta = normalizeRelPath(registry?.ruta || (pair?.pyStatus === 'ok' ? pair.pyPath : ''));
+  const firstCaseIdx = out.search(/^(?:#{1,6}\s+)?Caso de Prueba\s*\[/im);
+  const headerSlice = firstCaseIdx >= 0 ? out.slice(0, firstCaseIdx) : out;
+  const parsedHeaderRuta = headerSlice.match(/\*\*Ruta Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/i)?.[1] || '';
+  const fallbackRuta = normalizeRelPath(
+    registry?.ruta || (pair?.pyStatus === 'ok' ? pair.pyPath : '') || parsedHeaderRuta
+  );
 
-  let out = String(rawMd || '').replace(/\r\n/g, '\n');
-  const reasons = [];
-  let restored = false;
-
-  if (!specs.length && !fallbackTitle && !fallbackRuta) {
-    return { content: out, restored: false, reasons };
+  if (!out.trim() && !specs.length && !fallbackTitle && !fallbackRuta) {
+    return { content: out, restored: false, reasons: [] };
   }
 
-  // 1) Cabecera mínima si el archivo quedó vacío o perdió estructura mínima detectable
-  if (!out.trim()) {
-    const initAcs = [...(registry?.acs?.values() || [])];
-    out = buildDefaultMdDocumentHeader({
-      usTitle: fallbackTitle || state.pairs.activeKey || 'Documentación de Pruebas',
-      usStory: fallbackStory,
-      storyFields: fallbackStoryFields,
-      ruta: fallbackRuta,
-      acs: initAcs
-    });
-    restored = true;
-    reasons.push('cabecera del documento');
-  } else {
-    if (!/^#\s+\S/m.test(out)) {
-      const hdr = `# ${fallbackTitle || state.pairs.activeKey || 'Documentación de Pruebas'}\n\n`;
-      out = hdr + out.trimStart();
-      restored = true;
-      reasons.push('título del documento');
-    }
-    const storyM = out.match(STORY_SECTION_RE);
-    const storyBodyEmpty = Boolean(
-      storyM && !storyM[2].replace(/<br\s*\/?>/gi, '').replace(/[>\s]/g, '')
+  const canonicalTitle = fallbackTitle || parsedTitle || state.pairs.activeKey || 'Documentación de Pruebas';
+
+  // 1) Historia de Usuario: extraer contenido editable (incluso si falta encabezado o <br>)
+  let rawStoryBody = '';
+  const storyM = out.match(STORY_SECTION_RE);
+  if (storyM) {
+    rawStoryBody = storyM[2];
+  } else if (out.trim()) {
+    const preStop = headerSlice.search(
+      /^[ \t]*(?:>?\s*\*\*Ruta Implementaci[oó]n:\*\*|##\s+Criterios de Aceptaci[oó]n\b|##\s+Casos de Prueba\b)/im
     );
-    if (!storyM || storyBodyEmpty) {
-      const storyBlock = fallbackStoryFields || !fallbackStory || /^pendiente de definir\.?$/i.test(fallbackStory)
-        ? MD_FORMAT.buildStorySection(fallbackStoryFields || {})
-        : `## Historia de Usuario\n${fallbackStory.replace(/\r\n/g, '\n').split('\n').map(l => `> ${l}`).join('\n')}`;
-      if (storyM) {
-        const before = out.slice(0, storyM.index).trimEnd();
-        const after = out.slice(storyM.index + storyM[0].length).replace(/^\n+/, '');
-        out = `${before ? before + '\n\n' : ''}${storyBlock}${after ? '\n\n' + after : '\n'}`;
-      } else {
-        out = out.replace(/^(#\s+[^\n]+\n)/m, `$1\n${storyBlock}\n\n---\n`);
-      }
-      restored = true;
-      reasons.push('sección Historia de Usuario');
-    }
-    const firstCasePos = out.search(/^#{3,4}\s+Caso de Prueba\b/im);
-    const headerPart = firstCasePos >= 0 ? out.slice(0, firstCasePos) : out;
-    if (fallbackRuta && !/\*\*Ruta Implementaci[oó]n:\*\*/i.test(headerPart)) {
-      if (/^##\s+Criterios de Aceptaci[oó]n\b/im.test(out)) {
-        out = out.replace(
-          /^(##\s+Criterios de Aceptaci[oó]n\b)/im,
-          `**Ruta Implementación:** \`${fallbackRuta}\`\n\n$1`
-        );
-      } else if (/^##\s+Casos de Prueba\b/im.test(out)) {
-        out = out.replace(
-          /^(##\s+Casos de Prueba\b)/im,
-          `**Ruta Implementación:** \`${fallbackRuta}\`\n\n$1`
-        );
-      } else {
-        out = out.replace(/^(#\s+[^\n]+\n)/m, `$1\n**Ruta Implementación:** \`${fallbackRuta}\`\n`);
-      }
-      restored = true;
-      reasons.push('ruta global de implementación');
-    }
-
-    // Asegurar sección ordenada `## Criterios de Aceptación` antes de `## Casos de Prueba`
-    const currentAcs = parseAcGroupsFromMd(out);
-    const missingSpecAcs = [...new Set(specs.map(s => s.acNum).filter(n => Number.isInteger(n) && n >= 1))]
-      .filter(n => !currentAcs.has(n));
-    if (!AC_SECTION_RE.test(out) || missingSpecAcs.length > 0) {
-      for (const n of missingSpecAcs) {
-        const regAc = registry?.acs?.get(n);
-        currentAcs.set(n, {
-          num: n,
-          name: regAc?.name || '',
-          description: regAc?.description || ''
-        });
-      }
-      out = replaceAcsInMd(out, [...currentAcs.values()], {
-        usTitle: fallbackTitle,
-        usStory: fallbackStory,
-        ruta: fallbackRuta
-      });
-      restored = true;
-      reasons.push('sección Criterios de Aceptación');
-    }
-
-    if (!CASES_SECTION_RE.test(out)) {
-      out = `${out.trimEnd()}\n\n---\n\n${MD_FORMAT.casesSectionHeader}\n`;
-      restored = true;
-      reasons.push('sección Casos de Prueba');
-    }
+    const introRegion = (preStop >= 0 ? headerSlice.slice(0, preStop) : headerSlice)
+      .replace(/^#\s+[^\n]*\n?/m, '')
+      .replace(/^[ \t]*#{1,6}\s*Historia de Usuario[^\n]*\n?/im, '')
+      .replace(/^[ \t]*---+[ \t]*$/gm, '')
+      .trim();
+    const probe = parseHistoriaUsuario(introRegion);
+    if (probe.structured) rawStoryBody = introRegion;
   }
 
-  // 2) Verificar cada caso en su posición actual (sin forzar orden entre definiciones)
+  const parsedStoryFields = parseHistoriaUsuario(rawStoryBody);
+  const plainStoryBody = rawStoryBody
+    .replace(/^[ \t]*<br\s*\/?>[ \t]*\n?/gim, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/^[ \t]*>?\s*\*\*Ruta Implementaci[oó]n:\*\*[^\n]*$/gim, '')
+    .replace(/^[ \t]*>[ \t]?/gm, '')
+    .trim();
+
+  let canonicalStoryFields = null;
+  let canonicalUsStory = '';
+  if (parsedStoryFields.structured) {
+    canonicalStoryFields = parsedStoryFields;
+  } else if (plainStoryBody && !/^pendiente de definir\.?$/i.test(plainStoryBody) && !fallbackStoryFields) {
+    canonicalUsStory = plainStoryBody;
+  } else if (fallbackStoryFields) {
+    canonicalStoryFields = fallbackStoryFields;
+  } else if (fallbackStory && !/^pendiente de definir\.?$/i.test(fallbackStory)) {
+    canonicalUsStory = fallbackStory;
+  } else {
+    canonicalStoryFields = { como: '', quiero: '', para: '', structured: true };
+  }
+
+  // 2) Criterios de Aceptación: parsear existentes y asegurar todos los requeridos por specs
+  const acMap = parseAcGroupsFromMd(out);
+  if (!AC_SECTION_RE.test(out) && acMap.size === 0 && registry?.acs?.size) {
+    for (const [num, ac] of registry.acs.entries()) {
+      acMap.set(num, { num, name: ac.name || '', description: ac.description || '' });
+    }
+  }
+  for (const spec of specs) {
+    if (Number.isInteger(spec.acNum) && spec.acNum >= 1 && !acMap.has(spec.acNum)) {
+      const regAc = registry?.acs?.get(spec.acNum);
+      acMap.set(spec.acNum, {
+        num: spec.acNum,
+        name: regAc?.name || '',
+        description: regAc?.description || ''
+      });
+    }
+  }
+  const orderedAcs = [...acMap.values()].sort((a, b) => a.num - b.num);
+
+  const canonicalHeader = buildDefaultMdDocumentHeader({
+    usTitle: canonicalTitle,
+    usStory: canonicalUsStory,
+    storyFields: canonicalStoryFields,
+    ruta: fallbackRuta,
+    acs: orderedAcs
+  });
+
+  // 3) Casos de Prueba: normalizar cada bloque preservando su orden y restaurar los borrados
+  const legacyNotes = extractLegacyDescriptionsMap(out);
+  const specById = new Map(specs.map(s => [s.id.toLowerCase(), s]));
+  const specByName = new Map(specs.map(s => [s.testName.toLowerCase(), s]));
+  const usedSpecIds = new Set();
+  const seenCaseIds = new Set();
+  const canonicalCases = [];
+
+  const casesArea = firstCaseIdx >= 0 ? out.slice(firstCaseIdx) : '';
+  const rawChunks = casesArea
+    ? casesArea.split(/^(?:#{1,6}\s+)?Caso de Prueba\b/im).slice(1)
+    : [];
+
+  for (const rawChunk of rawChunks) {
+    const cut = rawChunk.search(/\n(?:---+[ \t]*(?:\n|$)|#{2,3}\s|####\s+(?:Caso de Prueba\b|\[))/i);
+    const p = cut >= 0 ? rawChunk.slice(0, cut) : rawChunk;
+
+    const matchID = p.match(/\[([^\]]+)\]/);
+    const parsedFirma = (p.match(/\*\*Firma Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/i)?.[1] || '').trim();
+    const parsedRuta = normalizeRelPath(p.match(/\*\*Ruta Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/i)?.[1] || '');
+    const parsedCaseTitle = (p.match(/\[[^\]]+\]:\s*([^\n]+)/)?.[1] || '').trim();
+
+    let id = matchID ? matchID[1].trim().toLowerCase().replace('-', '_') : '';
+    const spec = (id && specById.get(id)) || (parsedFirma && specByName.get(parsedFirma.toLowerCase())) || null;
+    if (spec) id = spec.id.toLowerCase();
+    if (!id) continue;
+    if (seenCaseIds.has(id)) continue;
+    seenCaseIds.add(id);
+    if (spec) usedSpecIds.add(spec.id.toLowerCase());
+
+    const fields = {};
+    for (const fieldKey of DOC_ORDER) {
+      fields[fieldKey] = extractLooseFieldText(p, fieldKey);
+    }
+    const nota = parseNotaBlock(p);
+    const notaText = nota.found ? nota.text : (legacyNotes.get(id) || '');
+
+    canonicalCases.push(buildCanonicalCaseBlock({
+      labelId: spec?.labelId || (matchID ? matchID[1].trim().toUpperCase().replace('_', '-') : id.toUpperCase().replace('_', '-')),
+      titulo: spec?.titulo || parsedCaseTitle || spec?.testName || parsedFirma,
+      testName: spec?.testName || parsedFirma,
+      rutaImpl: spec?.rutaImpl || parsedRuta,
+      globalRuta: fallbackRuta,
+      fields,
+      nota: notaText
+    }));
+  }
+
   const orderedSpecs = [...specs].sort((a, b) =>
     (a.acNum - b.acNum) || (a.serial - b.serial) || a.id.localeCompare(b.id)
   );
-
   for (const spec of orderedSpecs) {
-    const acMeta = registry.acs.get(spec.acNum);
-    let m = out.match(CASE_BLOCK_RE(spec.labelId));
-
-    // Caso borrado por completo -> reconstruir desde plantilla por defecto
-    if (!m) {
-      out = addTestCaseToMd(out, spec, {
-        acName: acMeta?.name || '',
-        acDescription: acMeta?.description || '',
-        globalRuta: registry.ruta || ''
-      });
-      restored = true;
-      reasons.push(`caso [${spec.labelId}]`);
-      continue;
-    }
-
-    // Verificar encabezado protegido (ID + título) y metadatos (Firma / Ruta)
-    const start = m.index;
-    const end = start + m[0].length;
-    let header = m[1];
-    let body = m[2];
-    let caseChanged = false;
-
-    const headerHashes = header.match(/^(#{3,4})\s/)?.[1] || '###';
-    const expectedHeader = `${headerHashes} Caso de Prueba [${spec.labelId}]: ${spec.titulo}\n`;
-    if (spec.titulo && header.trim() !== expectedHeader.trim()) {
-      header = expectedHeader;
-      caseChanged = true;
-    }
-
-    const firmaLine = `> **Firma Implementación:** \`${spec.testName}\``;
-    const firmaRe = /^[ \t]*>?[ \t]*\*\*Firma Implementaci[oó]n:\*\*[^\n]*$/im;
-    const fm = body.match(firmaRe);
-    if (!fm) {
-      body = `${firmaLine}\n${body.startsWith('\n') ? body : '\n' + body}`;
-      caseChanged = true;
-    } else if (!new RegExp(`\`${escapeRegExp(spec.testName)}\``).test(fm[0])) {
-      body = body.replace(firmaRe, firmaLine);
-      caseChanged = true;
-    }
-
-    const gRuta = normalizeRelPath(fallbackRuta);
-    const sRuta = normalizeRelPath(spec.rutaImpl);
-    if (sRuta && sRuta !== gRuta) {
-      const rutaLine = `> **Ruta Implementación:** \`${sRuta}\``;
-      const rutaRe = /^[ \t]*>?[ \t]*\*\*Ruta Implementaci[oó]n:\*\*[^\n]*$/im;
-      const rm = body.match(rutaRe);
-      if (!rm) {
-        body = body.replace(firmaRe, match => `${match}\n${rutaLine}`);
-        caseChanged = true;
-      } else if (!new RegExp(`\`${escapeRegExp(sRuta)}\``).test(rm[0])) {
-        body = body.replace(rutaRe, rutaLine);
-        caseChanged = true;
-      }
-    }
-
-    if (caseChanged) {
-      out = out.slice(0, start) + header + body + out.slice(end);
-      restored = true;
-      reasons.push(`metadatos [${spec.labelId}]`);
-    }
-
-    // Verificar secciones mínimas de la plantilla (1..6)
-    for (const fieldKey of REQUIRED_MD_FIELDS) {
-      m = out.match(CASE_BLOCK_RE(spec.labelId));
-      if (!m) break;
-      if (!sectionHasNonEmptyContent(m[2], fieldKey)) {
-        out = upsertDocCampoEnMd(out, {
-          labelId: spec.labelId,
-          titulo: spec.titulo,
-          testName: spec.testName,
-          campo: fieldKey,
-          valor: DEFAULT_MD_VALUES[fieldKey]
-        });
-        restored = true;
-      }
-    }
-
-    // Verificar bloque #### Notas: (o legacy ##### Notas:)
-    m = out.match(CASE_BLOCK_RE(spec.labelId));
-    if (m && !/^#{4,5}\s+Notas\s*:?/im.test(m[2])) {
-      out = upsertNotaEnMd(out, {
-        labelId: spec.labelId,
-        titulo: spec.titulo,
-        testName: spec.testName,
-        nota: ''
-      });
-      restored = true;
-    }
+    if (usedSpecIds.has(spec.id.toLowerCase())) continue;
+    canonicalCases.push(buildDefaultMdCaseBlock(spec, { globalRuta: fallbackRuta }).trimEnd());
   }
 
-  return { content: out, restored, reasons };
+  const canonical = canonicalCases.length
+    ? `${canonicalHeader.trimEnd()}\n\n${canonicalCases.join('\n\n')}\n`
+    : canonicalHeader;
+
+  const restored = canonical !== out;
+  return {
+    content: canonical,
+    restored,
+    reasons: restored ? ['formato estándar del documento'] : []
+  };
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -2769,10 +2796,9 @@ export function buildNewStorySpec({
 
   const cleanName = sanitizeStoryName(storyName);
   const mdSlug = slugifyStoryName(cleanName, '-');
+  const pySlug = slugifyStoryName(cleanName, '_');
   const mdFileName = mdSlug ? `us-${usNumPad}-${mdSlug}.md` : '';
-  const pyFileName = mdFileName
-    ? `test_${mdFileName.replace(/\.md$/i, '').replace(/-/g, '_')}.py`
-    : '';
+  const pyFileName = pySlug ? `test_${pySlug}.py` : '';
 
   const mdDirCheck = sanitizeRelDir(mdDir, projectRootPath);
   const pyDirCheck = sanitizeRelDir(pyDir, projectRootPath);

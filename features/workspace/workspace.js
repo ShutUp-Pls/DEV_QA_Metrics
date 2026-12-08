@@ -311,11 +311,101 @@ export function locateMdStoryHeader(content) {
   return { startLine, defLine, endLine };
 }
 
+function splitTrailingPyComment(line) {
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '#') {
+      return { code: line.slice(0, i).trimEnd(), comment: line.slice(i) };
+    }
+  }
+  return { code: line.trimEnd(), comment: '' };
+}
+
+function inspectPythonModuleDocstring(lines) {
+  let idx = 0;
+  if (idx < lines.length && lines[idx].startsWith('#!')) idx++;
+  while (idx < lines.length) {
+    const t = lines[idx].trim();
+    if (!t || /^#.*coding[:=]/.test(t)) { idx++; continue; }
+    break;
+  }
+  if (idx >= lines.length) {
+    return { hasDocstring: false, brokenDocstring: false, docStart: idx, docEnd: idx - 1 };
+  }
+
+  const first = lines[idx].trim();
+  const triMatch = first.match(/^[rRuU]{0,2}("""|''')/);
+  if (triMatch) {
+    const quote = triMatch[1];
+    const restSame = first.slice(triMatch[0].length);
+    const closeSame = restSame.indexOf(quote);
+    if (closeSame >= 0) {
+      const inner = restSame.slice(0, closeSame).trim();
+      const tail = restSame.slice(closeSame + 3).trim();
+      const valid = Boolean(inner) && (!tail || tail.startsWith('#'));
+      return { hasDocstring: valid, brokenDocstring: !valid, docStart: idx, docEnd: idx };
+    }
+    for (let k = idx + 1; k < lines.length; k++) {
+      const closePos = lines[k].indexOf(quote);
+      if (closePos >= 0) {
+        const inner = [restSame, ...lines.slice(idx + 1, k), lines[k].slice(0, closePos)].join('\n').trim();
+        return { hasDocstring: Boolean(inner), brokenDocstring: !inner, docStart: idx, docEnd: k };
+      }
+    }
+    return { hasDocstring: false, brokenDocstring: true, docStart: idx, docEnd: idx };
+  }
+
+  if (/^[rRuU]{0,2}(?:""|'')\S/.test(first)) {
+    return { hasDocstring: false, brokenDocstring: true, docStart: idx, docEnd: idx };
+  }
+
+  const singleMatch = first.match(/^[rRuU]{0,2}("|')/);
+  if (singleMatch) {
+    const q = singleMatch[1];
+    const { code } = splitTrailingPyComment(first);
+    const valid = code.length > singleMatch[0].length + 1 && code.endsWith(q);
+    return { hasDocstring: valid, brokenDocstring: !valid, docStart: idx, docEnd: idx };
+  }
+
+  return { hasDocstring: false, brokenDocstring: false, docStart: idx, docEnd: idx - 1 };
+}
+
+function inspectDefHeader(lines, defLine, endLine) {
+  let lex = { tripleQuote: null, singleQuote: null, bracketDepth: 0, lineContinuation: false };
+  const limit = Math.min(lines.length - 1, Math.max(defLine, endLine));
+  for (let k = defLine; k <= limit; k++) {
+    const line = lines[k];
+    lex = scanPythonLine(line, lex);
+    if (!lex.tripleQuote && !lex.singleQuote && lex.bracketDepth === 0 && !lex.lineContinuation) {
+      const { code } = splitTrailingPyComment(line);
+      return { headerEnd: k, hasColon: code.endsWith(':'), unclosedParens: false };
+    }
+  }
+  return { headerEnd: defLine, hasColon: false, unclosedParens: lex.bracketDepth > 0 };
+}
+
 export function ensurePytestImport(content) {
-  const text = String(content || '');
+  const text = String(content || '').replace(/\r\n/g, '\n');
   if (/^\s*(?:import\s+pytest\b|from\s+pytest\s+import\b)/m.test(text)) return text;
   if (!text.trim()) return 'import pytest\n';
-  return `import pytest\n\n${text.replace(/^\n+/, '')}`;
+
+  const lines = text.split('\n');
+  const doc = inspectPythonModuleDocstring(lines);
+  let insertAt = doc.hasDocstring ? doc.docEnd + 1 : doc.docStart;
+  while (insertAt < lines.length && (!lines[insertAt].trim() || /^\s*from\s+__future__\s+import\b/.test(lines[insertAt]))) {
+    insertAt++;
+  }
+
+  const before = lines.slice(0, insertAt).join('\n').trimEnd();
+  const after = lines.slice(insertAt).join('\n').replace(/^\n+/, '');
+  if (!before) return `import pytest\n\n${after}`;
+  return after ? `${before}\n\nimport pytest\n\n${after}` : `${before}\n\nimport pytest\n`;
 }
 
 function fileHasModuleMarker(content, marker) {
@@ -326,7 +416,13 @@ function fileHasModuleMarker(content, marker) {
 
 function insertModulePytestMark(content, marker) {
   const markLine = `pytestmark = pytest.mark.${marker}`;
-  const lines = String(content || '').split('\n');
+  const text = String(content || '').replace(/\r\n/g, '\n');
+  const brokenMarkRe = /^[ \t]*pytestmark[ \t]*=[ \t]*(?:pytest\.mark\.?[ \t]*|[ \t]*)$/m;
+  if (brokenMarkRe.test(text)) {
+    return text.replace(brokenMarkRe, markLine);
+  }
+
+  const lines = text.split('\n');
   let insertAt = -1;
   for (let i = 0; i < lines.length; i++) {
     if (/^\s*(?:import\s+pytest\b|from\s+pytest\s+import\b)/.test(lines[i])) {
@@ -334,16 +430,16 @@ function insertModulePytestMark(content, marker) {
       break;
     }
   }
-  if (insertAt < 0) return `${markLine}\n\n${String(content || '').replace(/^\n+/, '')}`;
+  if (insertAt < 0) return `${markLine}\n\n${text.replace(/^\n+/, '')}`;
   const before = lines.slice(0, insertAt).join('\n').trimEnd();
   const after = lines.slice(insertAt).join('\n').replace(/^\n+/, '');
   return after ? `${before}\n\n${markLine}\n\n${after}` : `${before}\n\n${markLine}\n`;
 }
 
 /**
- * Garantiza que, aunque el usuario borre todo el archivo o elimine la firma/cuerpo/marker
- * de alguno de los tests especificados, al guardar se restaure el estado mínimo funcional
- * de la historia de usuario en el archivo .py.
+ * Garantiza que, aunque el usuario borre todo el archivo o altere/elimine la cabecera
+ * estándar, los markers o la firma/cuerpo de alguno de los tests especificados, al
+ * guardar se restaure el estado mínimo funcional y el formato estándar del archivo .py.
  */
 export function ensurePythonTestsIntegrity(
   content,
@@ -354,7 +450,8 @@ export function ensurePythonTestsIntegrity(
   const validSpecs = (specs || []).filter(spec => spec?.testName);
   const storyMarker = String(storyMeta?.usMarker || '').trim().replace(/^@pytest\.mark\./i, '');
   const validStoryMarker = /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(storyMarker) ? storyMarker : '';
-  const enforceStory = Boolean(storyMeta?.enforceStoryMinimum && (validStoryMarker || storyMeta?.usTitle));
+  const cleanTitle = String(storyMeta?.usTitle || '').replace(/"""/g, "'''").trim();
+  const enforceStory = Boolean(storyMeta?.enforceStoryMinimum && (validStoryMarker || cleanTitle));
 
   if (!validSpecs.length && !enforceStory) {
     return { content: out, restored: false, reasons: [] };
@@ -364,17 +461,53 @@ export function ensurePythonTestsIntegrity(
   let needsPytestImport = false;
   const reasons = [];
 
-  // 1) Si el archivo quedó completamente vacío, restaurar cabecera mínima de la historia
-  if (!out.trim() && (enforceStory || validStoryMarker || storyMeta?.usTitle)) {
+  // 1) Cabecera estándar del módulo (docstring, import pytest y pytestmark)
+  if (!out.trim() && (enforceStory || validStoryMarker || cleanTitle)) {
     const defaultHdr = typeof buildDefaultHeader === 'function'
-      ? buildDefaultHeader({ usTitle: storyMeta?.usTitle || '', usMarker: validStoryMarker })
+      ? buildDefaultHeader({ usTitle: cleanTitle, usMarker: validStoryMarker })
       : `import pytest\n${validStoryMarker ? `\npytestmark = pytest.mark.${validStoryMarker}\n` : ''}`;
     out = defaultHdr;
     restored = true;
     reasons.push('cabecera del módulo');
+  } else if (enforceStory) {
+    if (cleanTitle) {
+      const lines = out.split('\n');
+      const doc = inspectPythonModuleDocstring(lines);
+      if (!doc.hasDocstring) {
+        const docLine = `"""${cleanTitle}."""`;
+        if (doc.brokenDocstring) {
+          lines.splice(doc.docStart, doc.docEnd - doc.docStart + 1, docLine);
+          out = lines.join('\n');
+        } else {
+          const before = lines.slice(0, doc.docStart).join('\n').trimEnd();
+          const after = lines.slice(doc.docStart).join('\n').replace(/^\n+/, '');
+          const head = before ? `${before}\n${docLine}` : docLine;
+          out = after ? `${head}\n\n${after}` : `${head}\n`;
+        }
+        restored = true;
+        reasons.push('docstring del módulo');
+      }
+    }
+
+    if (!/^\s*(?:import\s+pytest\b|from\s+pytest\s+import\b)/m.test(out)) {
+      out = ensurePytestImport(out);
+      restored = true;
+      reasons.push('import pytest');
+    }
+
+    if (validStoryMarker) {
+      const hasModMark = fileHasModuleMarker(out, validStoryMarker);
+      const hasPerTestMark = new RegExp(`@pytest\\.mark\\.${escapeRegExp(validStoryMarker)}\\b`, 'i').test(out);
+      const hasBrokenMark = /^[ \t]*pytestmark[ \t]*=[ \t]*(?:pytest\.mark\.?[ \t]*|[ \t]*)$/m.test(out);
+      if (hasBrokenMark || (!hasModMark && !hasPerTestMark)) {
+        out = insertModulePytestMark(out, validStoryMarker);
+        restored = true;
+        reasons.push(`pytestmark (${validStoryMarker})`);
+      }
+    }
   }
 
-  // 2) Restaurar cada test protegido (firma, cuerpo y marker)
+  // 2) Restaurar cada test protegido (nombre, firma, cuerpo y marker)
   const orderedSpecs = [...validSpecs].sort((a, b) =>
     ((a.acNum || 0) - (b.acNum || 0)) ||
     ((a.serial || 0) - (b.serial || 0)) ||
@@ -408,9 +541,28 @@ export function ensurePythonTestsIntegrity(
     const indentStr = ' '.repeat(baseIndent);
     let mutated = false;
 
-    if (!pythonFuncHasBody(lines, range)) {
-      const headerEnd = findDefHeaderEndLine(lines, range.defLine);
-      lines.splice(headerEnd + 1, 0, `${indentStr}    pytest.skip("Pendiente de implementación")`);
+    if (range.name !== spec.testName) {
+      lines[range.defLine] = lines[range.defLine].replace(
+        /^([ \t]*(?:async\s+)?def\s+)[a-zA-Z0-9_]+/,
+        `$1${spec.testName}`
+      );
+      mutated = true;
+    }
+
+    const hdr = inspectDefHeader(lines, range.defLine, range.endLine);
+    if (hdr.unclosedParens) {
+      const { code, comment } = splitTrailingPyComment(lines[range.defLine]);
+      lines[range.defLine] = `${code}):${comment ? '  ' + comment : ''}`;
+      mutated = true;
+    } else if (!hdr.hasColon) {
+      const { code, comment } = splitTrailingPyComment(lines[hdr.headerEnd]);
+      lines[hdr.headerEnd] = `${code}:${comment ? '  ' + comment : ''}`;
+      mutated = true;
+    }
+
+    const fixedHeaderEnd = hdr.unclosedParens ? range.defLine : hdr.headerEnd;
+    if (!pythonFuncHasBody(lines, { ...range, endLine: Math.max(range.endLine, fixedHeaderEnd) })) {
+      lines.splice(fixedHeaderEnd + 1, 0, `${indentStr}    pytest.skip("Pendiente de implementación")`);
       needsPytestImport = true;
       mutated = true;
     }
@@ -432,27 +584,11 @@ export function ensurePythonTestsIntegrity(
     }
   }
 
-  // 3) Garantizar mínimo detectable de historia en .py (import pytest + marker de historia)
-  const hasPytestImport = /^\s*(?:import\s+pytest\b|from\s+pytest\s+import\b)/m.test(out);
-  const hasAnyStoryMark = Boolean(
-    validStoryMarker && (
-      fileHasModuleMarker(out, validStoryMarker) ||
-      new RegExp(`@pytest\\.mark\\.${escapeRegExp(validStoryMarker)}\\b`, 'i').test(out)
-    )
-  );
-  const hasAnyTestDef = /^[ \t]*(?:async\s+)?def\s+test_[a-zA-Z0-9_]*\s*\(/m.test(out);
-
-  if (needsPytestImport || (enforceStory && (!hasPytestImport || (!hasAnyTestDef && validStoryMarker && !hasAnyStoryMark)))) {
-    if (!hasPytestImport) {
-      out = ensurePytestImport(out);
-      restored = true;
-      reasons.push('import pytest');
-    }
-    if (enforceStory && validStoryMarker && !hasAnyStoryMark) {
-      out = insertModulePytestMark(out, validStoryMarker);
-      restored = true;
-      reasons.push(`pytestmark (${validStoryMarker})`);
-    }
+  // 3) Garantizar import pytest tras restaurar bloques de test
+  if (needsPytestImport && !/^\s*(?:import\s+pytest\b|from\s+pytest\s+import\b)/m.test(out)) {
+    out = ensurePytestImport(out);
+    restored = true;
+    reasons.push('import pytest');
   }
 
   if (restored && out && !out.endsWith('\n')) out += '\n';
@@ -720,10 +856,8 @@ export class QaWorkspace extends HTMLElement {
       onInput: value => this._onMdEditorInput(value),
       onBlur: () => this.flushMdSync(),
       onSave: () => {
-        if (this._md.dirty || this._md.raw !== this._md.savedRaw) {
-          this.flushMdSync();
-          this.saveMd({ source: 'editor' });
-        }
+        this.flushMdSync();
+        this.saveMd({ source: 'editor' });
       },
       onModeChange: nextMode => {
         this.flushMdSync();
@@ -1016,6 +1150,7 @@ export class QaWorkspace extends HTMLElement {
 
   // En features/workspace/workspace.js — método saveMd() completo
   async saveMd({ skipIntegrity = false, source = 'api' } = {}) {
+    const wasDirty = Boolean(this._md.dirty || this._md.raw !== this._md.savedRaw);
     let rawToSave = this._md.raw;
     let restored = false;
 
@@ -1027,6 +1162,8 @@ export class QaWorkspace extends HTMLElement {
         restored = true;
       }
     }
+
+    if (source === 'editor' && !wasDirty && !restored) return null;
 
     const pair = this._md.pair;
     let writeError = null;
@@ -1084,7 +1221,7 @@ export class QaWorkspace extends HTMLElement {
       };
     }
 
-    this._renderMdEditor({ preserveScroll: !restored, preserveFocusRange: !restored });
+    this._renderMdEditor({ preserveScroll: true, preserveFocusRange: !restored });
     this._publishState({ mdDirty: false });
     this._hooks.onMdSaved?.(result);
     this._emit('workspace-md-saved', result);
@@ -1219,7 +1356,8 @@ export class QaWorkspace extends HTMLElement {
 
   async saveCode() {
     const f = this._getActiveCodeFile();
-    if (!f || f.content === f.savedContent) return;
+    if (!f) return;
+    const wasDirty = f.content !== f.savedContent;
 
     let restored = false;
     if (typeof this._hooks.onValidatePySave === 'function') {
@@ -1231,13 +1369,15 @@ export class QaWorkspace extends HTMLElement {
       }
     }
 
+    if (!wasDirty && !restored) return;
+
     try {
       if (f.handle && await ensurePermission(f.handle, true)) {
         const w = await f.handle.createWritable();
         await w.write(f.content);
         await w.close();
         f.savedContent = f.content;
-        this._renderCodeEditor();
+        this._renderCodeEditor({ preserveScroll: true });
         this._publishState({ codeDirty: this.hasUnsavedCode() });
         this._hooks.onCodeSaved?.({ ok: true, path: f.path, restored });
         this._emit('workspace-code-saved', { ok: true, path: f.path, restored });
@@ -1530,7 +1670,7 @@ export class QaWorkspace extends HTMLElement {
     };
   }
 
-  _renderCodeEditor() {
+  _renderCodeEditor({ preserveScroll = false } = {}) {
     const f = this._getActiveCodeFile();
     if (!f) {
       this._code.offset = 0;
@@ -1542,6 +1682,7 @@ export class QaWorkspace extends HTMLElement {
       return;
     }
 
+    const prevScroll = preserveScroll ? this._codeEd.getScrollTop() : 0;
     const r = this._code.range;
     let text = f.content;
     let offset = 0;
@@ -1558,6 +1699,9 @@ export class QaWorkspace extends HTMLElement {
       value: text,
       lineOffset: offset
     });
+    if (preserveScroll) {
+      this._codeEd.setScrollTop(prevScroll);
+    }
   }
 
   _onCodeEditorInput(rawValue) {

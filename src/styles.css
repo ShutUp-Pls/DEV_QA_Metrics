@@ -25,7 +25,7 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
 .err-msg:empty{display:none}
 .chk-label{font-size:.88rem;display:inline-flex;align-items:center;gap:.35rem;cursor:pointer}
 
-/* === KPIs, BARRA Y BADGES/PILLS === */
+/* === KPIs Y BARRA === */
 .kpis{display:flex;gap:.9rem;flex-wrap:wrap;margin:1.1rem 0;align-items:stretch}
 .kpi-group{background:#f8fafc;border:1px solid var(--bd);border-radius:var(--rad);padding:.65rem .8rem;display:flex;flex-direction:column;gap:.55rem}
 .kpi-group-qa{flex:2 1 560px;border-top:3px solid var(--pri)}
@@ -46,17 +46,6 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
 .kpi b .kpi-copy-btn:hover { opacity: 1; }
 .bar{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap;margin:1rem 0}
 
-.badge,.pill,.chip{display:inline-flex;align-items:center;gap:.25rem;font-weight:700;white-space:nowrap}
-.badge{background:var(--n-200);color:#374151;font-size:.65rem;padding:.15rem .4rem;border-radius:.25rem;margin-left:.4rem;vertical-align:middle}
-.badge-note{background:var(--n-200);color:#374151}
-.pill,.chip{padding:.18rem .55rem;border-radius:999px;font-size:.73rem}
-.pill-info{background:#eff6ff;color:var(--pri-d)}
-.pill-ok,.chip-green{background:#dcfce7;color:#166534}
-.pill-warn{background:#fef3c7;color:#92400e;border:1px solid #fcd34d}
-.chip-orange{background:#fed7aa;color:#9a3412}
-.pill-err,.chip-red{background:#fecaca;color:#991b1b}
-.pill-tag{background:#f3f4f6;color:#374151;border:1px solid #d1d5db;font-weight:600}
-
 /* === LEYENDA === */
 .legend{padding:1rem 1.2rem;margin-bottom:1rem;border-left:4px solid var(--pri)}
 .legend-title{font-weight:700;margin-bottom:.75rem;font-size:.98rem}
@@ -73,7 +62,7 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
 .topbar-row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
 .topbar-actions{padding-top:.55rem;border-top:1px dashed var(--bd)}
 .code-topbar #testSelector{flex:1 1 360px;min-width:260px;max-width:660px;--sel-gap:.5rem;--sel-select-min-w:200px}
-.code-score-pill{padding:.3rem .65rem;font-size:.78rem}
+.code-score-pill{--badge-pad:.3rem .65rem;--badge-font-size:.78rem}
 
 /* === GRÁFICOS Y TOAST === */
 .detail-block{margin-top:1.35rem;padding-top:1.15rem;border-top:1px solid #d1d5db}
@@ -105,89 +94,11 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
   font-weight: 600;
   color: var(--sec);
 }
-.exp-pick {
-  display: flex;
-  flex-direction: column;
-  gap: .55rem;
-}
-.exp-toolbar {
-  display: flex;
-  gap: .45rem;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.exp-search {
-  flex: 1 1 200px;
-  min-width: 0;
-  padding: .4rem .6rem;
-  border: 1px solid var(--n-300);
-  border-radius: .375rem;
-  font-size: .82rem;
-  background: #fff;
-  color: var(--txt);
-}
-.exp-search:focus {
-  outline: 0;
-  border-color: var(--pri);
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, .15);
-}
-.exp-test-list {
-  border: 1px solid var(--bd);
-  border-radius: .4rem;
-  max-height: 280px;
-  overflow-y: auto;
-  background: #fff;
-  display: flex;
-  flex-direction: column;
-}
-.exp-test-item {
-  display: flex;
-  align-items: center;
-  gap: .5rem;
-  padding: .46rem .65rem;
-  border-bottom: 1px solid #f3f4f6;
-  cursor: pointer;
-  font-size: .8rem;
-  transition: background-color .1s;
-}
-.exp-test-item:last-child {
-  border-bottom: 0;
-}
-.exp-test-item:hover {
-  background: #f8fafc;
-}
-.exp-test-item.is-selected {
-  background: #eff6ff;
-}
-.exp-test-item input {
-  margin: 0;
-  accent-color: var(--pri);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.exp-test-icon {
-  font-size: .78rem;
-  flex-shrink: 0;
-}
-.exp-test-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--mono);
-  font-size: .77rem;
-  color: #111827;
-}
-.exp-test-pill {
-  flex-shrink: 0;
-  font-size: .7rem;
-}
-.exp-empty {
-  padding: 1rem;
-  text-align: center;
-  color: var(--mut);
-  font-size: .8rem;
+.exp-checklist {
+  --cl-gap: .55rem;
+  --cl-list-max-h: 280px;
+  --cl-item-pad: .46rem .65rem;
+  --cl-search-pad: .4rem .6rem;
 }
 .exp-opts {
   display: flex;

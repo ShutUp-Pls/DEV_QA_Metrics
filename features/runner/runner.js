@@ -8,12 +8,12 @@ import {
   getProjectRouteFsPath
 } from '../interactions.js';
 import {
-  escapeHtml,
   createStyleManager,
   setupFactory,
   getThemeAttr,
   setThemeAttr,
   setElementVisible,
+  createChecklist,
   showToast,
   copiarAlPortapapeles
 } from '../../components/index.js';
@@ -71,12 +71,10 @@ export class QaRunner extends HTMLElement {
 
     this._testMode = 'all';         // 'all' | 'selected'
     this._selectedTests = new Set();
-    this._testSearch = '';
     this._initializedTests = false;
 
     this._commitMode = 'selected';  // 'selected' | 'all' | 'missing'
     this._selectedCommits = new Set();
-    this._commitSearch = '';
     this._initializedCommits = false;
 
     const root = this.attachShadow({ mode: 'open' });
@@ -90,8 +88,8 @@ export class QaRunner extends HTMLElement {
         <div class="rn-title-wrap">
           <span data-ref="serverDot" class="rn-dot warn"></span>
           <b>Ejecutar pytest_history_oev.sh</b>
-          <span data-ref="modeBadge" class="rn-mode-badge general">Modo general (Resumen)</span>
-          <span data-ref="serverBadge" class="rn-badge">Comprobando servidor...</span>
+          <qa-badge data-ref="modeBadge" pill bordered size="sm" tone="info">Modo general (Resumen)</qa-badge>
+          <qa-badge data-ref="serverBadge" class="rn-server-badge" pill bordered size="sm" tone="neutral">Comprobando servidor...</qa-badge>
         </div>
         <div class="rn-row">
           <qa-button data-ref="btnRecover" size="xs" disabled title="Restaurar rama original y stash si una ejecución previa se interrumpió bruscamente">🛠️ Recuperar repo</qa-button>
@@ -102,46 +100,24 @@ export class QaRunner extends HTMLElement {
       <div class="rn-steps" part="steps">
         <div data-ref="stepTests" class="rn-step">
           <div data-ref="stepTestsLbl" class="rn-step-lbl">1 · ¿Qué tests ejecutar?</div>
-          <div class="rn-picker">
-            <div class="rn-picker-toolbar">
-              <input
-                type="text"
-                data-ref="testSearch"
-                class="rn-picker-search"
-                placeholder="Buscar por nombre o AC..."
-                autocomplete="off"
-              >
-              <div class="rn-row">
-                <qa-button data-ref="btnTestsAll" variant="primary" size="xs" aria-pressed="true" title="Ejecutar toda la historia (sin filtro --test)">Todos</qa-button>
-                <qa-button data-ref="btnTestsNone" size="xs" title="Deseleccionar todos">Ninguno</qa-button>
-                <qa-button data-ref="btnTestsFail" size="xs" title="Seleccionar solo tests fallando">Fallando</qa-button>
-                <qa-button data-ref="btnTestsAttention" size="xs" title="Seleccionar tests con fallo, salud < 80 o duplicadas">Atención</qa-button>
-              </div>
-            </div>
-            <div data-ref="testList" class="rn-picker-list"></div>
-            <div data-ref="testSummary" class="rn-picker-summary">Sin tests cargados</div>
-          </div>
+          <qa-checklist
+            data-ref="testsChecklist"
+            part="tests-checklist"
+            search-placeholder="Buscar por nombre o AC..."
+            empty-text="Sin tests cargados en el CSV."
+            no-match-text="No hay tests que coincidan con la búsqueda."
+          ></qa-checklist>
         </div>
 
         <div data-ref="stepCommits" class="rn-step">
           <div data-ref="stepCommitsLbl" class="rn-step-lbl">2 · ¿En qué commits?</div>
-          <div class="rn-picker">
-            <div class="rn-picker-toolbar">
-              <input
-                type="text"
-                data-ref="commitSearch"
-                class="rn-picker-search"
-                placeholder="Buscar por hash, fecha o estado..."
-                autocomplete="off"
-              >
-              <div class="rn-row">
-                <qa-button data-ref="btnCommitsAll" size="xs" aria-pressed="false" title="Seleccionar todos los commits de la rama (--reemplazar)">Todos</qa-button>
-                <qa-button data-ref="btnCommitsMissing" size="xs" aria-pressed="false" title="Detectar y ejecutar solo commits faltantes en el CSV">Solo faltantes</qa-button>
-              </div>
-            </div>
-            <div data-ref="commitList" class="rn-picker-list"></div>
-            <div data-ref="commitSummary" class="rn-picker-summary">Sin commits cargados</div>
-          </div>
+          <qa-checklist
+            data-ref="commitsChecklist"
+            part="commits-checklist"
+            search-placeholder="Buscar por hash, fecha o estado..."
+            empty-text="Sin commits registrados en el CSV."
+            no-match-text="No hay commits que coincidan con la búsqueda."
+          ></qa-checklist>
         </div>
       </div>
 
@@ -228,21 +204,76 @@ export class QaRunner extends HTMLElement {
 
     this._stepTests = q('stepTests');
     this._stepTestsLbl = q('stepTestsLbl');
-    this._testSearchEl = q('testSearch');
-    this._btnTestsAll = q('btnTestsAll');
-    this._btnTestsNone = q('btnTestsNone');
-    this._btnTestsFail = q('btnTestsFail');
-    this._btnTestsAttention = q('btnTestsAttention');
-    this._testList = q('testList');
-    this._testSummary = q('testSummary');
-
     this._stepCommits = q('stepCommits');
     this._stepCommitsLbl = q('stepCommitsLbl');
-    this._commitSearchEl = q('commitSearch');
-    this._btnCommitsAll = q('btnCommitsAll');
-    this._btnCommitsMissing = q('btnCommitsMissing');
-    this._commitList = q('commitList');
-    this._commitSummary = q('commitSummary');
+
+    this._testsChecklist = createChecklist(q('testsChecklist'), {
+      theme: this.theme,
+      summary: 'Sin tests cargados',
+      actions: this._getTestActions(),
+      onChange: ({ selected }) => {
+        this._testMode = 'selected';
+        this._initializedTests = true;
+        this._selectedTests = new Set(selected);
+        this._syncTestChecklistMeta();
+        this._renderCommandPreview();
+      },
+      onAction: ({ actionId }) => {
+        const tests = this._context?.tests || [];
+        this._initializedTests = true;
+        if (actionId === 'all') {
+          this._testMode = 'all';
+          this._selectedTests = new Set(tests.map(t => t.name));
+        } else if (actionId === 'none') {
+          this._testMode = 'selected';
+          this._selectedTests.clear();
+        } else if (actionId === 'fail') {
+          this._testMode = 'selected';
+          this._selectedTests = new Set(tests.filter(t => t.failing).map(t => t.name));
+        } else if (actionId === 'attention') {
+          this._testMode = 'selected';
+          this._selectedTests = new Set(tests.filter(t => t.attention).map(t => t.name));
+        }
+        this._testsChecklist.setState({
+          selected: this._selectedTests,
+          actions: this._getTestActions(),
+          summary: this._getTestSummary()
+        });
+        this._renderCommandPreview();
+      }
+    });
+
+    this._commitsChecklist = createChecklist(q('commitsChecklist'), {
+      theme: this.theme,
+      summary: 'Sin commits cargados',
+      actions: this._getCommitActions(),
+      onChange: ({ selected }) => {
+        this._commitMode = 'selected';
+        this._initializedCommits = true;
+        this._selectedCommits = new Set(selected);
+        this._syncCommitChecklistMeta();
+        this._renderCommandPreview();
+      },
+      onAction: ({ actionId }) => {
+        const commits = this._context?.commits || [];
+        this._initializedCommits = true;
+        if (actionId === 'all') {
+          this._commitMode = 'all';
+          this._selectedCommits = new Set(commits.map(c => c.hash));
+        } else if (actionId === 'missing') {
+          this._commitMode = 'missing';
+          const validSet = new Set(commits.map(c => c.hash));
+          const missing = this._isDetailMode() ? (this._context?.test?.missingHashes || []) : [];
+          this._selectedCommits = new Set(missing.filter(h => validSet.has(h)));
+        }
+        this._commitsChecklist.setState({
+          selected: this._selectedCommits,
+          actions: this._getCommitActions(),
+          summary: this._getCommitSummary()
+        });
+        this._renderCommandPreview();
+      }
+    });
 
     this._execs = q('execs');
     this._autoRefresh = q('autoRefresh');
@@ -270,10 +301,7 @@ export class QaRunner extends HTMLElement {
     this._btnPin = q('btnPin');
 
     this._panelButtons = [
-      this._btnRecover, this._btnClose,
-      this._btnTestsAll, this._btnTestsNone, this._btnTestsFail, this._btnTestsAttention,
-      this._btnCommitsAll, this._btnCommitsMissing,
-      this._btnToggleAdv
+      this._btnRecover, this._btnClose, this._btnToggleAdv
     ];
     this._termButtons = [
       this._btnCopyCmd, this._btnRun, this._btnStop, this._btnClear, this._btnPin
@@ -621,7 +649,7 @@ export class QaRunner extends HTMLElement {
   _applyModeUI() {
     const detail = this._isDetailMode();
     this._modeBadge.textContent = detail ? 'Modo test actual (Detallado)' : 'Modo general (Resumen)';
-    this._modeBadge.className = `rn-mode-badge ${detail ? 'detail' : 'general'}`;
+    this._modeBadge.tone = detail ? 'neutral' : 'info';
 
     this._stepTests.classList.toggle('hidden', detail);
     this._stepCommitsLbl.textContent = detail ? 'Selección de commits' : '2 · ¿En qué commits?';
@@ -637,17 +665,15 @@ export class QaRunner extends HTMLElement {
       this._selectedTests.clear();
       if (resetPairDefaults) {
         this._testMode = 'all';
-        this._testSearch = '';
         this._initializedTests = false;
-        this._testSearchEl.value = '';
+        this._testsChecklist?.setQuery('');
       }
       return;
     }
 
     if (resetPairDefaults || !this._initializedTests) {
       this._testMode = 'all';
-      this._testSearch = '';
-      this._testSearchEl.value = '';
+      this._testsChecklist?.setQuery('');
       this._selectedTests = new Set(validSet);
       this._initializedTests = true;
       return;
@@ -663,50 +689,61 @@ export class QaRunner extends HTMLElement {
     );
   }
 
+  _getTestActions() {
+    const allActive = this._testMode === 'all';
+    return [
+      {
+        id: 'all',
+        label: 'Todos',
+        active: allActive,
+        pressed: allActive,
+        title: 'Ejecutar toda la historia (sin filtro --test)'
+      },
+      { id: 'none', label: 'Ninguno', title: 'Deseleccionar todos' },
+      { id: 'fail', label: 'Fallando', title: 'Seleccionar solo tests fallando' },
+      { id: 'attention', label: 'Atención', title: 'Seleccionar tests con fallo, salud < 80 o duplicadas' }
+    ];
+  }
+
+  _getTestSummary() {
+    const tests = this._context?.tests || [];
+    if (this._testMode === 'all') {
+      return `Toda la historia (${tests.length} tests)`;
+    }
+    const count = this._selectedTests.size;
+    if (count === 0) return 'Ningún test seleccionado';
+    if (count === 1) return `1 test seleccionado (${[...this._selectedTests][0]})`;
+    return `${count} de ${tests.length} tests seleccionados`;
+  }
+
+  _syncTestChecklistMeta() {
+    this._testsChecklist?.setState({
+      actions: this._getTestActions(),
+      summary: this._getTestSummary()
+    });
+  }
+
   _renderTestPicker() {
     const tests = this._context?.tests || [];
-    const allActive = this._testMode === 'all';
-    this._btnTestsAll.variant = allActive ? 'primary' : 'default';
-    this._btnTestsAll.setAttribute('aria-pressed', String(allActive));
-
-    if (!tests.length) {
-      this._testList.innerHTML = '<div class="rn-picker-empty">Sin tests cargados en el CSV.</div>';
-    } else {
-      const q = this._testSearch.trim().toLowerCase();
-      const visible = tests.filter(t => {
-        if (!q) return true;
-        return `${t.name} ${t.searchExtra || ''} ${t.estado || ''}`.toLowerCase().includes(q);
-      });
-
-      if (!visible.length) {
-        this._testList.innerHTML = '<div class="rn-picker-empty">No hay tests que coincidan con la búsqueda.</div>';
-      } else {
-        this._testList.innerHTML = visible.map(t => {
-          const checked = this._selectedTests.has(t.name);
-          return `<label class="rn-picker-item${checked ? ' is-selected' : ''}">
-            <input type="checkbox" name="runTestChoice" value="${escapeHtml(t.name)}"${checked ? ' checked' : ''}>
-            <span class="rn-test-icon">${escapeHtml(t.icon || '')}</span>
-            <span class="rn-test-name" title="${escapeHtml(t.name)}">${escapeHtml(t.name)}</span>
-            <span class="rn-pill" style="background:${escapeHtml(t.bg || '#e5e7eb')};color:#111827">${escapeHtml(t.scoreText || '')}</span>
-          </label>`;
-        }).join('');
-      }
-    }
-
-    if (this._testMode === 'all') {
-      this._testSummary.textContent = `Toda la historia (${tests.length} tests)`;
-      return;
-    }
-
-    const count = this._selectedTests.size;
-    if (count === 0) {
-      this._testSummary.textContent = 'Ningún test seleccionado';
-    } else if (count === 1) {
-      const onlyName = [...this._selectedTests][0];
-      this._testSummary.textContent = `1 test seleccionado (${onlyName})`;
-    } else {
-      this._testSummary.textContent = `${count} de ${tests.length} tests seleccionados`;
-    }
+    const items = tests.map(t => ({
+      id: t.name,
+      icon: t.icon || '',
+      label: t.name,
+      title: t.name,
+      searchText: `${t.searchExtra || ''} ${t.estado || ''}`.trim(),
+      badges: [{
+        label: t.scoreText || '',
+        bg: t.bg || '#e5e7eb',
+        size: 'xs',
+        pill: true
+      }]
+    }));
+    this._testsChecklist?.setState({
+      items,
+      selected: this._selectedTests,
+      actions: this._getTestActions(),
+      summary: this._getTestSummary()
+    });
   }
 
   _syncCommitSelectionOnContext({ resetPairDefaults = false } = {}) {
@@ -718,17 +755,15 @@ export class QaRunner extends HTMLElement {
       this._selectedCommits.clear();
       if (resetPairDefaults) {
         this._commitMode = 'selected';
-        this._commitSearch = '';
         this._initializedCommits = false;
-        this._commitSearchEl.value = '';
+        this._commitsChecklist?.setQuery('');
       }
       return;
     }
 
     if (resetPairDefaults || !this._initializedCommits) {
       this._commitMode = 'selected';
-      this._commitSearch = '';
-      this._commitSearchEl.value = '';
+      this._commitsChecklist?.setQuery('');
       this._selectedCommits = new Set(lastHash ? [lastHash] : []);
       this._initializedCommits = true;
       return;
@@ -754,6 +789,61 @@ export class QaRunner extends HTMLElement {
     }
   }
 
+  _getCommitActions() {
+    const allActive = this._commitMode === 'all';
+    const missActive = this._commitMode === 'missing';
+    return [
+      {
+        id: 'all',
+        label: 'Todos',
+        active: allActive,
+        pressed: allActive,
+        title: 'Seleccionar todos los commits de la rama (--reemplazar)'
+      },
+      {
+        id: 'missing',
+        label: 'Solo faltantes',
+        active: missActive,
+        pressed: missActive,
+        title: 'Detectar y ejecutar solo commits faltantes en el CSV'
+      }
+    ];
+  }
+
+  _getCommitSummary() {
+    const commits = this._context?.commits || [];
+    const detail = this._isDetailMode();
+    const lastHash = this._getLastCommitHash();
+    const missingCount = detail ? (this._context?.test?.missingHashes || []).length : 0;
+
+    if (this._commitMode === 'all') {
+      return detail
+        ? 'Todos los commits de la rama · solo este test (--reemplazar y --estricto)'
+        : 'Todos los commits de la rama (--reemplazar)';
+    }
+    if (this._commitMode === 'missing') {
+      return (detail && missingCount > 0)
+        ? `Solo faltantes · ${missingCount} sin registro en CSV + detección automática en rama`
+        : 'Solo faltantes · detecta automáticamente commits pendientes en la rama';
+    }
+    const count = this._selectedCommits.size;
+    if (count === 0) return 'Ningún commit seleccionado';
+    if (count === 1) {
+      const onlyHash = [...this._selectedCommits][0];
+      return onlyHash === lastHash
+        ? `1 commit seleccionado (${onlyHash.slice(0, 7)} · último)`
+        : `1 commit seleccionado (${onlyHash.slice(0, 7)})`;
+    }
+    return `${count} de ${commits.length} commits seleccionados`;
+  }
+
+  _syncCommitChecklistMeta() {
+    this._commitsChecklist?.setState({
+      actions: this._getCommitActions(),
+      summary: this._getCommitSummary()
+    });
+  }
+
   _renderCommitPicker() {
     const commits = this._context?.commits || [];
     const detail = this._isDetailMode();
@@ -761,85 +851,38 @@ export class QaRunner extends HTMLElement {
     const fixHash = detail ? (this._context?.test?.fixHash || null) : null;
     const missingSet = new Set(detail ? (this._context?.test?.missingHashes || []) : []);
 
-    const allActive = this._commitMode === 'all';
-    this._btnCommitsAll.variant = allActive ? 'primary' : 'default';
-    this._btnCommitsAll.setAttribute('aria-pressed', String(allActive));
+    const items = [...commits].reverse().map(c => {
+      const isLast = c.hash === lastHash;
+      const isFix = Boolean(fixHash && c.hash === fixHash);
+      const isMissing = missingSet.has(c.hash);
+      const badges = [];
+      if (isLast) badges.push({ label: 'último', tone: 'info', size: 'xs', pill: true });
+      if (isFix) badges.push({ label: 'fix', tone: 'ok', size: 'xs', pill: true });
+      if (isMissing) badges.push({ label: 'faltante', tone: 'warn', size: 'xs', pill: true, bordered: true });
 
-    const missActive = this._commitMode === 'missing';
-    this._btnCommitsMissing.variant = missActive ? 'primary' : 'default';
-    this._btnCommitsMissing.setAttribute('aria-pressed', String(missActive));
-
-    if (!commits.length) {
-      this._commitList.innerHTML = '<div class="rn-picker-empty">Sin commits registrados en el CSV.</div>';
-    } else {
-      const q = this._commitSearch.trim().toLowerCase();
-      const rev = [...commits].reverse();
-      const visible = rev.filter(c => {
-        if (!q) return true;
-        const isLast = c.hash === lastHash;
-        const isFix = Boolean(fixHash && c.hash === fixHash);
-        const isMissing = missingSet.has(c.hash);
-        const hay = [
+      return {
+        id: c.hash,
+        label: c.hash.slice(0, 7),
+        title: c.hash,
+        strong: true,
+        meta: String(c.fecha || '').slice(0, 16),
+        searchText: [
           c.hash,
           c.fecha,
           isLast ? 'ultimo último' : '',
           isFix ? 'fix solucion solución' : '',
           isMissing ? 'faltante' : ''
-        ].join(' ').toLowerCase();
-        return hay.includes(q);
-      });
+        ].join(' '),
+        badges
+      };
+    });
 
-      if (!visible.length) {
-        this._commitList.innerHTML = '<div class="rn-picker-empty">No hay commits que coincidan con la búsqueda.</div>';
-      } else {
-        this._commitList.innerHTML = visible.map(c => {
-          const checked = this._selectedCommits.has(c.hash);
-          const isLast = c.hash === lastHash;
-          const isFix = Boolean(fixHash && c.hash === fixHash);
-          const isMissing = missingSet.has(c.hash);
-          const tags = [
-            isLast ? '<span class="rn-pill rn-pill-info">último</span>' : '',
-            isFix ? '<span class="rn-pill rn-pill-ok">fix</span>' : '',
-            isMissing ? '<span class="rn-pill rn-pill-warn">faltante</span>' : ''
-          ].filter(Boolean).join('');
-
-          return `<label class="rn-picker-item${checked ? ' is-selected' : ''}">
-            <input type="checkbox" name="runCommitChoice" value="${escapeHtml(c.hash)}"${checked ? ' checked' : ''}>
-            <code class="rn-commit-hash" title="${escapeHtml(c.hash)}">${escapeHtml(c.hash.slice(0, 7))}</code>
-            <span class="rn-commit-date">${escapeHtml(String(c.fecha || '').slice(0, 16))}</span>
-            <span class="rn-commit-tags">${tags}</span>
-          </label>`;
-        }).join('');
-      }
-    }
-
-    if (this._commitMode === 'all') {
-      this._commitSummary.textContent = detail
-        ? 'Todos los commits de la rama · solo este test (--reemplazar y --estricto)'
-        : 'Todos los commits de la rama (--reemplazar)';
-      return;
-    }
-
-    if (this._commitMode === 'missing') {
-      if (detail && missingSet.size > 0) {
-        this._commitSummary.textContent = `Solo faltantes · ${missingSet.size} sin registro en CSV + detección automática en rama`;
-      } else {
-        this._commitSummary.textContent = 'Solo faltantes · detecta automáticamente commits pendientes en la rama';
-      }
-      return;
-    }
-
-    const count = this._selectedCommits.size;
-    if (count === 0) {
-      this._commitSummary.textContent = 'Ningún commit seleccionado';
-    } else if (count === 1) {
-      const onlyHash = [...this._selectedCommits][0];
-      this._commitSummary.textContent = onlyHash === lastHash
-        ? `1 commit seleccionado (${onlyHash.slice(0, 7)} · último)`
-        : `1 commit seleccionado (${onlyHash.slice(0, 7)})`;
-    } else {
-      this._commitSummary.textContent = `${count} de ${commits.length} commits seleccionados`;
-    }
+    this._commitsChecklist?.setState({
+      items,
+      selected: this._selectedCommits,
+      actions: this._getCommitActions(),
+      summary: this._getCommitSummary()
+    });
   }
 
   /* ── Internos: parámetros y comando CLI ── */
@@ -1075,12 +1118,21 @@ export class QaRunner extends HTMLElement {
     this.dispatchEvent(new CustomEvent(name, { bubbles: true, composed: true, detail }));
   }
 
+  _onDestroy() {
+    this._testsChecklist?.destroy?.();
+    this._commitsChecklist?.destroy?.();
+  }
+
   _syncTheme() {
     const t = this.theme;
     this._styles.setTheme(t);
     for (const btn of this._panelButtons) btn.theme = t;
     const termTheme = t === 'default' ? 'default' : 'dark';
     for (const btn of this._termButtons) btn.theme = termTheme;
+    if (this._modeBadge) this._modeBadge.theme = t;
+    if (this._serverBadge) this._serverBadge.theme = t;
+    if (this._testsChecklist) this._testsChecklist.theme = t;
+    if (this._commitsChecklist) this._commitsChecklist.theme = t;
   }
 
   _bindEvents() {
@@ -1091,94 +1143,6 @@ export class QaRunner extends HTMLElement {
       const hidden = this._advBox.classList.toggle('hidden');
       this._btnToggleAdv.setAttribute('aria-expanded', String(!hidden));
       this._btnToggleAdv.textContent = hidden ? '⚙ Opciones avanzadas ▾' : '⚙ Opciones avanzadas ▴';
-    });
-
-    this._testSearchEl.addEventListener('input', e => {
-      this._testSearch = e.target.value;
-      this._renderTestPicker();
-    });
-
-    this._testList.addEventListener('change', e => {
-      if (e.target.name !== 'runTestChoice') return;
-      const name = e.target.value;
-      if (!name) return;
-      this._testMode = 'selected';
-      this._initializedTests = true;
-      if (e.target.checked) this._selectedTests.add(name);
-      else this._selectedTests.delete(name);
-      this._renderTestPicker();
-      this._renderCommandPreview();
-    });
-
-    this._btnTestsAll.addEventListener('click', () => {
-      this._testMode = 'all';
-      this._initializedTests = true;
-      this._selectedTests = new Set((this._context?.tests || []).map(t => t.name));
-      this._renderTestPicker();
-      this._renderCommandPreview();
-    });
-
-    this._btnTestsNone.addEventListener('click', () => {
-      this._testMode = 'selected';
-      this._initializedTests = true;
-      this._selectedTests.clear();
-      this._renderTestPicker();
-      this._renderCommandPreview();
-    });
-
-    this._btnTestsFail.addEventListener('click', () => {
-      this._testMode = 'selected';
-      this._initializedTests = true;
-      this._selectedTests = new Set(
-        (this._context?.tests || []).filter(t => t.failing).map(t => t.name)
-      );
-      this._renderTestPicker();
-      this._renderCommandPreview();
-    });
-
-    this._btnTestsAttention.addEventListener('click', () => {
-      this._testMode = 'selected';
-      this._initializedTests = true;
-      this._selectedTests = new Set(
-        (this._context?.tests || []).filter(t => t.attention).map(t => t.name)
-      );
-      this._renderTestPicker();
-      this._renderCommandPreview();
-    });
-
-    this._commitSearchEl.addEventListener('input', e => {
-      this._commitSearch = e.target.value;
-      this._renderCommitPicker();
-    });
-
-    this._commitList.addEventListener('change', e => {
-      if (e.target.name !== 'runCommitChoice') return;
-      const hash = e.target.value;
-      if (!hash) return;
-      this._commitMode = 'selected';
-      this._initializedCommits = true;
-      if (e.target.checked) this._selectedCommits.add(hash);
-      else this._selectedCommits.delete(hash);
-      this._renderCommitPicker();
-      this._renderCommandPreview();
-    });
-
-    this._btnCommitsAll.addEventListener('click', () => {
-      this._commitMode = 'all';
-      this._initializedCommits = true;
-      this._selectedCommits = new Set((this._context?.commits || []).map(c => c.hash));
-      this._renderCommitPicker();
-      this._renderCommandPreview();
-    });
-
-    this._btnCommitsMissing.addEventListener('click', () => {
-      this._commitMode = 'missing';
-      this._initializedCommits = true;
-      const validSet = new Set((this._context?.commits || []).map(c => c.hash));
-      const missing = this._isDetailMode() ? (this._context?.test?.missingHashes || []) : [];
-      this._selectedCommits = new Set(missing.filter(h => validSet.has(h)));
-      this._renderCommitPicker();
-      this._renderCommandPreview();
     });
 
     const watchEls = [

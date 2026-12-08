@@ -26,7 +26,7 @@ import {
   $, escapeHtml, fmt, rgb, renderButton, showToast, copiarAlPortapapeles,
   createLineChart, createBarChart, createEditableLineChart,
   absoluteBands, evolutionBands,
-  createGroupedColumnsTable, createModal
+  createGroupedColumnsTable, createModal, createChecklist
 } from '../components/index.js';
 import {
   CFG, label, DUP, isProjectRouteConnected, syncActiveProjectStory,
@@ -454,8 +454,7 @@ function renderTestScoreBadge(t) {
     const refTxt = R.refMode === 'promedio' ? 'Promedio' : 'Mediana';
     el.textContent = `Salud global: ${R.global}/100 · ${R.estadoGlobal}`;
     el.title = `Salud global sin tests omitidos (referencia: ${refTxt})`;
-    el.style.background = rgb(CFG.COLOR[R.estadoGlobal]);
-    el.style.color = '#111827';
+    el.bg = rgb(CFG.COLOR[R.estadoGlobal]);
     el.classList.remove('hidden');
     return;
   }
@@ -468,8 +467,7 @@ function renderTestScoreBadge(t) {
   }
   el.textContent = `${test.estado}${(test.skipping || test.unexecuted) ? '' : ` (${test.score}/100)`}`;
   el.title = 'Puntuación del test en el último commit';
-  el.style.background = rgb(CFG.COLOR[test.estado]);
-  el.style.color = '#111827';
+  el.bg = rgb(CFG.COLOR[test.estado]);
   el.classList.remove('hidden');
 }
 
@@ -1566,32 +1564,18 @@ export function drawTestMetricCharts() {
  * ══════════════════════════════════════════════════════════════════════ */
 
 let exportModalEl = null;
+let exportChecklist = null;
 
 const exportDlg = {
   format: 'pdf',
   multiSet: new Set(),
-  search: '',
   includeCharts: false,
   includeCode: false,
   separateReports: false,
   onConfirm: null
 };
 
-function filteredExportIndices() {
-  const R = state.report.data;
-  if (!R) return [];
-  const q = exportDlg.search.trim().toLowerCase();
-  const out = [];
-  R.tests.forEach((t, idx) => {
-    if (!q) { out.push(idx); return; }
-    const md = mdInfoDe(t);
-    const hay = `${t.name} ${md?.labelId || ''} ${md?.data?.titulo || ''}`.toLowerCase();
-    if (hay.includes(q)) out.push(idx);
-  });
-  return out;
-}
-
-function renderExportModalBody() {
+function renderExportModalBody({ resetItems = false } = {}) {
   const R = state.report.data;
   if (!R || !exportModalEl) return;
 
@@ -1608,31 +1592,30 @@ function renderExportModalBody() {
   if (codeChk) codeChk.checked = Boolean(exportDlg.includeCode);
   if (separateChk) separateChk.checked = Boolean(exportDlg.separateReports);
 
-  const searchInp = exportModalEl.querySelector('#expSearchInput');
-  const listEl = exportModalEl.querySelector('#expTestList');
   const countEl = exportModalEl.querySelector('#expCountTxt');
   const confirmBtn = exportModalEl.querySelector('#expConfirmBtn');
+  const selectedIds = [...exportDlg.multiSet].map(String);
 
-  if (searchInp && searchInp.value !== exportDlg.search) {
-    searchInp.value = exportDlg.search;
-  }
-
-  const visible = filteredExportIndices();
-  if (!visible.length) {
-    listEl.innerHTML = '<div class="exp-empty">No hay tests que coincidan con la búsqueda.</div>';
+  if (resetItems) {
+    const items = R.tests.map((t, idx) => {
+      const md = mdInfoDe(t);
+      return {
+        id: String(idx),
+        icon: testStatusIcon(t),
+        label: t.name,
+        title: t.name,
+        searchText: `${md?.labelId || ''} ${md?.data?.titulo || ''}`.trim(),
+        badges: [{
+          label: testScoreLabel(t, { withDenominator: true }),
+          bg: rgb(CFG.COLOR[t.estado]),
+          size: 'sm',
+          pill: true
+        }]
+      };
+    });
+    exportChecklist?.setState({ items, selected: selectedIds, query: '' });
   } else {
-    listEl.innerHTML = visible.map(idx => {
-      const t = R.tests[idx];
-      const checked = exportDlg.multiSet.has(idx);
-      const scoreTxt = testScoreLabel(t, { withDenominator: true });
-      const bg = rgb(CFG.COLOR[t.estado]);
-      return `<label class="exp-test-item${checked ? ' is-selected' : ''}">
-        <input type="checkbox" name="expTestChoice" value="${idx}"${checked ? ' checked' : ''}>
-        <span class="exp-test-icon">${testStatusIcon(t)}</span>
-        <span class="exp-test-name" title="${escapeHtml(t.name)}">${escapeHtml(t.name)}</span>
-        <span class="pill exp-test-pill" style="background:${bg};color:#111827">${escapeHtml(scoreTxt)}</span>
-      </label>`;
-    }).join('');
+    exportChecklist?.setSelected(selectedIds);
   }
 
   const total = R.tests.length;
@@ -1682,19 +1665,14 @@ function ensureExportModalEl() {
   exportModalEl.innerHTML = `
     <div class="exp-lbl">Selecciona los tests a incluir en el informe</div>
 
-    <div id="expPickBox" class="exp-pick">
-      <div class="exp-toolbar">
-        <input type="text" id="expSearchInput" class="exp-search" placeholder="Buscar por nombre o AC...">
-        <div class="row">
-          ${renderButton({ label: 'Actual', size: 'xs', title: 'Seleccionar solo el test activo', dataset: { expQuick: 'current' } })}
-          ${renderButton({ label: 'Todos', size: 'xs', dataset: { expQuick: 'all' } })}
-          ${renderButton({ label: 'Ninguno', size: 'xs', dataset: { expQuick: 'none' } })}
-          ${renderButton({ label: 'Fallando', size: 'xs', dataset: { expQuick: 'fail' } })}
-          ${renderButton({ label: 'Atención', size: 'xs', dataset: { expQuick: 'attention' } })}
-        </div>
-      </div>
-      <div id="expTestList" class="exp-test-list"></div>
-    </div>
+    <qa-checklist
+      id="expChecklist"
+      class="exp-checklist"
+      theme="light"
+      search-placeholder="Buscar por nombre o AC..."
+      empty-text="No hay tests disponibles."
+      no-match-text="No hay tests que coincidan con la búsqueda."
+    ></qa-checklist>
 
     <div id="expOptsWrap" class="exp-opts">
       <label id="expPdfChartsWrap" class="chk-label hidden">
@@ -1717,6 +1695,42 @@ function ensureExportModalEl() {
 
   document.body.appendChild(exportModalEl);
 
+  exportChecklist = createChecklist(exportModalEl.querySelector('#expChecklist'), {
+    theme: 'light',
+    actions: [
+      { id: 'current', label: 'Actual', title: 'Seleccionar solo el test activo' },
+      { id: 'all', label: 'Todos' },
+      { id: 'none', label: 'Ninguno' },
+      { id: 'fail', label: 'Fallando' },
+      { id: 'attention', label: 'Atención' }
+    ],
+    onChange: ({ selected }) => {
+      exportDlg.multiSet = new Set(selected.map(Number).filter(Number.isInteger));
+      renderExportModalBody();
+    },
+    onAction: ({ actionId, visibleIds }) => {
+      const R = state.report.data;
+      if (!R) return;
+      const visible = visibleIds.map(Number).filter(Number.isInteger);
+      if (actionId === 'current') {
+        exportDlg.multiSet.clear();
+        const curIdx = R.tests[state.ui.testIdx] ? state.ui.testIdx : 0;
+        exportDlg.multiSet.add(curIdx);
+      } else if (actionId === 'all') {
+        visible.forEach(i => exportDlg.multiSet.add(i));
+      } else if (actionId === 'none') {
+        visible.forEach(i => exportDlg.multiSet.delete(i));
+      } else if (actionId === 'fail' || actionId === 'attention') {
+        exportDlg.multiSet.clear();
+        R.tests.forEach((t, i) => {
+          const matches = actionId === 'fail' ? t.failing : testNeedsAttention(t);
+          if (matches) exportDlg.multiSet.add(i);
+        });
+      }
+      renderExportModalBody();
+    }
+  });
+
   exportModalEl.addEventListener('click', e => {
     const actionBtn = e.target.closest('[data-exp-action]');
     if (actionBtn?.dataset.expAction === 'confirm') {
@@ -1730,36 +1744,6 @@ function ensureExportModalEl() {
       const includeCode = Boolean(exportDlg.includeCode);
       exportModalEl.close('confirm');
       cb?.({ mode, indices: isAll ? null : indices, includeCharts, includeCode, separateReports });
-      return;
-    }
-
-    const quickBtn = e.target.closest('[data-exp-quick]');
-    if (quickBtn && state.report.data) {
-      const visible = filteredExportIndices();
-      const kind = quickBtn.dataset.expQuick;
-      if (kind === 'current') {
-        exportDlg.multiSet.clear();
-        const curIdx = state.report.data.tests[state.ui.testIdx] ? state.ui.testIdx : 0;
-        exportDlg.multiSet.add(curIdx);
-      } else if (kind === 'all') {
-        visible.forEach(i => exportDlg.multiSet.add(i));
-      } else if (kind === 'none') {
-        visible.forEach(i => exportDlg.multiSet.delete(i));
-      } else if (kind === 'fail' || kind === 'attention') {
-        exportDlg.multiSet.clear();
-        state.report.data.tests.forEach((t, i) => {
-          const matches = kind === 'fail' ? t.failing : testNeedsAttention(t);
-          if (matches) exportDlg.multiSet.add(i);
-        });
-      }
-      renderExportModalBody();
-    }
-  });
-
-  exportModalEl.addEventListener('input', e => {
-    if (e.target.id === 'expSearchInput') {
-      exportDlg.search = e.target.value;
-      renderExportModalBody();
     }
   });
 
@@ -1775,14 +1759,7 @@ function ensureExportModalEl() {
     if (e.target.id === 'expSeparateChk') {
       exportDlg.separateReports = e.target.checked;
       renderExportModalBody();
-      return;
     }
-    if (e.target.name !== 'expTestChoice') return;
-    const idx = Number(e.target.value);
-    if (!Number.isInteger(idx)) return;
-    if (e.target.checked) exportDlg.multiSet.add(idx);
-    else exportDlg.multiSet.delete(idx);
-    renderExportModalBody();
   });
 
   return exportModalEl;
@@ -1802,11 +1779,10 @@ export function openExportDialog(format, onConfirm) {
 
   ensureExportModalEl();
   exportDlg.format = format === 'md' ? 'md' : 'pdf';
-  exportDlg.search = '';
   exportDlg.multiSet = new Set(R.tests.map((_, i) => i));
   exportDlg.onConfirm = onConfirm;
 
-  renderExportModalBody();
+  renderExportModalBody({ resetItems: true });
   exportModalEl.show();
 }
 
@@ -1901,7 +1877,7 @@ function ensureAddTestModalEl() {
         <div class="add-form-field add-form-wide">
           <label for="addTestTitle">
             <span>Título del caso de prueba</span>
-            <span id="addTestSerialBadge" class="pill pill-tag ml-auto">AC1-001</span>
+            <qa-badge id="addTestSerialBadge" class="ml-auto" theme="light" tone="neutral" pill bordered>AC1-001</qa-badge>
           </label>
           <input type="text" id="addTestTitle" required autocomplete="off">
         </div>
@@ -2143,7 +2119,7 @@ function ensureCreateStoryModalEl() {
         <div class="add-form-field">
           <label for="createStoryNum">
             <span>N° de Historia</span>
-            <span id="createStoryCodeBadge" class="pill pill-info ml-auto">US-01</span>
+            <qa-badge id="createStoryCodeBadge" class="ml-auto" theme="light" tone="info" pill>US-01</qa-badge>
           </label>
           <input type="number" id="createStoryNum" min="1" max="999" step="1" required>
         </div>

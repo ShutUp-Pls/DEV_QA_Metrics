@@ -49,7 +49,7 @@
       </div>
 
       <div class="topbar-row topbar-actions">
-        <span id="codeTestScore" class="pill code-score-pill hidden" title="Salud global o puntuación del test en el último commit"></span>
+        <qa-badge id="codeTestScore" class="code-score-pill hidden" theme="light" pill title="Salud global o puntuación del test en el último commit"></qa-badge>
         <div id="barRefMode" class="ref-mode-wrap" title="Referencia base para calcular la salud (0–100)">
           <span class="ref-mode-lbl">Referencia:</span>
           <qa-switch id="segRefMode" theme="light" value="mediana" aria-label="Referencia de puntuación">
@@ -76,18 +76,18 @@
           </div>
           <div class="legend-item">
             <div class="row">
-              <span class="chip chip-green">0–2 ideal</span>
-              <span class="chip chip-orange">3–10 riesgo</span>
-              <span class="chip chip-red">11+ no aceptable</span>
+              <qa-badge theme="light" tone="ok" pill>0–2 ideal</qa-badge>
+              <qa-badge theme="light" tone="warn" pill>3–10 riesgo</qa-badge>
+              <qa-badge theme="light" tone="danger" pill>11+ no aceptable</qa-badge>
             </div>
             <div class="legend-label">Duplicadas (absolutas, fuera de la salud)</div>
           </div>
           <div class="legend-item legend-row">
-            <span class="badge">Docs</span>
+            <qa-badge theme="light" size="xs">Docs</qa-badge>
             <div class="legend-label">Documentación .md encontrada para el test</div>
           </div>
           <div class="legend-item legend-row">
-            <span class="badge badge-note">📝</span>
+            <qa-badge theme="light" size="xs">📝</qa-badge>
             <div class="legend-label">Descripción en el .md (clic en el nombre del test para expandir)</div>
           </div>
           <div class="legend-item legend-row">

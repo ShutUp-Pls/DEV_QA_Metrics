@@ -22,13 +22,15 @@ Toda pieza reutilizable vive autocontenida en su propia carpeta (`components/<no
 - **Nivel 0** *(solo importan de `../common.js`)*:
   - `components/button/` (`<qa-button>`)
   - `components/switch/` (`<qa-switch>`)
+  - `components/badge/` (`<qa-badge>`)
 - **Nivel 1** *(heredan al menos un componente de Nivel 0)*:
   - `components/selector/` (`<qa-selector>`) → hereda `<qa-button>`
-  - `components/table/` (`<qa-table>`) → hereda `<qa-button>`
+  - `components/table/` (`<qa-table>`) → hereda `<qa-button>`, `<qa-badge>`
   - `components/editor/` (`<qa-editor>`) → hereda `<qa-switch>`, `<qa-button>`
-  - `components/chart/` (`<qa-chart>`) → hereda `<qa-switch>`, `<qa-button>`
+  - `components/chart/` (`<qa-chart>`) → hereda `<qa-switch>`, `<qa-button>`, `<qa-badge>`
   - `components/modal/` (`<qa-modal>`) → hereda `<qa-button>`
   - `components/context-menu/` (`<qa-context-menu>`) → hereda `<qa-button>`
+  - `components/checklist/` (`<qa-checklist>`) → hereda `<qa-button>`, `<qa-badge>`
 - **Nivel 2** *(heredan al menos un componente de Nivel 1)*:
   - `components/sheet/` (`<qa-sheet>`) → hereda `<qa-button>`, `<qa-table>`, `<qa-context-menu>`
 - **Nivel $N$**: cualquier componente que herede de un componente de Nivel $k$ adquiere el nivel $\max(k) + 1$.
@@ -56,24 +58,27 @@ components/common.js                  → (sin imports) ✓ autónomo
 [Nivel 0 — Componentes base]
 components/button/button.js           → ../common.js (+ ./button.css)
 components/switch/switch.js           → ../common.js (+ ./switch.css)
+components/badge/badge.js             → ../common.js (+ ./badge.css)
 
 [Nivel 1 — Componentes compuestos]
 components/selector/selector.js       → ../common.js, ../button/button.js (+ ./selector.css)
-components/table/table.js             → ../common.js, ../button/button.js (+ ./table.css)
+components/table/table.js             → ../common.js, ../button/button.js, ../badge/badge.js (+ ./table.css)
 components/editor/editor.js           → ../common.js, ../switch/switch.js, ../button/button.js (+ ./editor.css)
-components/chart/chart.js             → ../common.js, ../switch/switch.js, ../button/button.js (+ ./chart.css)
+components/chart/chart.js             → ../common.js, ../switch/switch.js, ../button/button.js, ../badge/badge.js (+ ./chart.css)
 components/modal/modal.js             → ../common.js, ../button/button.js (+ ./modal.css)
 components/context-menu/context-menu.js
                                       → ../common.js, ../button/button.js (+ ./context-menu.css)
+components/checklist/checklist.js     → ../common.js, ../button/button.js, ../badge/badge.js (+ ./checklist.css)
 
 [Nivel 2 — Componentes compuestos de Nivel 1]
 components/sheet/sheet.js             → ../common.js, ../button/button.js, ../table/table.js,
                                         ../context-menu/context-menu.js (+ ./sheet.css)
 
 [Puerta única de components/]
-components/index.js                   → ./common.js, ./button/button.js, ./switch/switch.js,
+components/index.js                   → ./common.js, ./button/button.js, ./switch/switch.js, ./badge/badge.js,
                                         ./selector/selector.js, ./modal/modal.js, ./context-menu/context-menu.js,
-                                        ./table/table.js, ./editor/editor.js, ./sheet/sheet.js, ./chart/chart.js
+                                        ./checklist/checklist.js, ./table/table.js, ./editor/editor.js,
+                                        ./sheet/sheet.js, ./chart/chart.js
 
 [Capa de features — features/]
 features/common.js                    → ../components/index.js
