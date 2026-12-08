@@ -14,7 +14,7 @@
   background: var(--ed-bg, var(--_ed-bg)); color: var(--ed-color, var(--_ed-color));
   border: 1px solid var(--ed-border, var(--_ed-border)); border-radius: var(--ed-radius, var(--_ed-radius));
 }
-:host([hidden]) { display: none !important; }
+:host([hidden]), :host(.hidden) { display: none !important; }
 :host([flat]) { border: 0; border-radius: 0; }
 
 :host([theme]:not([theme="default"])) {

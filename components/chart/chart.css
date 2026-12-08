@@ -14,7 +14,7 @@
   background: var(--ch-bg, var(--_ch-bg)); color: var(--ch-color, var(--_ch-color));
   border: 1px solid var(--ch-border, var(--_ch-border)); border-radius: var(--ch-radius, var(--_ch-radius));
 }
-:host([hidden]) { display: none !important; }
+:host([hidden]), :host(.hidden) { display: none !important; }
 :host([editable]) { min-height: 290px; }
 
 :host([theme]:not([theme="default"])) {

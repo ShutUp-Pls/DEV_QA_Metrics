@@ -23,11 +23,14 @@ Toda pieza reutilizable vive autocontenida en su propia carpeta (`components/<no
   - `components/button/` (`<qa-button>`)
   - `components/switch/` (`<qa-switch>`)
 - **Nivel 1** *(heredan al menos un componente de Nivel 0)*:
+  - `components/selector/` (`<qa-selector>`) → hereda `<qa-button>`
   - `components/table/` (`<qa-table>`) → hereda `<qa-button>`
   - `components/editor/` (`<qa-editor>`) → hereda `<qa-switch>`, `<qa-button>`
   - `components/chart/` (`<qa-chart>`) → hereda `<qa-switch>`, `<qa-button>`
+  - `components/modal/` (`<qa-modal>`) → hereda `<qa-button>`
+  - `components/context-menu/` (`<qa-context-menu>`) → hereda `<qa-button>`
 - **Nivel 2** *(heredan al menos un componente de Nivel 1)*:
-  - `components/sheet/` (`<qa-sheet>`) → hereda `<qa-button>`, `<qa-table>`
+  - `components/sheet/` (`<qa-sheet>`) → hereda `<qa-button>`, `<qa-table>`, `<qa-context-menu>`
 - **Nivel $N$**: cualquier componente que herede de un componente de Nivel $k$ adquiere el nivel $\max(k) + 1$.
 
 ### Único punto de salida
@@ -37,7 +40,7 @@ Toda pieza reutilizable vive autocontenida en su propia carpeta (`components/<no
 
 ## 3. Jerarquía interna de `features/`
 
-- **`features/common.js`**: importa solo desde `../components/index.js`. Concentra utilidades, constantes y configuración propias del proyecto QA: rutas y escaneo (`PAIR_RE`, `SKIP_DIRS`, `normalizeRelPath`, `cleanInputPath`, `joinFsPath`, verificación local y selector nativo), adaptadores `ServerDirHandle`/`ServerFileHandle`, `IDB`/permisos, lectura/escritura y estado de `config.json` (`FALLBACK_CFG`, `CFG`, `setCFG`, `loadConfig`, `readConfigJson`, `writeConfigJson`, `updateConfigJson`), y constantes/predicados del dominio QA (`DUP`, `ABSOLUTE`, `label`, `piso`, `estadoDe`, `isSkip`, `isPass`, `isFail`).
+- **`features/common.js`**: importa solo desde `../components/index.js`. Concentra utilidades, constantes y configuración propias del proyecto QA: rutas y escaneo (`SKIP_DIRS`, `normalizeRelPath`, `cleanInputPath`, `joinFsPath`, verificación local y selector nativo), adaptadores `ServerDirHandle`/`ServerFileHandle`, `IDB`/permisos, lectura/escritura y estado de `config.json` (`FALLBACK_CFG`, `CFG`, `setCFG`, `loadConfig`, `readConfigJson`, `writeConfigJson`, `updateConfigJson`), y constantes/predicados del dominio QA (`DUP`, `ABSOLUTE`, `label`, `piso`, `estadoDe`, `isSkip`, `isPass`, `isFail`).
 - **`features/project-route/`** (`<qa-project-route>` / `createProjectRoute()`): búsqueda, validación, carga, bloqueo y persistencia de la ruta del proyecto en `config.json`, con sus temas integrados en `./project-route.css`.
 - **`features/runner/`** (`<qa-runner>` / `createRunner()`): orquestación de `pytest_history_oev.sh` y `recover_pytest_history.sh`, su configuración propia (`config.json`), selectores de tests/commits, vista previa CLI y terminal SSE con sus temas integrados en `./runner.css`.
 - **`features/workspace/`** (`<qa-workspace>` / `createWorkspace()`): espacio de trabajo dividido del test que integra la ficha (`<qa-sheet>`), el editor de documentación Markdown (`<qa-editor>`), el switch flotante Ficha/Editor `.md` (`<qa-switch>`), el divisor ajustable y el editor de código Python (`<qa-editor>`), junto con la resolución, localización y persistencia de archivos `.py`/`.md`.
@@ -55,17 +58,22 @@ components/button/button.js           → ../common.js (+ ./button.css)
 components/switch/switch.js           → ../common.js (+ ./switch.css)
 
 [Nivel 1 — Componentes compuestos]
+components/selector/selector.js       → ../common.js, ../button/button.js (+ ./selector.css)
 components/table/table.js             → ../common.js, ../button/button.js (+ ./table.css)
 components/editor/editor.js           → ../common.js, ../switch/switch.js, ../button/button.js (+ ./editor.css)
 components/chart/chart.js             → ../common.js, ../switch/switch.js, ../button/button.js (+ ./chart.css)
+components/modal/modal.js             → ../common.js, ../button/button.js (+ ./modal.css)
+components/context-menu/context-menu.js
+                                      → ../common.js, ../button/button.js (+ ./context-menu.css)
 
 [Nivel 2 — Componentes compuestos de Nivel 1]
-components/sheet/sheet.js             → ../common.js, ../button/button.js, ../table/table.js (+ ./sheet.css)
+components/sheet/sheet.js             → ../common.js, ../button/button.js, ../table/table.js,
+                                        ../context-menu/context-menu.js (+ ./sheet.css)
 
 [Puerta única de components/]
 components/index.js                   → ./common.js, ./button/button.js, ./switch/switch.js,
-                                        ./table/table.js, ./editor/editor.js, ./sheet/sheet.js,
-                                        ./chart/chart.js
+                                        ./selector/selector.js, ./modal/modal.js, ./context-menu/context-menu.js,
+                                        ./table/table.js, ./editor/editor.js, ./sheet/sheet.js, ./chart/chart.js
 
 [Capa de features — features/]
 features/common.js                    → ../components/index.js

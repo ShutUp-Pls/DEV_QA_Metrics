@@ -1,4 +1,5 @@
-// Cabecera e imports de components/chart/chart.js
+// components/chart/chart.js — COMPONENTE NIVEL 1: gráfico Chart.js interactivo y editable (<qa-chart>).
+// Hereda <qa-switch> y <qa-button> (Nivel 0).
 
 import {
   escapeHtml,
@@ -12,6 +13,7 @@ import { renderButton } from '../button/button.js';
 
 const TAG_NAME = 'qa-chart';
 const CSS_URL = new URL('./chart.css', import.meta.url).href;
+const controllers = new WeakMap();
 
 /* ══════════════════════════════════════════════════════════════════════
  * 1 · Paleta y geometría de bandas
@@ -572,10 +574,11 @@ if (window.Chart?.register) {
  * ══════════════════════════════════════════════════════════════════════ */
 
 function mkChart(cv, cfg, size, onPointClick) {
-  if (!window.Chart || !cv) return null;
-  if (!size) window.Chart.getChart?.(cv)?.destroy();
-  const prevFontSize = Chart.defaults.font.size;
-  Chart.defaults.font.size = size ? 10 : 12;
+  const ChartCtor = window.Chart;
+  if (!ChartCtor || !cv) return null;
+  if (!size) ChartCtor.getChart?.(cv)?.destroy();
+  const prevFontSize = ChartCtor.defaults.font.size;
+  ChartCtor.defaults.font.size = size ? 10 : 12;
   if (size) { cv.width = size.w; cv.height = size.h; }
   cfg.plugins = [bgPlugin, metricBandsPlugin, lastFailPlugin, dragLinesPlugin];
   cfg.options = {
@@ -587,12 +590,12 @@ function mkChart(cv, cfg, size, onPointClick) {
   };
   let ch;
   try {
-    ch = new Chart(cv, cfg);
+    ch = new ChartCtor(cv, cfg);
   } finally {
-    if (size) Chart.defaults.font.size = prevFontSize;
+    if (size) ChartCtor.defaults.font.size = prevFontSize;
   }
   ch.$onPointClick = onPointClick || null;
-  if (!size && onPointClick) cv.style.cursor = 'pointer';
+  if (!size) cv.style.cursor = onPointClick ? 'pointer' : '';
   return ch;
 }
 
@@ -717,7 +720,6 @@ export class QaChart extends HTMLElement {
     this._reason = null;
     this._hasCustom = false;
     this._callbacks = { onModeChange: null, onApply: null, onReset: null, onPointClick: null };
-    this._canvasThemeOverride = {};
     this._chartInst = null;
     this._busy = false;
     this._reflecting = false;
@@ -785,7 +787,7 @@ export class QaChart extends HTMLElement {
     this._syncTheme();
     this._syncHeight();
     if (this.hasAttribute('type')) this._type = this.getAttribute('type') === 'bar' ? 'bar' : 'line';
-    if (this.hasAttribute('mode')) this._mode = this.getAttribute('mode') === 'edit' ? 'edit' : 'chart';
+    if (this.hasAttribute('mode')) this._mode = (this.getAttribute('mode') === 'edit' && this.editable) ? 'edit' : 'chart';
     if (this.hasAttribute('title') && !this._title) this._title = this.getAttribute('title') || '';
 
     this._renderHeader();
@@ -938,6 +940,7 @@ export class QaChart extends HTMLElement {
 
   _onDestroy() {
     this._destroyChart();
+    this._modeSwitch?.destroy?.();
   }
 
   _syncHeight() {
@@ -1276,6 +1279,23 @@ export class QaChart extends HTMLElement {
     if (!ok) this._syncModeControl('edit');
   }
 
+  _handleCancel() {
+    if (this._busy) return;
+    this._resetFormInputsToInitial();
+    const prev = this._mode;
+    this._applyModeVisual('chart', { focus: false });
+    this._reflectModeAttr();
+    if (prev !== 'chart') this._emitModeChange('chart', prev);
+  }
+
+  _syncResetAllButton() {
+    const resetAllBtn = this._editWrap.querySelector('[data-ch-action="reset"]');
+    if (!resetAllBtn) return;
+    const anyDiff = this._hasCustom || [...this._editWrap.querySelectorAll('input[data-ch-key]')]
+      .some(x => x.value.trim() !== (x.dataset.default ?? ''));
+    resetAllBtn.disabled = !anyDiff;
+  }
+
   _bindEditEvents() {
     this._editWrap.addEventListener('input', e => {
       this._setError('');
@@ -1288,12 +1308,7 @@ export class QaChart extends HTMLElement {
         const rBtn = wrap?.querySelector('.ch-field-reset');
         if (rBtn) rBtn.disabled = !isDiff;
       }
-      const resetAllBtn = this._editWrap.querySelector('[data-ch-action="reset"]');
-      if (resetAllBtn) {
-        const anyDiff = this._hasCustom || [...this._editWrap.querySelectorAll('input[data-ch-key]')]
-          .some(x => x.value.trim() !== (x.dataset.default ?? ''));
-        resetAllBtn.disabled = !anyDiff;
-      }
+      this._syncResetAllButton();
     });
 
     this._editWrap.addEventListener('click', e => {
@@ -1307,6 +1322,7 @@ export class QaChart extends HTMLElement {
           inp.closest('.ch-field')?.classList.remove('is-custom');
           fieldReset.disabled = true;
           this._setError('');
+          this._syncResetAllButton();
         }
         return;
       }
@@ -1320,14 +1336,9 @@ export class QaChart extends HTMLElement {
         case 'reset':
           this._handleReset();
           break;
-        case 'cancel': {
-          this._resetFormInputsToInitial();
-          const prev = this._mode;
-          this._applyModeVisual('chart', { focus: false });
-          this._reflectModeAttr();
-          if (prev !== 'chart') this._emitModeChange('chart', prev);
+        case 'cancel':
+          this._handleCancel();
           break;
-        }
       }
     });
 
@@ -1337,11 +1348,7 @@ export class QaChart extends HTMLElement {
         this._handleApply();
       } else if (e.key === 'Escape') {
         e.preventDefault();
-        this._resetFormInputsToInitial();
-        const prev = this._mode;
-        this._applyModeVisual('chart', { focus: false });
-        this._reflectModeAttr();
-        if (prev !== 'chart') this._emitModeChange('chart', prev);
+        this._handleCancel();
       }
     });
   }
@@ -1356,7 +1363,7 @@ if (!customElements.get(TAG_NAME)) {
  * ══════════════════════════════════════════════════════════════════════ */
 
 export function createChart(target = null, cfg = {}) {
-  const el = setupFactory(target, TAG_NAME);
+  const el = setupFactory(target, TAG_NAME, {}, controllers);
   if (!el) return null;
   el.configure(cfg);
   return el;

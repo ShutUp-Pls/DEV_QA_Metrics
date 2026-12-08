@@ -1,7 +1,6 @@
 // features/index.js — ÚNICO punto de salida de features/ hacia src/.
 
 export {
-  PAIR_RE,
   SKIP_DIRS,
   normalizeRelPath,
   cleanInputPath,
@@ -35,13 +34,29 @@ export {
   getProjectRoutePath,
   getProjectRouteFsPath,
   getProjectRouteDirHandle,
+  getProjectRouteCsvFiles,
+  getProjectRouteMdFiles,
+  getProjectRoutePyFiles,
+  getProjectRoutePairs,
+  getProjectRouteFormats,
   onProjectRouteAvailability
 } from './interactions.js';
 export {
+  CSV_FORMAT,
+  MD_FORMAT,
+  PY_FORMAT,
+  PROJECT_FORMATS,
+  ensureCsvIntegrity,
   createProjectRoute,
   getProjectRouteState,
   getProjectPath,
   getProjectDirHandle,
+  getProjectCsvFiles,
+  getProjectMdFiles,
+  getProjectPyFiles,
+  getProjectPairs,
+  getProjectFormats,
+  syncActiveProjectStory,
   resolveProjectRoute
 } from './project-route/project-route.js';
 export { createRunner } from './runner/runner.js';
@@ -50,5 +65,6 @@ export {
   getWorkspaceState,
   locatePythonTest,
   locateMdTestCase,
+  locateMdStoryHeader,
   ensurePythonTestsIntegrity
 } from './workspace/workspace.js';

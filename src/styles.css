@@ -25,10 +25,6 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
 .err-msg:empty{display:none}
 .chk-label{font-size:.88rem;display:inline-flex;align-items:center;gap:.35rem;cursor:pointer}
 
-/* === SELECTOR DE PARES (proyectado dentro de <qa-project-route>) === */
-.route-sub{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;padding-top:.55rem;border-top:1px dashed #d1d5db;font-size:.82rem}
-.route-sub select{flex:1;min-width:190px}
-
 /* === KPIs, BARRA Y BADGES/PILLS === */
 .kpis{display:flex;gap:.9rem;flex-wrap:wrap;margin:1.1rem 0;align-items:stretch}
 .kpi-group{background:#f8fafc;border:1px solid var(--bd);border-radius:var(--rad);padding:.65rem .8rem;display:flex;flex-direction:column;gap:.55rem}
@@ -76,7 +72,7 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
 .code-topbar{display:flex;flex-direction:column;gap:.6rem;padding:.75rem .95rem;margin-bottom:.85rem}
 .topbar-row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
 .topbar-actions{padding-top:.55rem;border-top:1px dashed var(--bd)}
-.code-topbar #codeTestSel{min-width:240px;flex:1 1 280px;max-width:460px}
+.code-topbar #testSelector{flex:1 1 360px;min-width:260px;max-width:660px;--sel-gap:.5rem;--sel-select-min-w:200px}
 .code-score-pill{padding:.3rem .65rem;font-size:.78rem}
 
 /* === GRÁFICOS Y TOAST === */
@@ -95,29 +91,6 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
 .ref-mode-wrap{display:inline-flex;align-items:center;gap:.4rem;font-size:.82rem;color:var(--sec)}
 .ref-mode-lbl{font-weight:600}
 
-/* === MENÚ CONTEXTUAL DE MÉTRICAS === */
-.metric-ctx-menu{
-  position:fixed;z-index:9500;min-width:195px;
-  background:var(--card);border:1px solid var(--n-300);border-radius:.45rem;
-  box-shadow:0 10px 24px rgba(15,23,42,.14),0 2px 6px rgba(15,23,42,.08);
-  padding:.3rem;display:flex;flex-direction:column;gap:.15rem;font-size:.82rem
-}
-.ctx-head{
-  padding:.28rem .55rem .35rem;font-size:.72rem;font-weight:700;
-  color:var(--mut);border-bottom:1px solid var(--bd);margin-bottom:.1rem
-}
-.ctx-sub{
-  margin-top:.15rem;font-size:.67rem;font-weight:500;font-style:italic;color:var(--pri)
-}
-.ctx-item{
-  display:flex;align-items:center;gap:.5rem;width:100%;
-  padding:.42rem .55rem;border:0;border-radius:.3rem;
-  background:transparent;color:var(--txt);font:inherit;text-align:left;cursor:pointer
-}
-.ctx-item:hover{background:#eff6ff;color:var(--pri-d)}
-.ctx-check input{margin:0;cursor:pointer;accent-color:var(--pri)}
-.ctx-sep{height:1px;background:var(--bd);margin:.15rem 0}
-
 @media (max-width:1050px){
   .split-wrap{grid-template-columns:1fr;grid-template-rows:auto;gap:.85rem;height:auto;min-height:0}
   .split-handle{display:none}
@@ -126,47 +99,7 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
   qa-editor.code-editor,qa-editor.pane-md-editor{flex:none;height:68vh;max-height:75vh}
 }
 
-/* === MODAL DE EXPORTACIÓN (ALCANCE DEL INFORME) === */
-.exp-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 9600;
-  background: rgba(15, 23, 42, .45);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 1rem;
-}
-.exp-dialog {
-  width: min(560px, 100%);
-  max-height: 86vh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  box-shadow: 0 20px 44px rgba(15, 23, 42, .22);
-}
-.exp-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: .5rem;
-  padding: .8rem 1rem;
-  background: #f9fafb;
-  border-bottom: 1px solid var(--bd);
-}
-.exp-title {
-  margin: 0;
-  font-size: .98rem;
-  color: #111827;
-}
-.exp-body {
-  padding: .9rem 1rem;
-  display: flex;
-  flex-direction: column;
-  gap: .75rem;
-  overflow-y: auto;
-  min-height: 0;
-}
+/* === CONTENIDO DEL MODAL DE EXPORTACIÓN (ALCANCE DEL INFORME) === */
 .exp-lbl {
   font-size: .82rem;
   font-weight: 600;
@@ -263,21 +196,18 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
   padding-top: .45rem;
   border-top: 1px dashed var(--bd);
 }
-.exp-foot {
-  display: flex;
-  align-items: center;
-  gap: .5rem;
-  padding: .7rem 1rem;
-  background: #f9fafb;
-  border-top: 1px solid var(--bd);
-}
 .exp-count {
   font-size: .78rem;
   color: var(--mut);
   font-weight: 600;
 }
 
-/* === MODAL AÑADIR TEST === */
+/* === CONTENIDO DE MODALES DE FORMULARIO (AÑADIR TEST / CREAR HISTORIA) === */
+.add-form {
+  display: flex;
+  flex-direction: column;
+  gap: .75rem;
+}
 .add-form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -361,23 +291,21 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
   box-shadow: none !important;
   font-family: var(--mono);
 }
-.add-preview-box {
-  background: #f8fafc;
-  border: 1px solid var(--bd);
-  border-left: 4px solid var(--pri);
-  border-radius: .375rem;
-  padding: .6rem .75rem;
-  font-size: .78rem;
+.add-path-row {
   display: flex;
-  flex-direction: column;
-  gap: .28rem;
+  align-items: stretch;
+  gap: .4rem;
 }
-.add-preview-box code {
+.add-path-row input {
+  flex: 1 1 auto;
+  min-width: 0;
   font-family: var(--mono);
-  background: #e0e7ff;
-  color: #1e3a8a;
-  padding: .08rem .35rem;
-  border-radius: .25rem;
+}
+.add-path-file {
+  font-size: .74rem;
+  color: var(--sec);
+  font-family: var(--mono);
+  word-break: break-all;
 }
 @media (max-width: 560px) {
   .add-form-grid {

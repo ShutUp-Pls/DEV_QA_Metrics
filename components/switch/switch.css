@@ -8,7 +8,7 @@
   --_sw-radius: 4px; --_sw-shadow: none; --_sw-backdrop: none;
   --_sw-fw: 400; --_sw-tr: none;
 }
-:host([hidden]) { display: none !important; }
+:host([hidden]), :host(.hidden) { display: none !important; }
 :host([full-width]) { display: flex; width: 100%; }
 
 :host([theme]:not([theme="default"])) {

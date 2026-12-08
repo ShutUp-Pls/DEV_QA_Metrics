@@ -23,6 +23,9 @@ export {
 } from './common.js';
 export { renderButton } from './button/button.js';
 export { createSegmentedSwitch } from './switch/switch.js';
+export { createSelector } from './selector/selector.js';
+export { createModal } from './modal/modal.js';
+export { createContextMenu } from './context-menu/context-menu.js';
 export {
   createTable,
   createSectionedTable,

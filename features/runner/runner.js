@@ -108,7 +108,7 @@ export class QaRunner extends HTMLElement {
                 type="text"
                 data-ref="testSearch"
                 class="rn-picker-search"
-                placeholder="Buscar por nombre o AC (ej. ac1_001)..."
+                placeholder="Buscar por nombre o AC..."
                 autocomplete="off"
               >
               <div class="rn-row">
@@ -131,7 +131,7 @@ export class QaRunner extends HTMLElement {
                 type="text"
                 data-ref="commitSearch"
                 class="rn-picker-search"
-                placeholder="Buscar por hash, fecha o estado (ej. último, fix)..."
+                placeholder="Buscar por hash, fecha o estado..."
                 autocomplete="off"
               >
               <div class="rn-row">
@@ -160,11 +160,11 @@ export class QaRunner extends HTMLElement {
         <div class="rn-adv-grid">
           <div data-ref="advUsWrap" class="rn-adv-item">
             <label class="rn-chk-label"><input type="checkbox" data-ref="useUs" checked> Marker historia (<code>--us</code>)</label>
-            <input type="text" data-ref="usInput" placeholder="ej: us01">
+            <input type="text" data-ref="usInput">
           </div>
           <div data-ref="advCsvWrap" class="rn-adv-item">
             <label class="rn-chk-label"><input type="checkbox" data-ref="useCsv" checked> CSV objetivo (<code>--csv</code>)</label>
-            <input type="text" data-ref="csvInput" placeholder="ej: 1-us-01.csv">
+            <input type="text" data-ref="csvInput">
           </div>
           <div class="rn-adv-item">
             <label>Rama git
@@ -191,7 +191,7 @@ export class QaRunner extends HTMLElement {
           </div>
           <div class="rn-adv-item rn-adv-wide">
             <label>Argumentos extra para pytest (tras <code>--</code>)
-              <input type="text" data-ref="extra" placeholder="ej: -v --maxfail=1">
+              <input type="text" data-ref="extra">
             </label>
           </div>
         </div>

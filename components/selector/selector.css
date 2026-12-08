@@ -1,0 +1,56 @@
+/* components/selector/selector.css — <qa-selector> (default / light / dark) */
+
+:host {
+  display: inline-flex; align-items: center; vertical-align: middle; min-width: 0;
+  --_sel-gap: 0.35rem;
+  --_sel-bg: #fff; --_sel-color: inherit; --_sel-bd: #999; --_sel-rad: 3px;
+  --_sel-focus-bd: #555; --_sel-focus-ring: transparent; --_sel-tr: none;
+  --_sel-pad: 0.45rem 0.6rem; --_sel-fs: 0.86rem; --_sel-fw: 400;
+}
+:host([hidden]), :host(.hidden) { display: none !important; }
+:host([full-width]) { display: flex; width: 100%; }
+
+:host([size="sm"]) { --_sel-pad: 0.38rem 0.58rem; --_sel-fs: 0.85rem; }
+:host([size="xs"]) { --_sel-pad: 0.32rem 0.48rem; --_sel-fs: 0.8rem; --_sel-fw: 600; }
+
+:host([theme]:not([theme="default"])) {
+  --_sel-rad: 0.375rem;
+  --_sel-tr: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
+}
+:host([theme="light"]) {
+  --_sel-bg: var(--card, #fff); --_sel-color: var(--txt, #1f2937); --_sel-bd: var(--n-300, #d1d5db);
+  --_sel-focus-bd: var(--pri, #2563eb); --_sel-focus-ring: rgba(37, 99, 235, .16);
+}
+:host([theme="dark"]) {
+  --_sel-bg: #18181b; --_sel-color: #f3f4f6; --_sel-bd: #475569;
+  --_sel-focus-bd: #3b82f6; --_sel-focus-ring: rgba(59, 130, 246, .24);
+}
+
+* { box-sizing: border-box; }
+.hidden { display: none !important; }
+
+.sel-root {
+  display: flex; align-items: center; gap: var(--sel-gap, var(--_sel-gap));
+  width: 100%; min-width: 0;
+}
+.sel-root qa-button { flex-shrink: 0; }
+
+.sel-select {
+  flex: 1 1 auto; width: 100%; min-width: var(--sel-select-min-w, 0);
+  padding: var(--sel-pad, var(--_sel-pad));
+  border: 1px solid var(--sel-border, var(--_sel-bd));
+  border-radius: var(--sel-radius, var(--_sel-rad));
+  background: var(--sel-bg, var(--_sel-bg));
+  color: var(--sel-color, var(--_sel-color));
+  font-family: inherit;
+  font-size: var(--sel-font-size, var(--_sel-fs));
+  font-weight: var(--sel-font-weight, var(--_sel-fw));
+  text-overflow: ellipsis;
+  transition: var(--_sel-tr);
+}
+.sel-select:focus {
+  outline: 0;
+  border-color: var(--sel-focus-border, var(--_sel-focus-bd));
+  box-shadow: 0 0 0 2px var(--sel-focus-ring, var(--_sel-focus-ring));
+}
+.sel-select:disabled { opacity: 0.55; cursor: not-allowed; }

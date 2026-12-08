@@ -29,15 +29,17 @@ export function resolveHostElement(target, tagName) {
  * Limpia automáticamente listeners previos si el mismo `host` se re-hidrata.
  */
 export function setupFactory(target, tagName, events = {}, registry = null) {
+  const existingHost = typeof target === 'string' ? $(target) : target;
+  if (existingHost && registry) registry.get(existingHost)?.();
+
   const { host, el, mountedInside, notFound } = resolveHostElement(target, tagName);
   if (notFound) return null;
-
-  if (host && registry) registry.get(host)?.();
 
   const bound = Object.entries(events).filter(([, fn]) => typeof fn === 'function');
   for (const [ev, fn] of bound) el.addEventListener(ev, fn);
 
   const cleanup = () => {
+    if (mountedInside) el._onDestroy?.();
     for (const [ev, fn] of bound) el.removeEventListener(ev, fn);
     if (mountedInside) el.remove();
     if (host && registry?.get(host) === cleanup) registry.delete(host);
@@ -45,7 +47,7 @@ export function setupFactory(target, tagName, events = {}, registry = null) {
   if (host && registry) registry.set(host, cleanup);
 
   el.destroy = () => {
-    el._onDestroy?.();
+    if (!mountedInside) el._onDestroy?.();
     cleanup();
   };
   return el;
@@ -64,16 +66,40 @@ export function setElementVisible(el, visible) {
   el.classList.toggle('hidden', !visible);
 }
 
+const styleCache = new Map();
+const supportsAdoptedSheets = typeof CSSStyleSheet !== 'undefined' && 'adoptedStyleSheets' in Document.prototype;
+
 export function createStyleManager(shadowRoot, componentCssUrl, { onLoad = null } = {}) {
   let currentTheme = 'default';
 
-  const baseLink = document.createElement('link');
-  baseLink.rel = 'stylesheet';
-  baseLink.href = componentCssUrl;
-  if (typeof onLoad === 'function') {
-    baseLink.addEventListener('load', () => onLoad(currentTheme));
+  const cached = styleCache.get(componentCssUrl);
+  if (supportsAdoptedSheets && cached instanceof CSSStyleSheet) {
+    shadowRoot.adoptedStyleSheets = [cached, ...shadowRoot.adoptedStyleSheets];
+    if (typeof onLoad === 'function') queueMicrotask(() => onLoad(currentTheme));
+  } else {
+    const baseLink = document.createElement('link');
+    baseLink.rel = 'stylesheet';
+    baseLink.href = componentCssUrl;
+    if (typeof onLoad === 'function') {
+      baseLink.addEventListener('load', () => onLoad(currentTheme));
+    }
+    shadowRoot.prepend(baseLink);
+
+    if (supportsAdoptedSheets && !cached) {
+      const p = fetch(componentCssUrl)
+        .then(r => (r.ok ? r.text() : Promise.reject()))
+        .then(css => {
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync(css);
+          styleCache.set(componentCssUrl, sheet);
+          return sheet;
+        })
+        .catch(() => {
+          styleCache.delete(componentCssUrl);
+        });
+      styleCache.set(componentCssUrl, p);
+    }
   }
-  shadowRoot.prepend(baseLink);
 
   return {
     getTheme: () => currentTheme,
@@ -132,18 +158,19 @@ export async function copiarAlPortapapeles(texto, mensaje = 'Copiado al portapap
  * ══════════════════════════════════════════════════════════════════════ */
 
 export const median = a => {
+  if (!a?.length) return 0;
   const s = [...a].sort((x, y) => x - y);
   const m = s.length >> 1;
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
 
-export const mean = a => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
+export const mean = a => (a?.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
 export const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 export const approxEq = (a, b) => a != null && b != null && Math.abs(a - b) <= Math.max(1e-9, Math.abs(b) * 1e-6);
 export const rgb = c => `rgb(${(c || [229, 231, 235]).join(',')})`;
 export const escapeRegExp = s => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const fmt = v => (
-  v == null
+  v == null || !Number.isFinite(v)
     ? '-'
     : v === 0
       ? '0'

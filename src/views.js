@@ -7,12 +7,14 @@
 
 import {
   state, mdInfoDe, descDe, parseMd, upsertNotaEnMd, upsertDocCampoEnMd, normalizeDocDisplay,
+  upsertHistoriaUsuarioEnMd, upsertAcInMd, testsPorCriterioAceptacion,
   aplicarAlcanceMetricas, metricaOculta, normalizarEntradas,
   editarAjusteMetrica, normalizarAjustes, agruparColumnasPorSeccion,
-  listarCriteriosAceptacion, calcularSiguienteSerieAc, slugifyTestSuffix,
+  listarCriteriosAceptacion, calcularSiguienteAcDisponible, calcularSiguienteSerieAc, slugifyTestSuffix,
   testStatusIcon, testScoreLabel, testNeedsAttention, splitTitleParentheses,
-  defaultPyPathForPair, collectKnownPyPaths,
-  planificarEstadoDiagnostico, validarAjusteMetrica
+  defaultPyPathForPair, inferUsMarker,
+  planificarEstadoDiagnostico, validarAjusteMetrica,
+  buildNewStorySpec, suggestNextStoryDefaults
 } from './domain.js';
 import {
   getWorkspaceCtrl,
@@ -24,9 +26,12 @@ import {
   $, escapeHtml, fmt, rgb, renderButton, showToast, copiarAlPortapapeles,
   createLineChart, createBarChart, createEditableLineChart,
   absoluteBands, evolutionBands,
-  createGroupedColumnsTable
+  createGroupedColumnsTable, createModal
 } from '../components/index.js';
-import { CFG, label, DUP, isProjectRouteConnected } from '../features/index.js';
+import {
+  CFG, label, DUP, isProjectRouteConnected, syncActiveProjectStory,
+  getProjectMdFiles, getProjectPyFiles, getProjectPairs
+} from '../features/index.js';
 
 /* ══════════════════════════════════════════════════════════════════════
  * 1 · Pestañas (controladas desde el selector de tests)
@@ -39,15 +44,55 @@ export function onTabShow(name, fn) {
   (tabCallbacks[name] ||= []).push(fn);
 }
 
+function getTestSelectorValue(R = state.report.data) {
+  if (!R) return '';
+  if (state.ui.tab === 'resumen') return 'all';
+  if (state.ui.testIdx === -1 || !R.tests.length) return 'story';
+  return String(state.ui.testIdx);
+}
+
+function syncStorySelectorOption() {
+  const sel = $('testSelector');
+  if (!sel || !state.report.data) return;
+  const acCount = listarCriteriosAceptacion(state.report.data, state.md.raw).length;
+  sel.updateOption('story', { label: `📋 Historia de Usuario y Criterios (${acCount})` });
+}
+
+function buildTestSelectorOptions(R = state.report.data) {
+  if (!R) return [];
+  const hasPair = Boolean(state.pairs.activeKey && isProjectRouteConnected());
+  const acCount = listarCriteriosAceptacion(R, state.md.raw).length;
+  const allLabel = R.tests.length
+    ? `📋 Todos los tests (Resumen · ${R.tests.length})`
+    : '📋 Todos los tests (0)';
+  return [
+    { value: 'all', label: allLabel, deletable: false },
+    {
+      value: 'story',
+      label: `📋 Historia de Usuario y Criterios (${acCount})`,
+      title: 'Definición de la Historia de Usuario y gestión de Criterios de Aceptación',
+      deletable: false
+    },
+    ...R.tests.map((t, i) => {
+      const lbl = t.unexecuted ? 'NUEVO' : (t.skipping ? 'OMIT' : t.score);
+      return {
+        value: String(i),
+        label: `${testStatusIcon(t)} ${t.name} (${lbl})`,
+        title: t.name,
+        deletable: hasPair
+      };
+    })
+  ];
+}
+
 export function showTab(n) {
   state.ui.tab = n;
   $('tabResumen').classList.toggle('hidden', n !== 'resumen');
   $('tabDetalle').classList.toggle('hidden', n !== 'detalle');
-  const sel = $('codeTestSel');
+  const sel = $('testSelector');
   if (sel && state.report.data) {
-    sel.value = n === 'resumen' ? 'all' : String(state.ui.testIdx);
+    sel.setValue(getTestSelectorValue(), { silent: true });
   }
-  syncNavButtons();
   renderTestScoreBadge();
   (tabCallbacks[n] || []).forEach(fn => {
     try {
@@ -235,6 +280,14 @@ const DOC_SECTIONS = [
   ['teardown', 'Teardown']
 ];
 
+const STORY_SECTIONS = [
+  ['story:como', 'Como', ''],
+  ['story:quiero', 'Quiero', ''],
+  ['story:para', 'Para', '']
+];
+
+const isPendingStoryText = v => !String(v || '').trim() || /^pendiente de definir\.?$/i.test(String(v).trim());
+
 let diagEditCol = null;
 const chartEditCols = new Set();
 
@@ -263,71 +316,65 @@ export function refrescarListaTests(keepCurrent = false, preserveUi = false, ren
   const R = state.report.data;
   if (!R) return;
 
-  const sel = $('codeTestSel');
+  const sel = $('testSelector');
+  const hasPair = Boolean(state.pairs.activeKey && isProjectRouteConnected());
+
   if (!R.tests.length) {
+    state.ui.testIdx = -1;
     getWorkspaceCtrl()?.closeSheetMenu();
-    sel.innerHTML = '<option value="all">📋 Todos los tests (0)</option>';
-    syncNavButtons();
+    sel?.setState({
+      options: buildTestSelectorOptions(R),
+      value: getTestSelectorValue(R),
+      allowAdd: hasPair
+    });
     renderTestScoreBadge();
     if (renderNow && state.ui.tab === 'detalle') {
-      renderCodeReportPanel();
-      getWorkspaceCtrl()?.clearCodeView('No hay tests cargados.');
+      renderCodeReportPanel({ preserveMdScroll: preserveUi });
       try { drawTestMetricCharts(); } catch (e) { console.error('[charts:test]', e); }
+      try { drawGlobalCharts(); } catch (e) { console.error('[charts:global]', e); }
     }
     return;
   }
 
-  sel.innerHTML =
-    `<option value="all">📋 Todos los tests (Resumen · ${R.tests.length})</option>` +
-    R.tests.map((t, i) => {
-      const lbl = t.unexecuted ? 'NUEVO' : (t.skipping ? 'OMIT' : t.score);
-      return `<option value="${i}">${testStatusIcon(t)} ${escapeHtml(t.name)} (${lbl})</option>`;
-    }).join('');
-
-  if (!keepCurrent || !R.tests[state.ui.testIdx]) {
+  if (!keepCurrent || (state.ui.testIdx !== -1 && !R.tests[state.ui.testIdx])) {
     state.ui.testIdx = 0;
   }
 
-  sel.value = state.ui.tab === 'resumen' ? 'all' : String(state.ui.testIdx);
-  syncNavButtons();
+  sel?.setState({
+    options: buildTestSelectorOptions(R),
+    value: getTestSelectorValue(R),
+    allowAdd: hasPair
+  });
   renderTestScoreBadge();
 
-  if (renderNow && state.ui.tab === 'detalle') return seleccionarTest({ preserveUi });
+  if (renderNow && state.ui.tab === 'detalle') {
+    return seleccionarTest(getTestSelectorValue(R), { preserveUi });
+  }
 }
 
-export function syncNavButtons() {
-  const total = state.report.data?.tests?.length || 0;
-  const isAll = state.ui.tab === 'resumen';
-  const hasPair = Boolean(state.pairs.activeKey && isProjectRouteConnected());
-  const canDelete = hasPair && !isAll && Boolean(state.report.data?.tests?.[state.ui.testIdx]);
-
-  $('btnPrevTest').disabled = total === 0 || isAll;
-  $('btnNextTest').disabled = total === 0 || (!isAll && state.ui.testIdx >= total - 1);
-  if ($('btnAddTest')) $('btnAddTest').disabled = !hasPair;
-  if ($('btnDeleteTest')) $('btnDeleteTest').disabled = !canDelete;
-}
-
-export function moverTest(delta) {
-  const total = state.report.data?.tests?.length || 0;
-  if (!total) return;
-  const curPos = state.ui.tab === 'resumen' ? -1 : state.ui.testIdx;
-  const nextPos = curPos + delta;
-  if (nextPos < -1 || nextPos >= total) return;
-  getWorkspaceCtrl()?.closeSheetMenu();
-  $('codeTestSel').value = nextPos === -1 ? 'all' : String(nextPos);
-  return seleccionarTest();
-}
-
-export async function seleccionarTest({ preserveUi = false } = {}) {
-  const raw = $('codeTestSel').value;
+export async function seleccionarTest(rawValue = undefined, { preserveUi = false } = {}) {
+  const raw = rawValue !== undefined ? String(rawValue) : ($('testSelector')?.value ?? '');
   if (raw === 'all') {
     getWorkspaceCtrl()?.closeSheetMenu();
     if (state.ui.tab !== 'resumen') {
       showTab('resumen');
     } else {
-      syncNavButtons();
       renderTestScoreBadge();
     }
+    return;
+  }
+  if (raw === 'story') {
+    state.ui.testIdx = -1;
+    if (state.ui.tab !== 'detalle') {
+      if (!preserveUi) cerrarEditores();
+      showTab('detalle');
+      return;
+    }
+    if (!preserveUi) cerrarEditores();
+    renderCodeReportPanel({ preserveMdScroll: preserveUi });
+    if (!preserveUi) getWorkspaceCtrl()?.setSheetScrollTop(0);
+    drawTestMetricCharts();
+    drawGlobalCharts();
     return;
   }
 
@@ -342,7 +389,6 @@ export async function seleccionarTest({ preserveUi = false } = {}) {
   }
 
   if (!preserveUi) cerrarEditores();
-  syncNavButtons();
   renderCodeReportPanel({ preserveMdScroll: preserveUi });
   if (!preserveUi) getWorkspaceCtrl()?.setSheetScrollTop(0);
   drawTestMetricCharts();
@@ -353,15 +399,19 @@ export async function renderDetalleTab({ preserveUi = false } = {}) {
   const R = state.report.data;
   if (!R) return;
 
-  if (!$('codeTestSel').options.length || $('codeTestSel').options.length !== R.tests.length + 1) {
+  const sel = $('testSelector');
+  const expectedOpts = R.tests.length + 2;
+  if (!sel || sel.options.length !== expectedOpts) {
     refrescarListaTests(true, preserveUi, false);
   }
 
-  if (!R.tests.length) {
-    getWorkspaceCtrl()?.closeSheetMenu();
+  if (!R.tests.length || state.ui.testIdx === -1) {
+    state.ui.testIdx = -1;
+    if (!preserveUi) cerrarEditores();
+    sel?.setValue('story', { silent: true });
     renderTestScoreBadge();
-    renderCodeReportPanel();
-    getWorkspaceCtrl()?.clearCodeView('No hay tests cargados.');
+    renderCodeReportPanel({ preserveMdScroll: preserveUi });
+    if (!preserveUi) getWorkspaceCtrl()?.setSheetScrollTop(0);
     requestAnimationFrame(() => {
       try { drawTestMetricCharts(); } catch (e) { console.error('[charts:test]', e); }
       try { drawGlobalCharts(); } catch (e) { console.error('[charts:global]', e); }
@@ -372,9 +422,8 @@ export async function renderDetalleTab({ preserveUi = false } = {}) {
   if (!R.tests[state.ui.testIdx]) {
     state.ui.testIdx = 0;
   }
-  $('codeTestSel').value = String(state.ui.testIdx);
+  sel?.setValue(String(state.ui.testIdx), { silent: true });
   if (!preserveUi) cerrarEditores();
-  syncNavButtons();
   renderCodeReportPanel({ preserveMdScroll: preserveUi });
   if (!preserveUi) getWorkspaceCtrl()?.setSheetScrollTop(0);
 
@@ -401,7 +450,7 @@ function renderTestScoreBadge(t) {
     return;
   }
 
-  if (state.ui.tab === 'resumen') {
+  if (state.ui.tab === 'resumen' || state.ui.testIdx < 0) {
     const refTxt = R.refMode === 'promedio' ? 'Promedio' : 'Mediana';
     el.textContent = `Salud global: ${R.global}/100 · ${R.estadoGlobal}`;
     el.title = `Salud global sin tests omitidos (referencia: ${refTxt})`;
@@ -411,7 +460,7 @@ function renderTestScoreBadge(t) {
     return;
   }
 
-  const test = t || R.tests[state.ui.testIdx];
+  const test = t || (state.ui.testIdx >= 0 ? R.tests[state.ui.testIdx] : null);
   if (!test) {
     el.textContent = '';
     el.classList.add('hidden');
@@ -525,18 +574,24 @@ export function metricsTableSpec(t, R = state.report.data) {
  */
 export function sincronizarVistaDesdeMd() {
   parseMd(state.md.raw, undefined, { markClean: false });
+  const usedAcNums = new Set([...state.registry.tests.values()].map(s => s.acNum).filter(Boolean));
+  const mdAcMap = new Map(state.md.acs.map(a => [a.num, a]));
+  for (const num of [...state.registry.acs.keys()]) {
+    if (!mdAcMap.has(num) && !usedAcNums.has(num)) state.registry.acs.delete(num);
+  }
+  for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
+
   if (!state.report.data) return;
 
   aplicarAlcanceMetricas();
   render();
 
-  const sel = $('codeTestSel');
-  if (sel && sel.options.length === state.report.data.tests.length + 1) {
+  const sel = $('testSelector');
+  syncStorySelectorOption();
+  if (sel && state.report.data.tests.length) {
     state.report.data.tests.forEach((t, i) => {
-      const opt = sel.options[i + 1];
-      if (!opt) return;
       const lbl = t.unexecuted ? 'NUEVO' : (t.skipping ? 'OMIT' : t.score);
-      opt.textContent = `${testStatusIcon(t)} ${t.name} (${lbl})`;
+      sel.updateOption(String(i), { label: `${testStatusIcon(t)} ${t.name} (${lbl})` });
     });
   }
 
@@ -555,15 +610,103 @@ export function renderCodeReportPanel({
 } = {}) {
   const ws = getWorkspaceCtrl();
   const R = state.report.data;
-  const t = R?.tests?.[state.ui.testIdx] || null;
+  const t = state.ui.testIdx >= 0 ? (R?.tests?.[state.ui.testIdx] || null) : null;
   renderTestScoreBadge(t);
 
   if (!ws) return;
 
   if (!t) {
-    ws.setHeader({ subtitle: '', tertiary: '' });
-    ws.setSheetData({ hasData: false, emptyText: 'No hay tests cargados.' }, { resetEditors: true });
-    if (!skipMdEditor) renderMdEditorForCurrentTest();
+    const pair = state.pairs.map.get(state.pairs.activeKey);
+    const rawTitle = state.md.usTitle || pair?.label || '';
+    const cleanTitle = rawTitle.replace(/^documentaci[oó]n\s+de\s+pruebas\s*[:\-–—]\s*/i, '').trim() || rawTitle;
+    const tertiary = pair?.mdPath ? `${pair.mdPath}${pair.pyPath ? ' · ' + pair.pyPath : ''}` : '';
+    const hasStoryData = Boolean(pair || state.md.raw);
+
+    ws.setRightPaneMode('md');
+    ws.setHeader({
+      title: '📋 Historia de Usuario:',
+      subtitle: cleanTitle,
+      emptySubtitle: 'Sin historia cargada',
+      tertiary
+    });
+
+    const sf = state.md.storyFields || { como: '', quiero: '', para: '', structured: false };
+    const storyFields = STORY_SECTIONS.map(([id, title, placeholder]) => {
+      const key = id.slice('story:'.length);
+      const val = sf[key] || '';
+      return {
+        id,
+        title,
+        value: isPendingStoryText(val) ? '' : val,
+        emptyText: 'Pendiente de definir.',
+        placeholder
+      };
+    });
+
+    const acs = listarCriteriosAceptacion(R, state.md.raw);
+    const testsByAc = testsPorCriterioAceptacion(R);
+    const nextAcNum = calcularSiguienteAcDisponible(R, state.md.raw);
+
+    const acFields = acs.map((ac, idx) => {
+      const linked = testsByAc.get(ac.num) || [];
+      const meta = linked.length
+        ? `(${linked.length} ${linked.length === 1 ? 'test' : 'tests'})`
+        : '';
+      return {
+        id: `ac:${ac.num}`,
+        divider: idx === 0 ? `Criterios de Aceptación (${acs.length})` : '',
+        title: ac.label,
+        meta,
+        name: ac.name || '',
+        nameEditable: true,
+        namePlaceholder: 'Nombre...',
+        value: ac.description || '',
+        emptyText: 'Pendiente de definir.',
+        placeholder: 'Descripción...',
+        deletable: true,
+        deleteTitle: linked.length > 0
+          ? `Eliminar ${ac.label} junto con ${linked.length === 1 ? 'su test asociado' : `sus ${linked.length} tests asociados`}`
+          : `Eliminar ${ac.label}`
+      };
+    });
+
+    const notices = [];
+    if (!sf.structured && !isPendingStoryText(state.md.usStory)) {
+      notices.push({
+        tone: 'info',
+        title: 'Definición actual en el .md:',
+        text: state.md.usStory
+      });
+    }
+
+    ws.setSheetData({
+      hasData: hasStoryData,
+      emptyText: 'Sin historia de usuario cargada.',
+      fields: [...storyFields, ...acFields],
+      addField: {
+        divider: acFields.length === 0 ? 'Criterios de Aceptación (0)' : '',
+        showEmpty: acFields.length === 0,
+        label: `➕ Añadir criterio (AC${nextAcNum})`,
+        title: 'Añadir un nuevo criterio de aceptación a la historia',
+        itemTitle: `AC${nextAcNum}`,
+        hasName: true,
+        namePlaceholder: 'Nombre...',
+        placeholder: 'Descripción...',
+        saveLabel: '💾 Guardar criterio',
+        emptyText: 'Sin criterios de aceptación.'
+      },
+      notices,
+      tableSection: null,
+      note: null
+    });
+
+    if (!skipMdEditor) {
+      renderMdEditorForCurrentTest({
+        jump: !preserveMdScroll,
+        preserveScroll: preserveMdScroll,
+        preserveFocusRange: preserveMdFocusRange
+      });
+    }
     return;
   }
 
@@ -573,6 +716,7 @@ export function renderCodeReportPanel({
   const { main: mainTitle, tertiary: tertiaryTitle } = splitTitleParentheses(dData?.titulo);
   const docSubtitle = md ? `${md.labelId}${mainTitle ? ': ' + mainTitle : ''}` : '';
 
+  ws.setRightPaneMode('code');
   ws.setHeader({
     title: '📋 Documentación:',
     subtitle: docSubtitle,
@@ -584,7 +728,7 @@ export function renderCodeReportPanel({
     title,
     value: dData?.[key] || '',
     emptyText: 'No especificado',
-    placeholder: `Escribe los puntos de ${title} (una línea por viñeta)...`
+    placeholder: `${title}...`
   }));
 
   const notices = [];
@@ -613,10 +757,10 @@ export function renderCodeReportPanel({
   ws.setSheetData({
     hasData: true,
     fields,
+    addField: null,
     notices,
     tableSection: {
       title: '📊 Métricas del último commit',
-      hint: 'Clic en una fila para opciones',
       table: metricsTableSpec(t, R),
       contextMenu: {
         getMenu: col => {
@@ -636,7 +780,7 @@ export function renderCodeReportPanel({
       value: desc,
       tone: t.skipping ? 'skip' : t.failing ? 'fail' : 'pass',
       emptyText: 'Sin descripción registrada en el .md.',
-      placeholder: 'Escribe la nota del caso de prueba (se guarda en ##### Notas: dentro del .md)...'
+      placeholder: 'Nota del caso de prueba...'
     }
   });
 
@@ -717,7 +861,77 @@ export async function guardarNotaEnInforme(rawNota) {
   await guardarMdActualizado();
 }
 
-export async function guardarDocCampoEnInforme(campo, rawVal) {
+export async function anadirCriterioEnInforme(payload) {
+  const pair = state.pairs.map.get(state.pairs.activeKey);
+  if (!pair && !state.md.raw) return;
+
+  const isObj = payload && typeof payload === 'object';
+  const name = isObj ? String(payload.name ?? '').trim() : '';
+  const description = isObj ? String(payload.description ?? payload.value ?? '').trim() : String(payload ?? '').trim();
+  const nextNum = calcularSiguienteAcDisponible(state.report.data, state.md.raw);
+
+  state.md.raw = upsertAcInMd(state.md.raw, {
+    num: nextNum,
+    name,
+    description,
+    overwrite: true,
+    usTitle: state.md.usTitle || state.registry.usTitle || (pair?.label ? `Documentación de Pruebas: ${pair.label}` : ''),
+    usStory: state.md.usStory || state.registry.usStory,
+    ruta: state.md.ruta || state.registry.ruta || (pair?.pyStatus === 'ok' ? pair.pyPath : '')
+  });
+  parseMd(state.md.raw, undefined, { markClean: false });
+  for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
+  state.md.dirty = true;
+  syncStorySelectorOption();
+  await guardarMdActualizado();
+}
+
+export async function guardarDocCampoEnInforme(campo, rawVal, { name } = {}) {
+  if (String(campo || '').startsWith('ac:')) {
+    const num = Number(campo.slice('ac:'.length));
+    if (!Number.isInteger(num) || num < 1) return;
+    const pair = state.pairs.map.get(state.pairs.activeKey);
+    state.md.raw = upsertAcInMd(state.md.raw, {
+      num,
+      name: name !== undefined ? String(name).trim() : undefined,
+      description: String(rawVal ?? '').trim(),
+      overwrite: true,
+      usTitle: state.md.usTitle || state.registry.usTitle || (pair?.label ? `Documentación de Pruebas: ${pair.label}` : ''),
+      usStory: state.md.usStory || state.registry.usStory,
+      ruta: state.md.ruta || state.registry.ruta || (pair?.pyStatus === 'ok' ? pair.pyPath : '')
+    });
+    parseMd(state.md.raw, undefined, { markClean: false });
+    for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
+    state.md.dirty = true;
+    syncStorySelectorOption();
+    await guardarMdActualizado();
+    return;
+  }
+
+  if (String(campo || '').startsWith('story:')) {
+    const key = campo.slice('story:'.length);
+    if (!['como', 'quiero', 'para'].includes(key)) return;
+    const prev = state.md.storyFields || { como: '', quiero: '', para: '' };
+    const nextFields = {
+      como: prev.como || '',
+      quiero: prev.quiero || '',
+      para: prev.para || '',
+      [key]: String(rawVal ?? '').trim()
+    };
+    const pair = state.pairs.map.get(state.pairs.activeKey);
+    state.md.raw = upsertHistoriaUsuarioEnMd(state.md.raw, {
+      ...nextFields,
+      usTitle: state.md.usTitle || state.registry.usTitle || (pair?.label ? `Documentación de Pruebas: ${pair.label}` : ''),
+      ruta: state.md.ruta || state.registry.ruta || (pair?.pyStatus === 'ok' ? pair.pyPath : '')
+    });
+    parseMd(state.md.raw, undefined, { markClean: false });
+    state.registry.storyFields = { ...state.md.storyFields };
+    if (state.md.usStory) state.registry.usStory = state.md.usStory;
+    state.md.dirty = true;
+    await guardarMdActualizado();
+    return;
+  }
+
   const t = state.report.data?.tests?.[state.ui.testIdx];
   const info = mdInfoDe(t);
   if (!info) return showToast('El test no tiene ID tipo ACx_yyy en su nombre.', 'warn');
@@ -876,16 +1090,7 @@ export function notificarMdGuardado(res, { silentToast = false } = {}) {
   if (!res) return;
 
   if (res.createdNow && res.pair) {
-    const statusEl = $('pairStatus');
-    if (statusEl) {
-      statusEl.textContent = '✔ CSV + MD cargados';
-      statusEl.className = 'pill pill-ok';
-    }
-    const opt = $('pairSelect')?.querySelector(`option[value="${CSS.escape(res.pair.key)}"]`);
-    if (opt) {
-      const sub = res.pair.folder ? ` [${res.pair.folder}]` : '';
-      opt.textContent = `${res.pair.label} (CSV + MD)${sub}`;
-    }
+    syncActiveProjectStory(res.pair);
   }
 
   if (res.restored) {
@@ -896,6 +1101,7 @@ export function notificarMdGuardado(res, { silentToast = false } = {}) {
     }
   }
 
+  syncStorySelectorOption();
   renderCodeReportPanel({
     skipMdEditor: true,
     preserveMdScroll: !res.restored,
@@ -1130,7 +1336,11 @@ export function globalChartSpec(kind, report = state.report.data) {
 export function drawGlobalCharts() {
   charts.global.forEach(c => c?.destroy());
   charts.global = [];
-  if (!state.report.data || state.ui.tab !== 'detalle' || !window.Chart) return;
+  const R = state.report.data;
+  const sec = $('secGraficosGlobal');
+  const showGlobal = Boolean(R && state.ui.tab === 'detalle' && R.tests.length > 0 && R.commits.length > 0);
+  sec?.classList.toggle('hidden', !showGlobal);
+  if (!showGlobal || !window.Chart) return;
   for (const [id, kind] of [['gSalud', 'salud'], ['gFallos', 'fallos']]) {
     const spec = globalChartSpec(kind);
     const ch = spec.type === 'bar'
@@ -1145,13 +1355,15 @@ export function drawTestMetricCharts() {
   charts.test.forEach(c => c?.destroy());
   charts.test = [];
   if (!state.report.data || state.ui.tab !== 'detalle') return;
-  const t = state.report.data.tests[state.ui.testIdx], grid = $('gridM');
+  const t = state.ui.testIdx >= 0 ? state.report.data.tests[state.ui.testIdx] : null;
+  const grid = $('gridM');
+  const sec = $('secGraficosTest');
   grid.innerHTML = '';
   if (!t) {
-    $('grafTestName').textContent = 'Sin test seleccionado';
-    grid.innerHTML = '<p class="note">No hay tests disponibles.</p>';
+    sec?.classList.add('hidden');
     return;
   }
+  sec?.classList.remove('hidden');
   $('grafTestName').textContent = `${t.name} (${(t.skipping || t.unexecuted) ? '—' : t.score})`;
   if (t.unexecuted || !t.xs.length) {
     grid.innerHTML = '<p class="note">Este test aún no tiene ejecuciones registradas en el CSV. Ejecútalo desde la Consola pytest para generar su historial de métricas.</p>';
@@ -1356,7 +1568,6 @@ export function drawTestMetricCharts() {
 let exportModalEl = null;
 
 const exportDlg = {
-  open: false,
   format: 'pdf',
   multiSet: new Set(),
   search: '',
@@ -1380,21 +1591,13 @@ function filteredExportIndices() {
   return out;
 }
 
-function closeExportDialog() {
-  if (!exportDlg.open) return;
-  exportDlg.open = false;
-  exportDlg.onConfirm = null;
-  exportModalEl?.classList.add('hidden');
-}
-
 function renderExportModalBody() {
   const R = state.report.data;
   if (!R || !exportModalEl) return;
 
   const isPdf = exportDlg.format === 'pdf';
   const fmtLbl = isPdf ? 'PDF' : 'MD';
-  exportModalEl.querySelector('#expDlgTitle').textContent =
-    isPdf ? 'Descargar informe PDF' : 'Descargar informe Markdown';
+  exportModalEl.setTitle(isPdf ? 'Descargar informe PDF' : 'Descargar informe Markdown');
 
   const chartsRow = exportModalEl.querySelector('#expPdfChartsWrap');
   const chartsChk = exportModalEl.querySelector('#expPdfChartsChk');
@@ -1466,84 +1669,67 @@ function renderExportModalBody() {
 function ensureExportModalEl() {
   if (exportModalEl) return exportModalEl;
 
-  exportModalEl = document.createElement('div');
-  exportModalEl.id = 'exportModal';
-  exportModalEl.className = 'exp-backdrop hidden';
-  exportModalEl.setAttribute('role', 'dialog');
-  exportModalEl.setAttribute('aria-modal', 'true');
-  exportModalEl.setAttribute('aria-labelledby', 'expDlgTitle');
+  exportModalEl = createModal(null, {
+    id: 'exportModal',
+    theme: 'light',
+    heading: 'Descargar informe',
+    initialFocus: '#expConfirmBtn',
+    onClose: () => {
+      exportDlg.onConfirm = null;
+    }
+  });
 
   exportModalEl.innerHTML = `
-    <div class="exp-dialog card">
-      <div class="exp-head">
-        <h3 id="expDlgTitle" class="exp-title">Descargar informe</h3>
-        ${renderButton({ label: '✕', variant: 'ghost', size: 'xs', title: 'Cerrar (Esc)', dataset: { expAction: 'close' } })}
-      </div>
+    <div class="exp-lbl">Selecciona los tests a incluir en el informe</div>
 
-      <div class="exp-body">
-        <div class="exp-lbl">Selecciona los tests a incluir en el informe</div>
-
-        <div id="expPickBox" class="exp-pick">
-          <div class="exp-toolbar">
-            <input type="text" id="expSearchInput" class="exp-search" placeholder="Buscar por nombre o AC (ej. ac1_001)...">
-            <div class="row">
-              ${renderButton({ label: 'Actual', size: 'xs', title: 'Seleccionar solo el test activo', dataset: { expQuick: 'current' } })}
-              ${renderButton({ label: 'Todos', size: 'xs', dataset: { expQuick: 'all' } })}
-              ${renderButton({ label: 'Ninguno', size: 'xs', dataset: { expQuick: 'none' } })}
-              ${renderButton({ label: 'Fallando', size: 'xs', dataset: { expQuick: 'fail' } })}
-              ${renderButton({ label: 'Atención', size: 'xs', dataset: { expQuick: 'attention' } })}
-            </div>
-          </div>
-          <div id="expTestList" class="exp-test-list"></div>
-        </div>
-
-        <div id="expOptsWrap" class="exp-opts">
-          <label id="expPdfChartsWrap" class="chk-label hidden">
-            <input type="checkbox" id="expPdfChartsChk"> Incluir gráficos en el PDF
-          </label>
-          <label id="expCodeWrap" class="chk-label">
-            <input type="checkbox" id="expCodeChk"> Incluir código de cada test
-          </label>
-          <label id="expSeparateWrap" class="chk-label" title="Genera y descarga un archivo individual por cada test seleccionado">
-            <input type="checkbox" id="expSeparateChk"> Informes por separado
-          </label>
+    <div id="expPickBox" class="exp-pick">
+      <div class="exp-toolbar">
+        <input type="text" id="expSearchInput" class="exp-search" placeholder="Buscar por nombre o AC...">
+        <div class="row">
+          ${renderButton({ label: 'Actual', size: 'xs', title: 'Seleccionar solo el test activo', dataset: { expQuick: 'current' } })}
+          ${renderButton({ label: 'Todos', size: 'xs', dataset: { expQuick: 'all' } })}
+          ${renderButton({ label: 'Ninguno', size: 'xs', dataset: { expQuick: 'none' } })}
+          ${renderButton({ label: 'Fallando', size: 'xs', dataset: { expQuick: 'fail' } })}
+          ${renderButton({ label: 'Atención', size: 'xs', dataset: { expQuick: 'attention' } })}
         </div>
       </div>
+      <div id="expTestList" class="exp-test-list"></div>
+    </div>
 
-      <div class="exp-foot">
-        <span id="expCountTxt" class="exp-count"></span>
-        <div class="row ml-auto">
-          ${renderButton({ label: 'Cancelar', variant: 'ghost', size: 'sm', dataset: { expAction: 'close' } })}
-          ${renderButton({ id: 'expConfirmBtn', label: 'Descargar', variant: 'primary', size: 'sm', dataset: { expAction: 'confirm' } })}
-        </div>
-      </div>
+    <div id="expOptsWrap" class="exp-opts">
+      <label id="expPdfChartsWrap" class="chk-label hidden">
+        <input type="checkbox" id="expPdfChartsChk"> Incluir gráficos en el PDF
+      </label>
+      <label id="expCodeWrap" class="chk-label">
+        <input type="checkbox" id="expCodeChk"> Incluir código de cada test
+      </label>
+      <label id="expSeparateWrap" class="chk-label" title="Genera y descarga un archivo individual por cada test seleccionado">
+        <input type="checkbox" id="expSeparateChk"> Informes por separado
+      </label>
+    </div>
+
+    <span id="expCountTxt" class="exp-count" slot="footer-start"></span>
+    <div class="row" slot="footer">
+      ${renderButton({ label: 'Cancelar', variant: 'ghost', size: 'sm', dataset: { modalClose: '' } })}
+      ${renderButton({ id: 'expConfirmBtn', label: 'Descargar', variant: 'primary', size: 'sm', dataset: { expAction: 'confirm' } })}
     </div>
   `;
 
   document.body.appendChild(exportModalEl);
 
   exportModalEl.addEventListener('click', e => {
-    if (e.target === exportModalEl) {
-      closeExportDialog();
-      return;
-    }
-
     const actionBtn = e.target.closest('[data-exp-action]');
-    if (actionBtn) {
-      if (actionBtn.dataset.expAction === 'close') {
-        closeExportDialog();
-      } else if (actionBtn.dataset.expAction === 'confirm') {
-        const cb = exportDlg.onConfirm;
-        const indices = [...exportDlg.multiSet].sort((a, b) => a - b);
-        const total = state.report.data?.tests?.length || 0;
-        const separateReports = Boolean(exportDlg.separateReports);
-        const isAll = !separateReports && total > 0 && indices.length === total;
-        const mode = isAll ? 'all' : 'multi';
-        const includeCharts = Boolean(exportDlg.includeCharts);
-        const includeCode = Boolean(exportDlg.includeCode);
-        closeExportDialog();
-        cb?.({ mode, indices: isAll ? null : indices, includeCharts, includeCode, separateReports });
-      }
+    if (actionBtn?.dataset.expAction === 'confirm') {
+      const cb = exportDlg.onConfirm;
+      const indices = [...exportDlg.multiSet].sort((a, b) => a - b);
+      const total = state.report.data?.tests?.length || 0;
+      const separateReports = Boolean(exportDlg.separateReports);
+      const isAll = !separateReports && total > 0 && indices.length === total;
+      const mode = isAll ? 'all' : 'multi';
+      const includeCharts = Boolean(exportDlg.includeCharts);
+      const includeCode = Boolean(exportDlg.includeCode);
+      exportModalEl.close('confirm');
+      cb?.({ mode, indices: isAll ? null : indices, includeCharts, includeCode, separateReports });
       return;
     }
 
@@ -1599,13 +1785,6 @@ function ensureExportModalEl() {
     renderExportModalBody();
   });
 
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && exportDlg.open) {
-      e.preventDefault();
-      closeExportDialog();
-    }
-  });
-
   return exportModalEl;
 }
 
@@ -1622,115 +1801,76 @@ export function openExportDialog(format, onConfirm) {
   getWorkspaceCtrl()?.closeSheetMenu();
 
   ensureExportModalEl();
-  exportDlg.open = true;
   exportDlg.format = format === 'md' ? 'md' : 'pdf';
   exportDlg.search = '';
   exportDlg.multiSet = new Set(R.tests.map((_, i) => i));
   exportDlg.onConfirm = onConfirm;
 
   renderExportModalBody();
-  exportModalEl.classList.remove('hidden');
-  requestAnimationFrame(() => exportModalEl.querySelector('#expConfirmBtn')?.focus());
+  exportModalEl.show();
 }
 
 /* ══════════════════════════════════════════════════════════════════════
- * 10 · Modal de adición de nuevo test (AC existente o nuevo + serie auto)
+ * 10 · Modal de adición de nuevo test (solo sobre ACs ya definidos)
  * ══════════════════════════════════════════════════════════════════════ */
 
 let addTestModalEl = null;
 
 const addDlg = {
-  open: false,
   acs: [],
-  acNum: 1,
-  isNewAc: false,
-  acTitle: '',
+  acNum: null,
   titulo: '',
   suffix: '',
   suffixManual: false,
   rutaImpl: '',
   usMarker: '',
-  existingPaths: [],
   existingNames: new Set(),
   onConfirm: null
 };
 
-function closeAddTestDialog() {
-  if (!addDlg.open) return;
-  addDlg.open = false;
-  addDlg.onConfirm = null;
-  addTestModalEl?.classList.add('hidden');
-}
-
 function syncAddTestModalUI() {
   if (!addTestModalEl) return;
 
-  const acNum = Math.max(1, parseInt(addDlg.acNum, 10) || 1);
-  const existingAc = addDlg.acs.find(a => a.num === acNum) || null;
-  addDlg.isNewAc = !existingAc;
+  const existingAc = addDlg.acs.find(a => a.num === addDlg.acNum) || addDlg.acs[0] || null;
+  addDlg.acNum = existingAc ? existingAc.num : null;
 
-  const nextInfo = calcularSiguienteSerieAc(acNum, state.report.data, state.md.raw);
+  const sel = addTestModalEl.querySelector('#addTestAcSelect');
+  const serialBadge = addTestModalEl.querySelector('#addTestSerialBadge');
+  const sigPrefix = addTestModalEl.querySelector('#addTestSigPrefix');
+  const errBox = addTestModalEl.querySelector('#addTestErr');
+  const confirmBtn = addTestModalEl.querySelector('#addTestConfirmBtn');
+
+  if (sel && existingAc) sel.value = String(existingAc.num);
+
+  const nextInfo = existingAc
+    ? calcularSiguienteSerieAc(existingAc.num, state.report.data, state.md.raw)
+    : null;
   const cleanSuffix = addDlg.suffix
     .toLowerCase()
     .replace(/[^a-z0-9_]+/g, '_')
     .replace(/^_+|_+$/g, '');
-  const fullTestName = cleanSuffix ? `${nextInfo.prefix}${cleanSuffix}` : '';
+  const fullTestName = nextInfo && cleanSuffix ? `${nextInfo.prefix}${cleanSuffix}` : '';
 
-  const sel = addTestModalEl.querySelector('#addTestAcSelect');
-  const numInp = addTestModalEl.querySelector('#addTestAcNum');
-  const acTitleWrap = addTestModalEl.querySelector('#addTestAcTitleWrap');
-  const acTitleInp = addTestModalEl.querySelector('#addTestAcTitle');
-  const acStatePill = addTestModalEl.querySelector('#addTestAcStatePill');
-  const serialBadge = addTestModalEl.querySelector('#addTestSerialBadge');
-  const sigPrefix = addTestModalEl.querySelector('#addTestSigPrefix');
-  const prevBox = addTestModalEl.querySelector('#addTestPreview');
-  const errBox = addTestModalEl.querySelector('#addTestErr');
-  const confirmBtn = addTestModalEl.querySelector('#addTestConfirmBtn');
-
-  if (sel) sel.value = existingAc ? String(acNum) : '__new__';
-  if (numInp && document.activeElement !== numInp) numInp.value = String(acNum);
-
-  acTitleWrap?.classList.toggle('hidden', !addDlg.isNewAc);
-  if (acStatePill) {
-    acStatePill.textContent = existingAc
-      ? `Existente${existingAc.title ? ': ' + existingAc.title : ''}`
-      : 'Nuevo AC';
-    acStatePill.className = `pill ${existingAc ? 'pill-ok' : 'pill-info'}`;
-  }
-  if (acTitleInp && document.activeElement !== acTitleInp && existingAc) {
-    acTitleInp.value = '';
-  }
-
-  if (serialBadge) serialBadge.textContent = nextInfo.labelId;
-  if (sigPrefix) sigPrefix.textContent = nextInfo.prefix;
+  if (serialBadge) serialBadge.textContent = nextInfo ? nextInfo.labelId : '—';
+  if (sigPrefix) sigPrefix.textContent = nextInfo ? nextInfo.prefix : 'test_';
 
   let errorMsg = '';
   const titulo = addDlg.titulo.trim();
   const rutaImpl = addDlg.rutaImpl.trim();
-  if (!titulo) {
+  if (!existingAc) {
+    errorMsg = 'Primero debes definir al menos un criterio de aceptación en la sección "Criterios de Aceptación".';
+  } else if (!titulo) {
     errorMsg = 'Ingresa un título descriptivo para el caso de prueba.';
   } else if (!cleanSuffix || !/^[a-z0-9_]+$/.test(cleanSuffix)) {
     errorMsg = 'Ingresa un sufijo válido para la firma (solo letras, números y guion bajo).';
   } else if (addDlg.existingNames.has(fullTestName.toLowerCase())) {
     errorMsg = `Ya existe un test con la firma "${fullTestName}".`;
   } else if (!rutaImpl || !rutaImpl.endsWith('.py')) {
-    errorMsg = 'Indica una ruta de archivo .py válida (ej. tests/test_us01.py).';
-  }
-
-  if (prevBox) {
-    const acDesc = existingAc
-      ? `${existingAc.label}${existingAc.title ? ': ' + existingAc.title : ''}`
-      : `AC${acNum}${addDlg.acTitle.trim() ? ': ' + addDlg.acTitle.trim() : ''} (se creará en .md)`;
-    prevBox.innerHTML = `
-      <div><b>Criterio:</b> ${escapeHtml(acDesc)} · <b>ID asignado:</b> <code>${escapeHtml(nextInfo.labelId)}</code></div>
-      <div><b>Firma Python:</b> <code>${escapeHtml(fullTestName || nextInfo.prefix + '...')}</code></div>
-      <div><b>Archivo .py:</b> <code>${escapeHtml(rutaImpl || '—')}</code>${addDlg.usMarker.trim() ? ` · <b>Marker:</b> <code>@pytest.mark.${escapeHtml(addDlg.usMarker.trim())}</code>` : ''}</div>
-      <div class="add-form-hint">Estos datos y la plantilla mínima del test quedan protegidos al guardar el .md y el .py.</div>
-    `;
+    errorMsg = 'No hay una ruta de implementación .py definida para la historia de usuario.';
   }
 
   if (errBox) {
-    const showErr = Boolean(errorMsg) && (Boolean(titulo) || Boolean(addDlg.suffix));
+    const showErr = Boolean(errorMsg) && (!existingAc || Boolean(titulo) || Boolean(addDlg.suffix));
     errBox.textContent = showErr ? errorMsg : '';
     errBox.classList.toggle('hidden', !showErr);
   }
@@ -1740,87 +1880,59 @@ function syncAddTestModalUI() {
 function ensureAddTestModalEl() {
   if (addTestModalEl) return addTestModalEl;
 
-  addTestModalEl = document.createElement('div');
-  addTestModalEl.id = 'addTestModal';
-  addTestModalEl.className = 'exp-backdrop hidden';
-  addTestModalEl.setAttribute('role', 'dialog');
-  addTestModalEl.setAttribute('aria-modal', 'true');
-  addTestModalEl.setAttribute('aria-labelledby', 'addTestDlgTitle');
+  addTestModalEl = createModal(null, {
+    id: 'addTestModal',
+    theme: 'light',
+    heading: '➕ Añadir nuevo test',
+    initialFocus: '#addTestTitle',
+    onClose: () => {
+      addDlg.onConfirm = null;
+    }
+  });
 
   addTestModalEl.innerHTML = `
-    <div class="exp-dialog card">
-      <div class="exp-head">
-        <h3 id="addTestDlgTitle" class="exp-title">➕ Añadir nuevo test</h3>
-        ${renderButton({ label: '✕', variant: 'ghost', size: 'xs', title: 'Cerrar (Esc)', dataset: { addAction: 'close' } })}
-      </div>
-
-      <form id="addTestForm" class="exp-body" novalidate>
-        <div class="add-form-grid">
-          <div class="add-form-field">
-            <label for="addTestAcSelect">Criterio de aceptación</label>
-            <select id="addTestAcSelect"></select>
-          </div>
-
-          <div class="add-form-field">
-            <label for="addTestAcNum">
-              <span>N° de AC</span>
-              <span id="addTestAcStatePill" class="pill pill-info">Nuevo AC</span>
-            </label>
-            <input type="number" id="addTestAcNum" min="1" step="1" required>
-          </div>
-
-          <div id="addTestAcTitleWrap" class="add-form-field add-form-wide hidden">
-            <label for="addTestAcTitle">Título del nuevo criterio de aceptación (opcional)</label>
-            <input type="text" id="addTestAcTitle" placeholder="ej: Validación de permisos en sala">
-          </div>
-
-          <div class="add-form-field add-form-wide">
-            <label for="addTestTitle">
-              <span>Título del caso de prueba</span>
-              <span id="addTestSerialBadge" class="pill pill-tag ml-auto">AC1-001</span>
-            </label>
-            <input type="text" id="addTestTitle" placeholder="ej: Rechazar grabación sin permisos (Caso Borde)" required autocomplete="off">
-          </div>
-
-          <div class="add-form-field add-form-wide">
-            <label for="addTestSuffix">Nombre en la firma del test (serie automática)</label>
-            <div class="add-sig-wrap">
-              <span id="addTestSigPrefix" class="add-sig-prefix">test_ac1_001_</span>
-              <input type="text" id="addTestSuffix" placeholder="rechazar_grabacion_sin_permisos" required autocomplete="off" spellcheck="false">
-            </div>
-            <div class="add-form-hint">Se genera automáticamente desde el título; puedes ajustarlo en formato <code>snake_case</code>.</div>
-          </div>
-
-          <div class="add-form-field">
-            <label for="addTestPyPath">Archivo .py de implementación</label>
-            <input type="text" id="addTestPyPath" list="addTestPyPathsList" placeholder="ej: tests/test_us01.py" required autocomplete="off" spellcheck="false">
-            <datalist id="addTestPyPathsList"></datalist>
-          </div>
-
-          <div class="add-form-field">
-            <label for="addTestUsMarker">Marker pytest (opcional)</label>
-            <input type="text" id="addTestUsMarker" placeholder="ej: us01" autocomplete="off" spellcheck="false">
-          </div>
+    <form id="addTestForm" class="add-form" novalidate>
+      <div class="add-form-grid">
+        <div class="add-form-field add-form-wide">
+          <label for="addTestAcSelect">Criterio de aceptación</label>
+          <select id="addTestAcSelect"></select>
         </div>
 
-        <div id="addTestPreview" class="add-preview-box"></div>
-        <div id="addTestErr" class="add-form-err hidden"></div>
-      </form>
+        <div class="add-form-field add-form-wide">
+          <label for="addTestTitle">
+            <span>Título del caso de prueba</span>
+            <span id="addTestSerialBadge" class="pill pill-tag ml-auto">AC1-001</span>
+          </label>
+          <input type="text" id="addTestTitle" required autocomplete="off">
+        </div>
 
-      <div class="exp-foot">
-        <span class="exp-count">Se añadirá plantilla mínima en .md y .py</span>
-        <div class="row ml-auto">
-          ${renderButton({ label: 'Cancelar', variant: 'ghost', size: 'sm', dataset: { addAction: 'close' } })}
-          ${renderButton({ id: 'addTestConfirmBtn', label: '➕ Crear test', variant: 'primary', size: 'sm', dataset: { addAction: 'confirm' } })}
+        <div class="add-form-field add-form-wide">
+          <label for="addTestSuffix">Nombre en la firma del test</label>
+          <div class="add-sig-wrap">
+            <span id="addTestSigPrefix" class="add-sig-prefix">test_ac1_001_</span>
+            <input type="text" id="addTestSuffix" required autocomplete="off" spellcheck="false">
+          </div>
         </div>
       </div>
+
+      <div id="addTestErr" class="add-form-err hidden"></div>
+    </form>
+
+    <div class="row" slot="footer">
+      ${renderButton({ label: 'Cancelar', variant: 'ghost', size: 'sm', dataset: { modalClose: '' } })}
+      ${renderButton({ id: 'addTestConfirmBtn', label: '➕ Crear test', variant: 'primary', size: 'sm', dataset: { addAction: 'confirm' } })}
     </div>
   `;
 
   document.body.appendChild(addTestModalEl);
 
   const submitDialog = () => {
-    const acNum = Math.max(1, parseInt(addDlg.acNum, 10) || 1);
+    const existingAc = addDlg.acs.find(a => a.num === addDlg.acNum) || null;
+    if (!existingAc) {
+      syncAddTestModalUI();
+      return;
+    }
+    const acNum = existingAc.num;
     const nextInfo = calcularSiguienteSerieAc(acNum, state.report.data, state.md.raw);
     const cleanSuffix = addDlg.suffix
       .toLowerCase()
@@ -1842,23 +1954,18 @@ function ensureAddTestModalEl() {
       labelId: nextInfo.labelId,
       acNum,
       serial: nextInfo.serial,
-      isNewAc: addDlg.isNewAc,
-      acTitle: addDlg.isNewAc ? addDlg.acTitle.trim() : '',
       titulo,
       testName,
       rutaImpl,
       usMarker
     };
-    closeAddTestDialog();
+    addTestModalEl.close('confirm');
     cb?.(payload);
   };
 
   addTestModalEl.addEventListener('click', e => {
-    if (e.target === addTestModalEl) return closeAddTestDialog();
     const btn = e.target.closest('[data-add-action]');
-    if (!btn) return;
-    if (btn.dataset.addAction === 'close') closeAddTestDialog();
-    else if (btn.dataset.addAction === 'confirm') submitDialog();
+    if (btn?.dataset.addAction === 'confirm') submitDialog();
   });
 
   addTestModalEl.querySelector('#addTestForm').addEventListener('submit', e => {
@@ -1867,27 +1974,7 @@ function ensureAddTestModalEl() {
   });
 
   addTestModalEl.querySelector('#addTestAcSelect').addEventListener('change', e => {
-    const val = e.target.value;
-    if (val === '__new__') {
-      const maxNum = addDlg.acs.reduce((m, a) => Math.max(m, a.num), 0);
-      addDlg.acNum = maxNum + 1;
-      addDlg.acTitle = '';
-      addTestModalEl.querySelector('#addTestAcNum').value = String(addDlg.acNum);
-      addTestModalEl.querySelector('#addTestAcTitle').value = '';
-    } else {
-      addDlg.acNum = Number(val) || 1;
-      addTestModalEl.querySelector('#addTestAcNum').value = String(addDlg.acNum);
-    }
-    syncAddTestModalUI();
-  });
-
-  addTestModalEl.querySelector('#addTestAcNum').addEventListener('input', e => {
-    addDlg.acNum = Math.max(1, parseInt(e.target.value, 10) || 1);
-    syncAddTestModalUI();
-  });
-
-  addTestModalEl.querySelector('#addTestAcTitle').addEventListener('input', e => {
-    addDlg.acTitle = e.target.value;
+    addDlg.acNum = Number(e.target.value) || null;
     syncAddTestModalUI();
   });
 
@@ -1906,28 +1993,11 @@ function ensureAddTestModalEl() {
     syncAddTestModalUI();
   });
 
-  addTestModalEl.querySelector('#addTestPyPath').addEventListener('input', e => {
-    addDlg.rutaImpl = e.target.value;
-    syncAddTestModalUI();
-  });
-
-  addTestModalEl.querySelector('#addTestUsMarker').addEventListener('input', e => {
-    addDlg.usMarker = e.target.value;
-    syncAddTestModalUI();
-  });
-
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && addDlg.open) {
-      e.preventDefault();
-      closeAddTestDialog();
-    }
-  });
-
   return addTestModalEl;
 }
 
 /**
- * Abre el modal para añadir un nuevo test al par activo (en un AC existente o nuevo).
+ * Abre el modal para añadir un nuevo test al par activo sobre un AC existente.
  * @param {{ usHint?: string }} opts
  * @param {(spec: object) => void} onConfirm
  */
@@ -1935,17 +2005,21 @@ export function openAddTestDialog({ usHint = '' } = {}, onConfirm) {
   if (!state.pairs.activeKey) return;
   getWorkspaceCtrl()?.closeSheetMenu();
 
+  const acs = listarCriteriosAceptacion(state.report.data, state.md.raw);
+  if (!acs.length) {
+    showToast('Primero define al menos un criterio de aceptación en "Historia de Usuario y Criterios".', 'warn');
+    seleccionarTest('story');
+    return;
+  }
+
   ensureAddTestModalEl();
-  addDlg.open = true;
-  addDlg.acs = listarCriteriosAceptacion(state.report.data, state.md.raw);
-  addDlg.acNum = addDlg.acs.length ? addDlg.acs[addDlg.acs.length - 1].num : 1;
-  addDlg.acTitle = '';
+  addDlg.acs = acs;
+  addDlg.acNum = acs[acs.length - 1].num;
   addDlg.titulo = '';
   addDlg.suffix = '';
   addDlg.suffixManual = false;
   addDlg.rutaImpl = defaultPyPathForPair();
-  addDlg.usMarker = usHint || '';
-  addDlg.existingPaths = collectKnownPyPaths();
+  addDlg.usMarker = usHint || inferUsMarker() || '';
   addDlg.existingNames = new Set([
     ...(state.report.data?.tests || []).map(t => t.name.replace(/\[.*\]$/, '').toLowerCase()),
     ...[...state.registry.tests.values()].map(s => String(s.testName || '').toLowerCase())
@@ -1953,21 +2027,281 @@ export function openAddTestDialog({ usHint = '' } = {}, onConfirm) {
   addDlg.onConfirm = onConfirm;
 
   const sel = addTestModalEl.querySelector('#addTestAcSelect');
-  sel.innerHTML =
-    addDlg.acs.map(a => `<option value="${a.num}">${escapeHtml(a.label)}${a.title ? ' — ' + escapeHtml(a.title) : ''}</option>`).join('') +
-    `<option value="__new__">➕ Nuevo criterio de aceptación...</option>`;
-
-  addTestModalEl.querySelector('#addTestAcNum').value = String(addDlg.acNum);
-  addTestModalEl.querySelector('#addTestAcTitle').value = '';
-  addTestModalEl.querySelector('#addTestTitle').value = '';
-  addTestModalEl.querySelector('#addTestSuffix').value = '';
-  addTestModalEl.querySelector('#addTestPyPath').value = addDlg.rutaImpl;
-  addTestModalEl.querySelector('#addTestUsMarker').value = addDlg.usMarker;
-  addTestModalEl.querySelector('#addTestPyPathsList').innerHTML = addDlg.existingPaths
-    .map(p => `<option value="${escapeHtml(p)}"></option>`)
+  sel.innerHTML = addDlg.acs
+    .map(a => {
+      const summary = a.name || a.description || '';
+      return `<option value="${a.num}">${escapeHtml(a.label)}${summary ? ' — ' + escapeHtml(summary) : ''}</option>`;
+    })
     .join('');
 
+  addTestModalEl.querySelector('#addTestTitle').value = '';
+  addTestModalEl.querySelector('#addTestSuffix').value = '';
+
   syncAddTestModalUI();
-  addTestModalEl.classList.remove('hidden');
-  requestAnimationFrame(() => addTestModalEl.querySelector('#addTestTitle')?.focus());
+  addTestModalEl.show();
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 11 · Modal de creación de nueva Historia de Usuario (.md + .py)
+ * ══════════════════════════════════════════════════════════════════════ */
+
+let createStoryModalEl = null;
+
+const storyDlg = {
+  storyNum: '1',
+  storyName: '',
+  mdDir: 'docs/tests',
+  pyDir: 'tests',
+  touched: { num: false, name: false, dir: false },
+  submitted: false,
+  projectRootPath: '',
+  canPickDir: false,
+  projectDirs: [],
+  existingNums: new Map(),
+  existingMdPaths: new Set(),
+  existingPyPaths: new Set(),
+  onPickDir: null,
+  onConfirm: null
+};
+
+function validateCreateStoryState() {
+  const spec = buildNewStorySpec({
+    storyNum: storyDlg.storyNum,
+    storyName: storyDlg.storyName,
+    mdDir: storyDlg.mdDir,
+    pyDir: storyDlg.pyDir,
+    projectRootPath: storyDlg.projectRootPath
+  });
+
+  let error = '';
+  let errorField = '';
+  if (!spec.num) {
+    error = spec.error;
+    errorField = 'num';
+  } else if (storyDlg.existingNums.has(spec.num)) {
+    error = `Ya existe una historia con el número ${spec.usCode} (${storyDlg.existingNums.get(spec.num)}). Elige otro número.`;
+    errorField = 'num';
+  } else if (spec.error) {
+    error = spec.error;
+    errorField = spec.error.startsWith('Ruta ') ? 'dir' : 'name';
+  } else if (storyDlg.existingMdPaths.has(spec.mdRelPath.toLowerCase())) {
+    error = `Ya existe el archivo .md "${spec.mdRelPath}".`;
+    errorField = 'name';
+  } else if (storyDlg.existingPyPaths.has(spec.pyRelPath.toLowerCase())) {
+    error = `Ya existe el archivo .py "${spec.pyRelPath}".`;
+    errorField = 'name';
+  }
+
+  return { spec, error, errorField };
+}
+
+function syncCreateStoryModalUI() {
+  if (!createStoryModalEl) return;
+
+  const { spec, error, errorField } = validateCreateStoryState();
+  const codeBadge = createStoryModalEl.querySelector('#createStoryCodeBadge');
+  const mdFileLbl = createStoryModalEl.querySelector('#createStoryMdFile');
+  const pyFileLbl = createStoryModalEl.querySelector('#createStoryPyFile');
+  const errBox = createStoryModalEl.querySelector('#createStoryErr');
+  const confirmBtn = createStoryModalEl.querySelector('#createStoryConfirmBtn');
+
+  if (codeBadge) codeBadge.textContent = spec.num ? spec.usCode : 'US-??';
+  if (mdFileLbl) {
+    mdFileLbl.textContent = spec.mdRelPath || '';
+    mdFileLbl.classList.toggle('hidden', !spec.mdRelPath);
+  }
+  if (pyFileLbl) {
+    pyFileLbl.textContent = spec.pyRelPath || '';
+    pyFileLbl.classList.toggle('hidden', !spec.pyRelPath);
+  }
+
+  if (errBox) {
+    const showErr = Boolean(error) && (storyDlg.submitted || Boolean(storyDlg.touched[errorField]));
+    errBox.textContent = showErr ? error : '';
+    errBox.classList.toggle('hidden', !showErr);
+  }
+  if (confirmBtn) confirmBtn.disabled = Boolean(error);
+}
+
+function ensureCreateStoryModalEl() {
+  if (createStoryModalEl) return createStoryModalEl;
+
+  createStoryModalEl = createModal(null, {
+    id: 'createStoryModal',
+    theme: 'light',
+    heading: '➕ Nueva historia de usuario',
+    initialFocus: '#createStoryName',
+    onClose: () => {
+      storyDlg.onConfirm = null;
+      storyDlg.onPickDir = null;
+    }
+  });
+
+  createStoryModalEl.innerHTML = `
+    <form id="createStoryForm" class="add-form" novalidate>
+      <div class="add-form-grid">
+        <div class="add-form-field">
+          <label for="createStoryNum">
+            <span>N° de Historia</span>
+            <span id="createStoryCodeBadge" class="pill pill-info ml-auto">US-01</span>
+          </label>
+          <input type="number" id="createStoryNum" min="1" max="999" step="1" required>
+        </div>
+
+        <div class="add-form-field">
+          <label for="createStoryName">Nombre de la historia</label>
+          <input type="text" id="createStoryName" maxlength="100" required autocomplete="off">
+        </div>
+
+        <div class="add-form-field add-form-wide">
+          <label for="createStoryMdDir">Carpeta .md</label>
+          <div class="add-path-row">
+            <input type="text" id="createStoryMdDir" list="createStoryDirsList" placeholder="Raíz del proyecto" autocomplete="off" spellcheck="false">
+            ${renderButton({ id: 'btnPickMdDir', label: '📂', size: 'sm', title: 'Elegir carpeta', dataset: { storyPick: 'md' } })}
+          </div>
+          <div id="createStoryMdFile" class="add-path-file hidden"></div>
+        </div>
+
+        <div class="add-form-field add-form-wide">
+          <label for="createStoryPyDir">Carpeta .py</label>
+          <div class="add-path-row">
+            <input type="text" id="createStoryPyDir" list="createStoryDirsList" placeholder="Raíz del proyecto" autocomplete="off" spellcheck="false">
+            ${renderButton({ id: 'btnPickPyDir', label: '📂', size: 'sm', title: 'Elegir carpeta', dataset: { storyPick: 'py' } })}
+          </div>
+          <div id="createStoryPyFile" class="add-path-file hidden"></div>
+        </div>
+      </div>
+
+      <datalist id="createStoryDirsList"></datalist>
+
+      <div id="createStoryErr" class="add-form-err hidden"></div>
+    </form>
+
+    <div class="row" slot="footer">
+      ${renderButton({ label: 'Cancelar', variant: 'ghost', size: 'sm', dataset: { modalClose: '' } })}
+      ${renderButton({ id: 'createStoryConfirmBtn', label: '➕ Crear historia', variant: 'primary', size: 'sm', dataset: { storyAction: 'confirm' } })}
+    </div>
+  `;
+
+  document.body.appendChild(createStoryModalEl);
+
+  const submitDialog = () => {
+    storyDlg.submitted = true;
+    const { spec, error } = validateCreateStoryState();
+    if (error || !spec.ok) {
+      syncCreateStoryModalUI();
+      return;
+    }
+    const cb = storyDlg.onConfirm;
+    createStoryModalEl.close('confirm');
+    cb?.(spec);
+  };
+
+  createStoryModalEl.addEventListener('click', async e => {
+    const pickBtn = e.target.closest('[data-story-pick]');
+    if (pickBtn && typeof storyDlg.onPickDir === 'function') {
+      const target = pickBtn.dataset.storyPick;
+      const curDir = target === 'md' ? storyDlg.mdDir : storyDlg.pyDir;
+      const res = await storyDlg.onPickDir(curDir);
+      if (res?.ok) {
+        if (target === 'md') {
+          storyDlg.mdDir = res.relDir;
+          createStoryModalEl.querySelector('#createStoryMdDir').value = res.relDir;
+        } else {
+          storyDlg.pyDir = res.relDir;
+          createStoryModalEl.querySelector('#createStoryPyDir').value = res.relDir;
+        }
+        storyDlg.touched.dir = true;
+        syncCreateStoryModalUI();
+      } else if (res?.outside) {
+        showToast(res.error || 'La carpeta debe estar dentro del proyecto.', 'warn');
+      }
+      return;
+    }
+
+    const btn = e.target.closest('[data-story-action]');
+    if (btn?.dataset.storyAction === 'confirm') submitDialog();
+  });
+
+  createStoryModalEl.querySelector('#createStoryForm').addEventListener('submit', e => {
+    e.preventDefault();
+    submitDialog();
+  });
+
+  createStoryModalEl.querySelector('#createStoryNum').addEventListener('input', e => {
+    storyDlg.storyNum = e.target.value;
+    storyDlg.touched.num = true;
+    syncCreateStoryModalUI();
+  });
+
+  createStoryModalEl.querySelector('#createStoryName').addEventListener('input', e => {
+    storyDlg.storyName = e.target.value;
+    storyDlg.touched.name = true;
+    syncCreateStoryModalUI();
+  });
+
+  createStoryModalEl.querySelector('#createStoryMdDir').addEventListener('input', e => {
+    storyDlg.mdDir = e.target.value;
+    storyDlg.touched.dir = true;
+    syncCreateStoryModalUI();
+  });
+
+  createStoryModalEl.querySelector('#createStoryPyDir').addEventListener('input', e => {
+    storyDlg.pyDir = e.target.value;
+    storyDlg.touched.dir = true;
+    syncCreateStoryModalUI();
+  });
+
+  return createStoryModalEl;
+}
+
+/**
+ * Abre el modal para crear una nueva Historia de Usuario (.md plantilla + .py derivado).
+ * @param {{ projectRootPath?: string, canPickDir?: boolean, projectDirs?: string[], onPickDir?: (curDir: string) => Promise<object> }} opts
+ * @param {(spec: object) => void} onConfirm
+ */
+export function openCreateStoryDialog(
+  { projectRootPath = '', canPickDir = false, projectDirs = [], onPickDir = null } = {},
+  onConfirm
+) {
+  getWorkspaceCtrl()?.closeSheetMenu();
+
+  const defaults = suggestNextStoryDefaults(
+    getProjectPairs(),
+    getProjectMdFiles(),
+    getProjectPyFiles(),
+    projectDirs
+  );
+
+  ensureCreateStoryModalEl();
+  storyDlg.storyNum = String(defaults.nextNum);
+  storyDlg.storyName = '';
+  storyDlg.mdDir = defaults.defaultMdDir;
+  storyDlg.pyDir = defaults.defaultPyDir;
+  storyDlg.touched = { num: false, name: false, dir: false };
+  storyDlg.submitted = false;
+  storyDlg.projectRootPath = projectRootPath || '';
+  storyDlg.canPickDir = Boolean(canPickDir && typeof onPickDir === 'function');
+  storyDlg.projectDirs = [...new Set(['', defaults.defaultMdDir, defaults.defaultPyDir, ...(projectDirs || [])])]
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  storyDlg.existingNums = defaults.existingNums;
+  storyDlg.existingMdPaths = defaults.existingMdPaths;
+  storyDlg.existingPyPaths = defaults.existingPyPaths;
+  storyDlg.onPickDir = onPickDir;
+  storyDlg.onConfirm = onConfirm;
+
+  createStoryModalEl.querySelector('#createStoryNum').value = storyDlg.storyNum;
+  createStoryModalEl.querySelector('#createStoryName').value = '';
+  createStoryModalEl.querySelector('#createStoryMdDir').value = storyDlg.mdDir;
+  createStoryModalEl.querySelector('#createStoryPyDir').value = storyDlg.pyDir;
+  createStoryModalEl.querySelector('#createStoryDirsList').innerHTML = storyDlg.projectDirs
+    .filter(Boolean)
+    .map(d => `<option value="${escapeHtml(d)}"></option>`)
+    .join('');
+
+  createStoryModalEl.querySelector('#btnPickMdDir')?.setVisible(storyDlg.canPickDir);
+  createStoryModalEl.querySelector('#btnPickPyDir')?.setVisible(storyDlg.canPickDir);
+
+  syncCreateStoryModalUI();
+  createStoryModalEl.show();
 }

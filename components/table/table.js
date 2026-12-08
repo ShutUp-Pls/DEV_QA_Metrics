@@ -1,4 +1,6 @@
-// Cabecera e imports de components/table/table.js
+// components/table/table.js — COMPONENTE NIVEL 1: tabla configurable (<qa-table>).
+// Hereda <qa-button> (Nivel 0).
+
 import {
   escapeHtml,
   createStyleManager,
@@ -87,7 +89,7 @@ function renderCellHtml(
         `<textarea class="tbl-editor-area" placeholder="${escapeHtml(ed.placeholder || '')}">${escapeHtml(ed.value ?? '')}</textarea>` +
         `<div class="tbl-editor-actions">` +
           renderButton({ label: saveLbl, variant: 'primary', size: 'xs', theme, dataset: { tblEditorAction: 'save' } }) +
-          renderButton({ label: cancelLbl, variant: 'ghost', size: 'xs', theme, dataset: { tblEditorAction: 'cancel' } }) +
+          renderButton({ label: cancelLbl, variant: 'default', size: 'xs', theme, className: 'tbl-editor-cancel', dataset: { tblEditorAction: 'cancel' } }) +
         `</div>` +
       `</div>`;
   } else if (cell.html !== undefined) {
@@ -109,8 +111,6 @@ export class QaTable extends HTMLElement {
 
   constructor() {
     super();
-    this._usingJsData = false;
-    this._observer = null;
     this._selectedRowId = null;
     this._expandedRows = new Set();
     this._config = {
@@ -171,12 +171,12 @@ export class QaTable extends HTMLElement {
     if (name === 'aria-label') return void this._syncAriaLabel();
     if (name === 'variant') {
       this._config.variant = newVal || TABLE_DEFAULTS.variant;
-      this._render();
+      if (this.isConnected) this._render();
       return;
     }
     if (name === 'empty-text') {
       this._config.emptyText = newVal || TABLE_DEFAULTS.emptyText;
-      this._render();
+      if (this.isConnected) this._render();
     }
   }
 
@@ -223,8 +223,6 @@ export class QaTable extends HTMLElement {
   /* ── API pública del elemento ── */
 
   configure(cfg = {}) {
-    this._usingJsData = true;
-
     const variant = cfg.variant || this.getAttribute('variant') || this._config.variant || TABLE_DEFAULTS.variant;
     const collapseState = cfg.collapseState || this._config.collapseState || { sections: {}, inactive: {} };
     collapseState.sections ||= {};
@@ -328,7 +326,7 @@ export class QaTable extends HTMLElement {
     this._table.querySelectorAll('qa-button').forEach(b => { b.theme = t; });
   }
 
-  /* ── Internos: atributos y Light DOM ── */
+  /* ── Internos: atributos ── */
 
   _syncAriaLabel() {
     const lbl = this.getAttribute('aria-label');
@@ -340,7 +338,18 @@ export class QaTable extends HTMLElement {
 
   _render() {
     if (this._config.variant === 'grouped-columns') this._renderGroupedColumns();
-    else this._renderSectioned();
+    else if (this._config.variant === 'sectioned' || this._config.sections.length) this._renderSectioned();
+    else this._renderPlain();
+  }
+
+  _renderPlain() {
+    const { columns, rows, emptyText } = this._config;
+    const theadHtml = this._renderTheadSimple(columns);
+    const colCount = Math.max(1, columns.length);
+    const bodyHtml = rows.length
+      ? rows.map(r => this._renderDataRow(r, columns)).join('')
+      : `<tr><td colspan="${colCount}" class="tbl-empty">${escapeHtml(emptyText)}</td></tr>`;
+    this._table.innerHTML = `${theadHtml}<tbody part="tbody">${bodyHtml}</tbody>`;
   }
 
   _renderTheadSimple(columns) {
@@ -794,21 +803,27 @@ export class QaTable extends HTMLElement {
     const secRow = e.target.closest('tr.tbl-sec-row[data-tbl-sec]');
     if (secRow && this._table.contains(secRow)) {
       e.preventDefault();
-      this._toggleSection(secRow.dataset.tblSec, false);
+      const id = secRow.dataset.tblSec;
+      this._toggleSection(id, false);
+      this._table.querySelector(`tr.tbl-sec-row[data-tbl-sec="${CSS.escape(id)}"]`)?.focus();
       return;
     }
 
     const subRow = e.target.closest('tr.tbl-subsec-row[data-tbl-subsec]');
     if (subRow && this._table.contains(subRow)) {
       e.preventDefault();
-      this._toggleInactive(subRow.dataset.tblSubsec);
+      const id = subRow.dataset.tblSubsec;
+      this._toggleInactive(id);
+      this._table.querySelector(`tr.tbl-subsec-row[data-tbl-subsec="${CSS.escape(id)}"]`)?.focus();
       return;
     }
 
     const grpTh = e.target.closest('th[data-tbl-colgrp]');
     if (grpTh && this._table.contains(grpTh) && !e.target.closest('[data-tbl-colgrp-sub]')) {
       e.preventDefault();
-      this._toggleSection(grpTh.dataset.tblColgrp, true);
+      const id = grpTh.dataset.tblColgrp;
+      this._toggleSection(id, true);
+      this._table.querySelector(`th[data-tbl-colgrp="${CSS.escape(id)}"]`)?.focus();
     }
   }
 }
@@ -817,7 +832,6 @@ if (!customElements.get(TAG_NAME)) {
   customElements.define(TAG_NAME, QaTable);
 }
 
-// Fábrica createTable simplificada
 export function createTable(target = null, cfg = {}) {
   const {
     onRowClick = null,

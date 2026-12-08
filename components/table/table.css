@@ -16,7 +16,7 @@
   --_tbl-badge-bd: 1px solid #bbb; --_tbl-badge-r: 3px; --_tbl-badge-bg: #eee; --_tbl-badge-col: inherit;
   --_tbl-chev-col: inherit; --_tbl-ed-bd: #999; --_tbl-ed-focus: #999;
 }
-:host([hidden]) { display: none !important; }
+:host([hidden]), :host(.hidden) { display: none !important; }
 :host([density="compact"]) { --_font-size: 0.74rem; --_cell-pad: 0.34rem 0.45rem; }
 :host([density="comfortable"]) { --_font-size: 0.86rem; --_cell-pad: 0.6rem 0.8rem; }
 
@@ -125,3 +125,4 @@ tr.desc-row td { padding: 0.55rem 0.8rem; font-style: italic; white-space: pre-w
 .tbl-editor-area { width: 100%; min-height: 64px; padding: 0.45rem 0.55rem; font-family: inherit; font-size: 0.78rem; line-height: 1.45; color: var(--tbl-color, var(--_tbl-color)); background: var(--tbl-bg, var(--_tbl-bg)); border: 1px solid var(--_tbl-ed-bd); border-radius: var(--_tbl-ed-r); resize: vertical; }
 .tbl-editor-area:focus { outline: 0; border-color: var(--_tbl-ed-focus); }
 .tbl-editor-actions { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+.tbl-editor-cancel { --btn-border-width: 0; --btn-border: transparent; }

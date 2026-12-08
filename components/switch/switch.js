@@ -10,12 +10,13 @@ import {
 
 const TAG_NAME = 'qa-switch';
 const CSS_URL = new URL('./switch.css', import.meta.url).href;
+const controllers = new WeakMap();
 
-const normalizeOptions = (list = []) => list.map(o => ({
-  value: String(o.value ?? ''),
-  label: String(o.label ?? o.value ?? ''),
-  title: String(o.title ?? ''),
-  disabled: Boolean(o.disabled)
+const normalizeOptions = (list = []) => (Array.isArray(list) ? list : []).map(o => ({
+  value: String(o?.value ?? ''),
+  label: String(o?.label ?? o?.value ?? ''),
+  title: String(o?.title ?? ''),
+  disabled: Boolean(o?.disabled)
 }));
 
 export class QaSwitch extends HTMLElement {
@@ -74,7 +75,7 @@ export class QaSwitch extends HTMLElement {
 
   get size() { return this.getAttribute('size') || 'md'; }
   set size(val) {
-    if (val) this.setAttribute('size', val);
+    if (val && val !== 'md') this.setAttribute('size', val);
     else this.removeAttribute('size');
   }
 
@@ -244,7 +245,7 @@ export function createSegmentedSwitch(target = null, {
 } = {}) {
   const sw = setupFactory(target, TAG_NAME, {
     change: onChange ? e => onChange(e.detail.value, e.detail.prev) : null
-  });
+  }, controllers);
   if (!sw) return null;
 
   if (Array.isArray(options) && options.length) sw.setOptions(options);

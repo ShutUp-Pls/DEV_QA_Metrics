@@ -7,7 +7,6 @@ import { descargarBlob } from '../components/index.js';
  * 2 · Utilidades y constantes genéricas de rutas
  * ══════════════════════════════════════════════════════════════════════ */
 
-export const PAIR_RE = /^([a-z0-9]+-us-\d+)\.(csv|md)$/i;
 export const SKIP_DIRS = new Set([
   '.git', 'node_modules', '.venv', 'venv', '__pycache__',
   '.pytest_cache', 'dist', 'build', '.mypy_cache', '.tox', 'migrations'
@@ -116,6 +115,17 @@ export class ServerDirHandle {
     const data = await resp.json();
     if (!resp.ok || !data.ok || !data.exists) throw new Error(`No existe el archivo: ${name}`);
     return new ServerFileHandle(data.path, data.name);
+  }
+
+  async removeEntry(name) {
+    const target = joinFsPath(this.fullPath, name);
+    const resp = await fetch('/api/fs/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: target })
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || `No se pudo eliminar: ${name}`);
   }
 }
 

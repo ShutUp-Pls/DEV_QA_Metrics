@@ -1,4 +1,6 @@
-// Cabecera e imports de components/editor/editor.js
+// components/editor/editor.js — COMPONENTE NIVEL 1: editor de texto/código (<qa-editor>).
+// Hereda <qa-switch> y <qa-button> (Nivel 0).
+
 import {
   createStyleManager,
   setupFactory,
@@ -22,6 +24,7 @@ export class QaEditor extends HTMLElement {
   constructor() {
     super();
     this._searchOpen = false;
+    this._gutterSig = '';
     this._state = {
       hasDocument: false,
       fileTitle: 'Sin archivo cargado',
@@ -203,7 +206,6 @@ export class QaEditor extends HTMLElement {
     this._gutter.scrollTop = val;
   }
 
-  // En components/editor/editor.js — añadir junto a hasFocus()
   focus(options) {
     if (this._state.hasDocument) this._ta.focus(options);
   }
@@ -282,6 +284,10 @@ export class QaEditor extends HTMLElement {
 
   /* ── Internos ── */
 
+  _onDestroy() {
+    this._modeSwitch?.destroy?.();
+  }
+
   _syncTheme() {
     const t = this.theme;
     this._styles.setTheme(t);
@@ -316,6 +322,10 @@ export class QaEditor extends HTMLElement {
 
   _renderGutter(lineCount, offset) {
     const range = this._state.highlightRange;
+    const sig = `${lineCount}|${offset}|${range ? `${range.startLine},${range.defLine},${range.endLine}` : ''}`;
+    if (sig === this._gutterSig) return;
+    this._gutterSig = sig;
+
     const html = [];
     for (let i = 0; i < lineCount; i++) {
       const absIdx = offset + i;
@@ -375,7 +385,6 @@ export class QaEditor extends HTMLElement {
     this._emit('editor-input', { value: normalized });
   }
 
-  // En components/editor/editor.js — método _updateCursorStatus() completo
   _updateCursorStatus() {
     if (!this._state.hasDocument) {
       this._statusLeft.textContent = this._state.emptyStatus;

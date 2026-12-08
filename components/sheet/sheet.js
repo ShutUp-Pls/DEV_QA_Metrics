@@ -1,5 +1,5 @@
 // components/sheet/sheet.js — COMPONENTE NIVEL 2: ficha estructurada y editable (<qa-sheet>).
-// Hereda <qa-button> (Nivel 0) y <qa-table> (Nivel 1). 100% agnóstico del estado de la app.
+// Hereda <qa-button> (Nivel 0), <qa-table> y <qa-context-menu> (Nivel 1). 100% agnóstico del estado de la app.
 
 import {
   escapeHtml,
@@ -11,6 +11,7 @@ import {
 } from '../common.js';
 import { renderButton } from '../button/button.js';
 import { createSectionedTable } from '../table/table.js';
+import { createContextMenu } from '../context-menu/context-menu.js';
 
 const TAG_NAME = 'qa-sheet';
 const CSS_URL = new URL('./sheet.css', import.meta.url).href;
@@ -28,19 +29,21 @@ export class QaSheet extends HTMLElement {
       hasData: false,
       emptyText: 'Sin datos para mostrar.',
       fields: [],
+      addField: null,
       notices: [],
       tableSection: null,
       note: null
     };
     this._editingField = null;
+    this._addingField = false;
     this._editingNote = false;
-    this._ctxRowId = null;
-    this._lastOpenEvt = null;
     this._tableCtrl = null;
     this._tableCollapseState = { sections: {}, inactive: {} };
     this._callbacks = {
       onFieldSave: null,
       onFieldToggle: null,
+      onFieldAdd: null,
+      onFieldDelete: null,
       onNoteSave: null,
       onNoteToggle: null,
       onTableToggle: null,
@@ -58,46 +61,56 @@ export class QaSheet extends HTMLElement {
     scroll.className = 'sh-scroll';
     scroll.setAttribute('part', 'scroll');
 
-    const ctxMenu = document.createElement('div');
-    ctxMenu.className = 'sh-ctx-menu hidden';
-    ctxMenu.setAttribute('role', 'menu');
-    ctxMenu.setAttribute('part', 'context-menu');
+    const ctxEl = document.createElement('qa-context-menu');
+    ctxEl.setAttribute('part', 'context-menu');
 
-    root.append(scroll, ctxMenu);
+    root.append(scroll, ctxEl);
     this._scroll = scroll;
-    this._ctxMenu = ctxMenu;
+    this._ctxMenu = createContextMenu(ctxEl, {
+      theme: this.theme,
+      onClose: () => {
+        this._tableCtrl?.setSelectedRow(null);
+      },
+      onToggle: async ({ context: rowId, toggleId, checked }) => {
+        const activeEditorValue = this.hasActiveTableEditor() ? this.getTableEditorValue() : null;
+        const detail = { rowId, toggleId, checked, activeEditorValue };
+        this._emit('sheet-table-toggle', detail);
 
-    this._onDocClick = e => {
-      if (!this._ctxRowId || e === this._lastOpenEvt) return;
-      const path = e.composedPath ? e.composedPath() : [];
-      if (path.includes(this._ctxMenu)) return;
-      this.closeMenu();
-    };
-    this._onDocKeyDown = e => {
-      if (e.key === 'Escape' && this._ctxRowId) this.closeMenu();
-    };
-    this._onWinResize = () => this.closeMenu();
+        let ok = true;
+        try {
+          if (typeof this._callbacks.onTableToggle === 'function') {
+            ok = (await this._callbacks.onTableToggle(detail)) !== false;
+          }
+        } catch (_) {
+          ok = false;
+        }
+
+        if (this._ctxMenu?.open && this._ctxMenu.context === rowId) {
+          const fresh = this._data.tableSection?.contextMenu?.getMenu?.(rowId);
+          if (fresh) this._ctxMenu.setSubtitle(fresh.subtitle || '');
+        }
+        return ok;
+      },
+      onAction: ({ context: rowId, actionId }) => {
+        this._callbacks.onTableAction?.({ rowId, actionId });
+        this._emit('sheet-table-action', { rowId, actionId });
+      }
+    });
 
     this._bindInternalEvents();
   }
 
   connectedCallback() {
-    this._styles.setTheme(this.theme);
-    if (this.hasAttribute('empty-text') && !this._data.emptyText) {
+    this._syncTheme();
+    if (this.hasAttribute('empty-text')) {
       this._data.emptyText = this.getAttribute('empty-text') || '';
     }
-    document.addEventListener('click', this._onDocClick);
-    document.addEventListener('keydown', this._onDocKeyDown);
-    window.addEventListener('resize', this._onWinResize);
     this._render();
   }
 
   disconnectedCallback() {
     this.closeMenu();
     this._destroyTable();
-    document.removeEventListener('click', this._onDocClick);
-    document.removeEventListener('keydown', this._onDocKeyDown);
-    window.removeEventListener('resize', this._onWinResize);
   }
 
   attributeChangedCallback(name, oldVal, newVal) {
@@ -105,7 +118,7 @@ export class QaSheet extends HTMLElement {
     if (name === 'theme') return void this._syncTheme();
     if (name === 'empty-text') {
       this._data.emptyText = newVal || '';
-      if (!this._data.hasData) this._render();
+      if (this.isConnected && !this._data.hasData) this._render();
     }
   }
 
@@ -124,7 +137,7 @@ export class QaSheet extends HTMLElement {
     }
 
     const dataPatch = {};
-    for (const k of ['hasData', 'emptyText', 'fields', 'notices', 'tableSection', 'note']) {
+    for (const k of ['hasData', 'emptyText', 'fields', 'addField', 'notices', 'tableSection', 'note']) {
       if (cfg[k] !== undefined) dataPatch[k] = cfg[k];
     }
     if (Object.keys(dataPatch).length) {
@@ -143,10 +156,16 @@ export class QaSheet extends HTMLElement {
     }
     if (resetEditors) {
       this._editingField = null;
+      this._addingField = false;
       this._editingNote = false;
       this.closeMenu();
-    } else if (this._editingField && !this._data.fields?.some(f => f.id === this._editingField)) {
-      this._editingField = null;
+    } else {
+      if (this._editingField && !this._data.fields?.some(f => f.id === this._editingField)) {
+        this._editingField = null;
+      }
+      if (!this._data.addField) {
+        this._addingField = false;
+      }
     }
     this._render();
     return this;
@@ -157,8 +176,9 @@ export class QaSheet extends HTMLElement {
   }
 
   closeEditors({ rerender = true, resetTable = false } = {}) {
-    const hadOpen = Boolean(this._editingField || this._editingNote);
+    const hadOpen = Boolean(this._editingField || this._addingField || this._editingNote);
     this._editingField = null;
+    this._addingField = false;
     this._editingNote = false;
     if (resetTable) this.resetTableState();
     this.closeMenu();
@@ -166,17 +186,15 @@ export class QaSheet extends HTMLElement {
   }
 
   closeInlineEditors({ rerender = false } = {}) {
-    const hadOpen = Boolean(this._editingField || this._editingNote);
+    const hadOpen = Boolean(this._editingField || this._addingField || this._editingNote);
     this._editingField = null;
+    this._addingField = false;
     this._editingNote = false;
     if (hadOpen && rerender) this._render();
   }
 
   closeMenu() {
-    if (!this._ctxRowId && this._ctxMenu.classList.contains('hidden')) return;
-    this._ctxRowId = null;
-    this._ctxMenu.classList.add('hidden');
-    this._tableCtrl?.setSelectedRow(null);
+    this._ctxMenu?.close('api');
   }
 
   getScrollTop() { return this._scroll.scrollTop || 0; }
@@ -193,7 +211,7 @@ export class QaSheet extends HTMLElement {
   /* ── Internos ── */
 
   _onDestroy() {
-    this.closeMenu();
+    this._ctxMenu?.destroy?.();
     this._destroyTable();
   }
 
@@ -208,6 +226,7 @@ export class QaSheet extends HTMLElement {
     const t = this.theme;
     this._styles.setTheme(t);
     this._scroll.querySelectorAll('qa-button').forEach(b => { b.theme = t; });
+    if (this._ctxMenu) this._ctxMenu.theme = t;
     if (this._tableCtrl) this._tableCtrl.theme = t;
   }
 
@@ -230,24 +249,49 @@ export class QaSheet extends HTMLElement {
     }).join('');
   }
 
-  _renderFieldsHtml(fields = [], theme = 'default') {
-    if (!fields.length) return '';
-    return `<div class="sh-grid">${fields.map(f => {
+  _renderFieldsHtml(fields = [], theme = 'default', addField = null) {
+    if (!fields.length && !addField) return '';
+    const itemsHtml = fields.map(f => {
       const isEditing = this._editingField === f.id;
       const val = String(f.value ?? '');
       const editable = f.editable !== false;
-      const btnHtml = editable
+      const editBtnHtml = editable
         ? renderButton({
             label: isEditing ? 'Cancelar' : '✏️ Editar',
-            variant: isEditing ? 'ghost' : 'default',
+            variant: 'default',
             size: 'xs',
             theme,
+            className: 'sh-edit-btn',
             dataset: { shAction: 'toggle-field', field: f.id }
           })
+        : '';
+      const delBtnHtml = f.deletable && !isEditing
+        ? renderButton({
+            label: f.deleteLabel || '🗑️',
+            variant: 'danger',
+            size: 'xs',
+            theme,
+            disabled: Boolean(f.deleteDisabled),
+            title: f.deleteTitle || 'Eliminar sección',
+            dataset: { shAction: 'delete-field', field: f.id }
+          })
+        : '';
+      const actionsHtml = (editBtnHtml || delBtnHtml)
+        ? `<div class="sh-row">${editBtnHtml}${delBtnHtml}</div>`
+        : '';
+
+      const nameVal = String(f.name ?? '').trim();
+      const baseTitle = f.title || f.id;
+      const headingText = (!isEditing && nameVal) ? `${baseTitle}: ${nameVal}` : baseTitle;
+      const metaHtml = f.meta ? `<span class="sh-item-meta">${escapeHtml(f.meta)}</span>` : '';
+
+      const nameInputHtml = f.nameEditable
+        ? `<input type="text" class="sh-input" data-ref="fieldNameInput" value="${escapeHtml(f.name ?? '')}" placeholder="${escapeHtml(f.namePlaceholder || 'Nombre...')}">`
         : '';
 
       const bodyHtml = isEditing
         ? `<div class="sh-editor">
+            ${nameInputHtml}
             <textarea data-ref="fieldArea" placeholder="${escapeHtml(f.placeholder || '')}">${escapeHtml(val)}</textarea>
             <div class="sh-row sh-editor-actions">
               ${renderButton({
@@ -261,11 +305,67 @@ export class QaSheet extends HTMLElement {
           </div>`
         : `<div class="sh-item-body${val ? '' : ' empty'}">${val ? escapeHtml(val) : escapeHtml(f.emptyText || 'No especificado')}</div>`;
 
-      return `<div class="sh-item">
-        <div class="sh-item-hd"><b>${escapeHtml(f.title || f.id)}</b>${btnHtml}</div>
+      const divHtml = f.divider ? `<div class="sh-group-sep">${escapeHtml(f.divider)}</div>` : '';
+      return `${divHtml}<div class="sh-item">
+        <div class="sh-item-hd"><div class="sh-item-title"><b>${escapeHtml(headingText)}</b>${metaHtml}</div>${actionsHtml}</div>
         ${bodyHtml}
       </div>`;
-    }).join('')}</div>`;
+    }).join('');
+
+    let addHtml = '';
+    if (addField) {
+      if (addField.divider) {
+        addHtml += `<div class="sh-group-sep">${escapeHtml(addField.divider)}</div>`;
+      }
+      const showEmpty = addField.showEmpty !== undefined ? Boolean(addField.showEmpty) : !fields.length;
+      if (showEmpty && !this._addingField && addField.emptyText) {
+        addHtml += `<div class="sh-box empty">${escapeHtml(addField.emptyText)}</div>`;
+      }
+      if (this._addingField) {
+        const addNameHtml = addField.hasName
+          ? `<input type="text" class="sh-input" data-ref="addFieldNameInput" placeholder="${escapeHtml(addField.namePlaceholder || 'Nombre...')}">`
+          : '';
+        addHtml += `<div class="sh-item sh-item-add">
+          <div class="sh-item-hd">
+            <b>${escapeHtml(addField.itemTitle || 'Nueva sección')}</b>
+            ${renderButton({
+              label: 'Cancelar',
+              variant: 'default',
+              size: 'xs',
+              theme,
+              className: 'sh-edit-btn',
+              dataset: { shAction: 'toggle-add-field' }
+            })}
+          </div>
+          <div class="sh-editor">
+            ${addNameHtml}
+            <textarea data-ref="addFieldArea" placeholder="${escapeHtml(addField.placeholder || '')}"></textarea>
+            <div class="sh-row sh-editor-actions">
+              ${renderButton({
+                label: addField.saveLabel || '💾 Guardar',
+                variant: 'primary',
+                size: 'xs',
+                theme,
+                dataset: { shAction: 'save-add-field' }
+              })}
+            </div>
+          </div>
+        </div>`;
+      } else {
+        addHtml += `<div class="sh-add-wrap">
+          ${renderButton({
+            label: addField.label || '➕ Añadir',
+            variant: 'default',
+            size: 'xs',
+            theme,
+            title: addField.title || '',
+            dataset: { shAction: 'toggle-add-field' }
+          })}
+        </div>`;
+      }
+    }
+
+    return `<div class="sh-grid">${itemsHtml}${addHtml}</div>`;
   }
 
   _renderNoteHtml(note, theme = 'default') {
@@ -276,9 +376,10 @@ export class QaSheet extends HTMLElement {
     const btnHtml = editable
       ? renderButton({
           label: this._editingNote ? 'Cancelar' : '✏️ Editar',
-          variant: this._editingNote ? 'ghost' : 'default',
+          variant: 'default',
           size: 'xs',
           theme,
+          className: 'sh-edit-btn',
           dataset: { shAction: 'toggle-note' }
         })
       : '';
@@ -332,7 +433,7 @@ export class QaSheet extends HTMLElement {
       : '';
 
     this._scroll.innerHTML = `
-      ${this._renderFieldsHtml(d.fields || [], theme)}
+      ${this._renderFieldsHtml(d.fields || [], theme, d.addField || null)}
       ${this._renderNoticesHtml(d.notices || [])}
       ${tableSecHtml}
       ${this._renderNoteHtml(d.note, theme)}
@@ -380,8 +481,8 @@ export class QaSheet extends HTMLElement {
         }
       });
 
-      if (this._ctxRowId) {
-        this._tableCtrl?.setSelectedRow(this._ctxRowId);
+      if (this._ctxMenu?.open && this._ctxMenu.context != null) {
+        this._tableCtrl?.setSelectedRow(this._ctxMenu.context);
       }
     }
   }
@@ -392,47 +493,33 @@ export class QaSheet extends HTMLElement {
     const spec = getMenu(rowId);
     if (!spec) return;
 
-    this._lastOpenEvt = originalEvt || null;
-    this._ctxRowId = rowId;
     this._tableCtrl?.setSelectedRow(rowId);
-
-    const togglesHtml = (spec.toggles || []).map(t => `
-      <label class="sh-ctx-item sh-ctx-check">
-        <input type="checkbox" data-ctx-toggle="${escapeHtml(t.id)}"${t.checked ? ' checked' : ''}>
-        <span>${escapeHtml(t.label)}</span>
-      </label>
-    `).join('');
-
-    const actionsHtml = (spec.actions || []).map(a => `
-      <button type="button" class="sh-ctx-item" data-ctx-action="${escapeHtml(a.id)}">${escapeHtml(a.label)}</button>
-    `).join('');
-
-    const sepHtml = togglesHtml && actionsHtml ? '<div class="sh-ctx-sep"></div>' : '';
-
-    this._ctxMenu.innerHTML = `
-      <div class="sh-ctx-head">
-        <div>${escapeHtml(spec.title || rowId)}</div>
-        <div class="sh-ctx-sub${spec.subtitle ? '' : ' hidden'}" data-ref="ctxSub">${escapeHtml(spec.subtitle || '')}</div>
-      </div>
-      ${togglesHtml}
-      ${sepHtml}
-      ${actionsHtml}
-    `;
-
-    this._ctxMenu.classList.remove('hidden');
-    this._ctxMenu.style.left = '0px';
-    this._ctxMenu.style.top = '0px';
-
-    const rect = this._ctxMenu.getBoundingClientRect();
-    const pad = 8;
-    const left = Math.max(pad, Math.min(clientX, window.innerWidth - rect.width - pad));
-    const top = Math.max(pad, Math.min(clientY, window.innerHeight - rect.height - pad));
-    this._ctxMenu.style.left = `${left}px`;
-    this._ctxMenu.style.top = `${top}px`;
+    this._ctxMenu.open({
+      x: clientX,
+      y: clientY,
+      context: rowId,
+      title: spec.title || rowId,
+      subtitle: spec.subtitle || '',
+      toggles: spec.toggles || [],
+      actions: spec.actions || [],
+      originalEvent: originalEvt
+    });
   }
 
   _bindInternalEvents() {
     this._scroll.addEventListener('scroll', () => this.closeMenu());
+
+    this._scroll.addEventListener('keydown', e => {
+      const editor = e.target.closest('.sh-editor');
+      if (!editor) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        editor.closest('.sh-item, .sh-sec')?.querySelector('[data-sh-action^="toggle-"]')?.click();
+      } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || e.target.matches('.sh-input'))) {
+        e.preventDefault();
+        editor.querySelector('[data-sh-action^="save-"]')?.click();
+      }
+    });
 
     this._scroll.addEventListener('click', async e => {
       const btn = e.target.closest('[data-sh-action]');
@@ -444,23 +531,78 @@ export class QaSheet extends HTMLElement {
       if (action === 'toggle-field') {
         this.closeMenu();
         this._editingField = this._editingField === fieldId ? null : fieldId;
-        if (this._editingField) this._editingNote = false;
+        if (this._editingField) {
+          this._addingField = false;
+          this._editingNote = false;
+        }
         this._callbacks.onFieldToggle?.({ fieldId, open: Boolean(this._editingField) });
         this._emit('sheet-field-toggle', { fieldId, open: Boolean(this._editingField) });
         this._render();
-        if (this._editingField) this._scroll.querySelector('[data-ref="fieldArea"]')?.focus();
+        if (this._editingField) {
+          (this._scroll.querySelector('[data-ref="fieldNameInput"]') || this._scroll.querySelector('[data-ref="fieldArea"]'))?.focus();
+        }
         return;
       }
 
       if (action === 'save-field') {
         const value = this._scroll.querySelector('[data-ref="fieldArea"]')?.value ?? '';
+        const nameInp = this._scroll.querySelector('[data-ref="fieldNameInput"]');
+        const detail = nameInp ? { fieldId, value, name: nameInp.value } : { fieldId, value };
         btn.disabled = true;
         this._editingField = null;
-        this._emit('sheet-field-save', { fieldId, value });
-        if (typeof this._callbacks.onFieldSave === 'function') {
-          await this._callbacks.onFieldSave({ fieldId, value });
-        } else {
-          this._render();
+        this._emit('sheet-field-save', detail);
+        try {
+          if (typeof this._callbacks.onFieldSave === 'function') {
+            await this._callbacks.onFieldSave(detail);
+          } else {
+            this._render();
+          }
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+        return;
+      }
+
+      if (action === 'toggle-add-field') {
+        this.closeMenu();
+        this._addingField = !this._addingField;
+        if (this._addingField) {
+          this._editingField = null;
+          this._editingNote = false;
+        }
+        this._callbacks.onFieldToggle?.({ fieldId: '__add__', open: this._addingField });
+        this._emit('sheet-field-toggle', { fieldId: '__add__', open: this._addingField });
+        this._render();
+        if (this._addingField) {
+          (this._scroll.querySelector('[data-ref="addFieldNameInput"]') || this._scroll.querySelector('[data-ref="addFieldArea"]'))?.focus();
+        }
+        return;
+      }
+
+      if (action === 'save-add-field') {
+        const value = this._scroll.querySelector('[data-ref="addFieldArea"]')?.value ?? '';
+        const nameInp = this._scroll.querySelector('[data-ref="addFieldNameInput"]');
+        const detail = nameInp ? { value, name: nameInp.value } : { value };
+        btn.disabled = true;
+        this._addingField = false;
+        this._emit('sheet-field-add', detail);
+        try {
+          if (typeof this._callbacks.onFieldAdd === 'function') {
+            await this._callbacks.onFieldAdd(detail);
+          } else {
+            this._render();
+          }
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+        return;
+      }
+
+      if (action === 'delete-field') {
+        this.closeMenu();
+        this._emit('sheet-field-delete', { fieldId });
+        if (typeof this._callbacks.onFieldDelete === 'function') {
+          await this._callbacks.onFieldDelete({ fieldId });
         }
         return;
       }
@@ -468,7 +610,10 @@ export class QaSheet extends HTMLElement {
       if (action === 'toggle-note') {
         this.closeMenu();
         this._editingNote = !this._editingNote;
-        if (this._editingNote) this._editingField = null;
+        if (this._editingNote) {
+          this._editingField = null;
+          this._addingField = false;
+        }
         this._callbacks.onNoteToggle?.({ open: this._editingNote });
         this._emit('sheet-note-toggle', { open: this._editingNote });
         this._render();
@@ -481,53 +626,16 @@ export class QaSheet extends HTMLElement {
         btn.disabled = true;
         this._editingNote = false;
         this._emit('sheet-note-save', { value });
-        if (typeof this._callbacks.onNoteSave === 'function') {
-          await this._callbacks.onNoteSave({ value });
-        } else {
-          this._render();
+        try {
+          if (typeof this._callbacks.onNoteSave === 'function') {
+            await this._callbacks.onNoteSave({ value });
+          } else {
+            this._render();
+          }
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
         }
       }
-    });
-
-    this._ctxMenu.addEventListener('change', async e => {
-      const chk = e.target.closest('input[data-ctx-toggle]');
-      if (!chk || !this._ctxRowId) return;
-
-      const rowId = this._ctxRowId;
-      const toggleId = chk.dataset.ctxToggle;
-      const checked = chk.checked;
-      const activeEditorValue = this.hasActiveTableEditor() ? this.getTableEditorValue() : null;
-
-      chk.disabled = true;
-      const detail = { rowId, toggleId, checked, activeEditorValue };
-      this._emit('sheet-table-toggle', detail);
-
-      let ok = true;
-      if (typeof this._callbacks.onTableToggle === 'function') {
-        ok = (await this._callbacks.onTableToggle(detail)) !== false;
-      }
-      if (!ok) chk.checked = !checked;
-
-      if (this._ctxRowId === rowId) {
-        chk.disabled = false;
-        const fresh = this._data.tableSection?.contextMenu?.getMenu?.(rowId);
-        const subEl = this._ctxMenu.querySelector('[data-ref="ctxSub"]');
-        if (subEl && fresh) {
-          const subTxt = fresh.subtitle || '';
-          subEl.textContent = subTxt;
-          subEl.classList.toggle('hidden', !subTxt);
-        }
-      }
-    });
-
-    this._ctxMenu.addEventListener('click', e => {
-      const btn = e.target.closest('[data-ctx-action]');
-      if (!btn || !this._ctxRowId) return;
-      const rowId = this._ctxRowId;
-      const actionId = btn.dataset.ctxAction;
-      this.closeMenu();
-      this._callbacks.onTableAction?.({ rowId, actionId });
-      this._emit('sheet-table-action', { rowId, actionId });
     });
   }
 }
@@ -540,6 +648,8 @@ export function createSheet(target = null, cfg = {}) {
   const {
     onFieldSave = null,
     onFieldToggle = null,
+    onFieldAdd = null,
+    onFieldDelete = null,
     onNoteSave = null,
     onNoteToggle = null,
     onTableToggle = null,
@@ -558,6 +668,8 @@ export function createSheet(target = null, cfg = {}) {
     ...restCfg,
     onFieldSave,
     onFieldToggle,
+    onFieldAdd,
+    onFieldDelete,
     onNoteSave,
     onNoteToggle,
     onTableToggle,

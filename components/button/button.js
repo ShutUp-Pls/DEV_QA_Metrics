@@ -125,6 +125,7 @@ export function renderButton({
   ariaLabel = '',
   ariaExpanded = null,
   ariaPressed = null,
+  ariaControls = '',
   dataset = {}
 } = {}) {
   const attrs = [];
@@ -142,6 +143,7 @@ export function renderButton({
   if (ariaLabel) attrs.push(`aria-label="${escapeHtml(ariaLabel)}"`);
   if (ariaExpanded != null) attrs.push(`aria-expanded="${escapeHtml(ariaExpanded)}"`);
   if (ariaPressed != null) attrs.push(`aria-pressed="${escapeHtml(ariaPressed)}"`);
+  if (ariaControls) attrs.push(`aria-controls="${escapeHtml(ariaControls)}"`);
 
   for (const [k, v] of Object.entries(dataset || {})) {
     if (v == null) continue;

@@ -5,38 +5,21 @@
   --_ws-bg: #fff; --_ws-head-bg: #f5f5f5; --_ws-bd: #ccc; --_ws-rad: 4px;
   --_ws-txt: #111; --_ws-sec: #444; --_ws-mut: #666; --_ws-pri: #555;
   --_ws-handle: #bbb; --_ws-handle-active: #333;
-  --_ws-sw-bg: #f5f5f5; --_ws-sw-bd: #999; --_ws-sw-shadow: none; --_ws-sw-backdrop: none;
-  --_ws-sw-md-bg: #e5e5e5; --_ws-sw-md-bd: #666; --_ws-sw-md-shadow: none;
-  --_ws-sw-md-col: #111; --_ws-sw-md-hbg: #dcdcdc; --_ws-sw-md-hcol: #111;
-  --_ws-sw-md-abg: #ccc; --_ws-sw-md-acol: #111;
 }
 :host([hidden]), :host(.hidden) { display: none !important; }
 
 :host([theme]:not([theme="default"])) {
   --_ws-rad: var(--rad, 0.5rem);
-  --_ws-sw-backdrop: blur(6px);
 }
 :host([theme="light"]) {
   --_ws-bg: var(--card, #fff); --_ws-head-bg: #f9fafb; --_ws-bd: var(--bd, #e5e7eb);
   --_ws-txt: #111827; --_ws-sec: var(--sec, #4b5563); --_ws-mut: var(--mut, #6b7280); --_ws-pri: var(--pri, #2563eb);
   --_ws-handle: #cbd5e1; --_ws-handle-active: var(--pri, #2563eb);
-  --_ws-sw-bg: rgba(229, 231, 235, .94); --_ws-sw-bd: rgba(148, 163, 184, .55);
-  --_ws-sw-shadow: 0 8px 20px rgba(15, 23, 42, .22), 0 2px 6px rgba(15, 23, 42, .12);
-  --_ws-sw-md-bg: rgba(30, 30, 34, .92); --_ws-sw-md-bd: #475569;
-  --_ws-sw-md-shadow: 0 8px 22px rgba(0, 0, 0, .45);
-  --_ws-sw-md-col: #cbd5e1; --_ws-sw-md-hbg: #334155; --_ws-sw-md-hcol: #fff;
-  --_ws-sw-md-abg: var(--pri, #2563eb); --_ws-sw-md-acol: #fff;
 }
 :host([theme="dark"]) {
   --_ws-bg: #1e1e1e; --_ws-head-bg: #252526; --_ws-bd: #334155;
   --_ws-txt: #f3f4f6; --_ws-sec: #cbd5e1; --_ws-mut: #9ca3af; --_ws-pri: #3b82f6;
   --_ws-handle: #475569; --_ws-handle-active: #3b82f6;
-  --_ws-sw-bg: rgba(30, 30, 34, .92); --_ws-sw-bd: #475569;
-  --_ws-sw-shadow: 0 8px 22px rgba(0, 0, 0, .45);
-  --_ws-sw-md-bg: rgba(30, 30, 34, .92); --_ws-sw-md-bd: #475569;
-  --_ws-sw-md-shadow: 0 8px 22px rgba(0, 0, 0, .45);
-  --_ws-sw-md-col: #cbd5e1; --_ws-sw-md-hbg: #334155; --_ws-sw-md-hcol: #fff;
-  --_ws-sw-md-abg: #3b82f6; --_ws-sw-md-acol: #fff;
 }
 
 * { box-sizing: border-box; }
@@ -73,12 +56,14 @@
 .ws-tertiary { font-size: 0.76rem; font-style: italic; font-weight: 400; color: var(--_ws-mut); line-height: 1.3; margin-top: 0.14rem; word-break: break-word; }
 
 .ws-pane-left {
+  grid-column: 1; grid-row: 2;
   position: relative;
   display: flex; flex-direction: column;
   height: 100%; min-height: 0; overflow: hidden;
 }
 
 .ws-handle {
+  grid-column: 2; grid-row: 2;
   cursor: col-resize;
   display: flex; align-items: center; justify-content: center;
   user-select: none;
@@ -89,36 +74,19 @@
 }
 .ws-handle:hover::after, .ws-handle.dragging::after { background: var(--_ws-handle-active); }
 
-.ws-doc-float {
-  position: absolute; right: 1.1rem; bottom: 0.85rem; z-index: 20;
-  pointer-events: none; transition: bottom 0.15s ease;
-}
-.ws-pane-left.is-md-mode .ws-doc-float { bottom: 2.4rem; }
-
-.ws-doc-float qa-switch {
-  pointer-events: auto;
-  --sw-bg: var(--_ws-sw-bg);
-  --sw-border: var(--_ws-sw-bd);
-  --sw-shadow: var(--_ws-sw-shadow);
-  --sw-backdrop: var(--_ws-sw-backdrop);
-}
-.ws-pane-left.is-md-mode .ws-doc-float qa-switch {
-  --sw-bg: var(--_ws-sw-md-bg);
-  --sw-border: var(--_ws-sw-md-bd);
-  --sw-shadow: var(--_ws-sw-md-shadow);
-  --sw-color: var(--_ws-sw-md-col);
-  --sw-hover-bg: var(--_ws-sw-md-hbg);
-  --sw-hover-color: var(--_ws-sw-md-hcol);
-  --sw-active-bg: var(--_ws-sw-md-abg);
-  --sw-active-color: var(--_ws-sw-md-acol);
-  --sw-active-shadow: none;
+.ws-doc-switch {
+  display: inline-flex; align-items: center;
+  flex-shrink: 0; margin-left: auto;
 }
 
-.ws-md-editor { flex: 1 1 0; height: 100%; min-height: 0; --ed-textarea-pb: 3.8rem; }
-.ws-code-editor { height: 100%; min-height: 0; }
+.ws-pane-left qa-sheet { --sh-pad: 1rem; }
+.ws-md-editor { grid-column: 1; grid-row: 2; height: 100%; min-height: 0; }
+.ws-split.is-md-right .ws-md-editor { grid-column: 3; grid-row: 2; }
+.ws-code-editor { grid-column: 3; grid-row: 2; height: 100%; min-height: 0; }
 
 @media (max-width: 1050px) {
   .ws-split { grid-template-columns: 1fr !important; grid-template-rows: auto; gap: 0.85rem; height: auto; min-height: 0; }
+  .ws-head, .ws-pane-left, .ws-md-editor, .ws-code-editor, .ws-split.is-md-right .ws-md-editor { grid-column: auto; grid-row: auto; }
   .ws-handle { display: none; }
   .ws-pane-left { height: auto; }
   qa-sheet { max-height: 75vh; }

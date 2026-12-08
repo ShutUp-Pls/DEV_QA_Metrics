@@ -543,6 +543,25 @@ def make_handler(runner: RunnerManager):
                     return self._send_json({"ok": False, "error": str(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
                 return self._send_json({"ok": True, "path": resolved})
 
+            if parsed.path == "/api/fs/delete":
+                try:
+                    payload = self._read_json_body()
+                except json.JSONDecodeError:
+                    return self._send_json({"ok": False, "error": "JSON inválido"}, HTTPStatus.BAD_REQUEST)
+                raw_path = _strip_outer_quotes(payload.get("path", ""))
+                if not raw_path:
+                    return self._send_json({"ok": False, "error": "Falta la ruta del archivo"}, HTTPStatus.BAD_REQUEST)
+                resolved = os.path.abspath(os.path.expanduser(raw_path))
+                if not os.path.exists(resolved):
+                    return self._send_json({"ok": True, "deleted": False, "path": resolved})
+                if not os.path.isfile(resolved):
+                    return self._send_json({"ok": False, "error": "Solo se permite eliminar archivos"}, HTTPStatus.BAD_REQUEST)
+                try:
+                    os.unlink(resolved)
+                except Exception as e:
+                    return self._send_json({"ok": False, "error": str(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                return self._send_json({"ok": True, "deleted": True, "path": resolved})
+
             if parsed.path == "/api/config":
                 try:
                     cfg_data = self._read_json_body()

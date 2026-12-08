@@ -6,10 +6,13 @@
   --_pr-pri: #555; --_pr-sec: inherit; --_pr-txt: inherit; --_pr-mut: #666;
   --_pr-card-bg: #fff; --_pr-bd: #999; --_pr-box-bd: #ccc; --_pr-n300: #999;
   --_pr-rad: 4px; --_pr-box-r: 4px; --_pr-bar-r: 3px;
-  --_pr-box-bg: #fafafa; --_pr-box-connected-bg: #f3f3f3; --_pr-box-connected-bd: #555;
+  --_pr-box-bg: #fafafa; --_pr-box-connected-bg: #fafafa; --_pr-box-connected-bd: #ccc;
   --_pr-input-bg: #fff; --_pr-focus-bd: #999; --_pr-focus-ring: transparent;
   --_pr-select-bg: #e5e5e5; --_pr-select-hover-bg: #e5e5e5;
   --_pr-banner-bg: #f5f5f5; --_pr-banner-bd: #999; --_pr-banner-color: inherit;
+  --_pr-ind-ok-bg: #f0f0f0; --_pr-ind-ok-col: #111; --_pr-ind-ok-bd: #999;
+  --_pr-ind-warn-bg: #f0f0f0; --_pr-ind-warn-col: #111; --_pr-ind-warn-bd: #999;
+  --_pr-ind-miss-bg: #f5f5f5; --_pr-ind-miss-col: #666; --_pr-ind-miss-bd: #bbb;
   --_pr-tr: none;
 }
 :host([hidden]), :host(.hidden) { display: none !important; }
@@ -22,18 +25,24 @@
 :host([theme="light"]) {
   --_pr-pri: var(--pri, #2563eb); --_pr-sec: var(--sec, #4b5563); --_pr-txt: var(--txt, #1f2937); --_pr-mut: var(--mut, #6b7280);
   --_pr-card-bg: var(--card, #fff); --_pr-bd: var(--bd, #e5e7eb); --_pr-n300: var(--n-300, #d1d5db);
-  --_pr-box-bg: #f9fafb; --_pr-box-connected-bg: #f0fdf4; --_pr-box-connected-bd: #86efac;
+  --_pr-box-bg: #f9fafb; --_pr-box-connected-bg: #f9fafb; --_pr-box-connected-bd: var(--bd, #e5e7eb);
   --_pr-input-bg: #fff; --_pr-focus-ring: rgba(37, 99, 235, .16);
   --_pr-select-bg: #f3f4f6; --_pr-select-hover-bg: var(--n-200, #e5e7eb);
   --_pr-banner-bg: #eff6ff; --_pr-banner-bd: #bfdbfe; --_pr-banner-color: #1e3a8a;
+  --_pr-ind-ok-bg: #dcfce7; --_pr-ind-ok-col: #166534; --_pr-ind-ok-bd: #86efac;
+  --_pr-ind-warn-bg: #fef3c7; --_pr-ind-warn-col: #92400e; --_pr-ind-warn-bd: #fcd34d;
+  --_pr-ind-miss-bg: #fee2e2; --_pr-ind-miss-col: #991b1b; --_pr-ind-miss-bd: #fca5a5;
 }
 :host([theme="dark"]) {
   --_pr-pri: #3b82f6; --_pr-sec: #cbd5e1; --_pr-txt: #f3f4f6; --_pr-mut: #9ca3af;
   --_pr-card-bg: #1e1e1e; --_pr-bd: #334155; --_pr-n300: #475569;
-  --_pr-box-bg: #252526; --_pr-box-connected-bg: rgba(22, 163, 74, .14); --_pr-box-connected-bd: #22c55e;
+  --_pr-box-bg: #252526; --_pr-box-connected-bg: #252526; --_pr-box-connected-bd: #334155;
   --_pr-input-bg: #18181b; --_pr-focus-ring: rgba(59, 130, 246, .24);
   --_pr-select-bg: #2d2d30; --_pr-select-hover-bg: #3c3c3c;
   --_pr-banner-bg: rgba(37, 99, 235, .16); --_pr-banner-bd: #3b82f6; --_pr-banner-color: #dbeafe;
+  --_pr-ind-ok-bg: rgba(22, 163, 74, .22); --_pr-ind-ok-col: #86efac; --_pr-ind-ok-bd: #22c55e;
+  --_pr-ind-warn-bg: rgba(245, 158, 11, .22); --_pr-ind-warn-col: #fde68a; --_pr-ind-warn-bd: #f59e0b;
+  --_pr-ind-miss-bg: rgba(220, 38, 38, .22); --_pr-ind-miss-col: #fecaca; --_pr-ind-miss-bd: #ef4444;
 }
 
 * { box-sizing: border-box; }
@@ -65,3 +74,117 @@
   border-left: 1px solid var(--_pr-n300);
 }
 .pr-path-bar.locked .pr-select-btn { border-left-color: var(--pr-border, var(--_pr-bd)); }
+
+/* === SELECTOR DE HISTORIAS + RUTAS INDIVIDUALES (.csv / .md / .py) === */
+.pr-story-bar {
+  display: grid;
+  grid-template-columns: minmax(290px, 380px) minmax(0, 1fr);
+  gap: 0.55rem;
+  align-items: center;
+  padding-top: 0.6rem;
+  border-top: 1px dashed var(--_pr-n300);
+}
+.pr-story-col {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+.pr-story-lbl {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--_pr-sec);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+.pr-story-selector {
+  flex: 1 1 auto;
+  min-width: 0;
+  --sel-gap: 0.32rem;
+}
+
+.pr-files-col {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem;
+  align-items: center;
+  min-width: 0;
+}
+.pr-file-row {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+}
+.pr-ext-tag {
+  flex: 0 0 auto;
+  text-align: center;
+  font-family: var(--pr-mono, var(--_mono));
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--_pr-sec);
+  background: var(--_pr-select-bg);
+  border: 1px solid var(--_pr-n300);
+  border-radius: var(--_pr-bar-r);
+  padding: 0.28rem 0.38rem;
+  user-select: none;
+}
+.pr-file-input {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0.32rem 0.48rem;
+  border: 1px solid var(--_pr-n300);
+  border-radius: var(--_pr-bar-r);
+  background: var(--pr-input-bg, var(--_pr-input-bg));
+  color: var(--pr-color, var(--_pr-txt));
+  font-family: var(--pr-mono, var(--_mono));
+  font-size: 0.76rem;
+  transition: var(--_pr-tr);
+}
+.pr-file-input:focus {
+  outline: 0;
+  border-color: var(--_pr-focus-bd);
+  box-shadow: 0 0 0 2px var(--_pr-focus-ring);
+}
+.pr-file-ind {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.2rem;
+  padding: 0.18rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  user-select: none;
+}
+.pr-file-ind.is-ok {
+  background: var(--_pr-ind-ok-bg);
+  color: var(--_pr-ind-ok-col);
+  border-color: var(--_pr-ind-ok-bd);
+}
+.pr-file-ind.is-invalid {
+  background: var(--_pr-ind-warn-bg);
+  color: var(--_pr-ind-warn-col);
+  border-color: var(--_pr-ind-warn-bd);
+}
+.pr-file-ind.is-missing {
+  background: var(--_pr-ind-miss-bg);
+  color: var(--_pr-ind-miss-col);
+  border-color: var(--_pr-ind-miss-bd);
+}
+
+@media (max-width: 1050px) {
+  .pr-story-bar {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 740px) {
+  .pr-files-col {
+    grid-template-columns: 1fr;
+  }
+}

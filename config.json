@@ -1,6 +1,6 @@
 {
   "RUTAS_DEFECTO": {
-    "proyecto": ""
+    "proyecto": "/home/shutuppls/Documentos/001 - Desarrollo/oev-sala-grabacion"
   },
   "EXCLUDED_COLS": [
     "duracion_total"

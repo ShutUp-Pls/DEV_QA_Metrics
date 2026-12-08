@@ -11,8 +11,6 @@
   --_sh-fail-bg: #f5f5f5; --_sh-fail-col: #111; --_sh-fail-bar: #333; --_sh-fail-bd: #999; --_sh-fail-pre: #fff;
   --_sh-skip-bg: #f5f5f5; --_sh-skip-col: #111; --_sh-skip-bar: #777;
   --_sh-empty-bg: #fafafa; --_sh-empty-bd: #bbb;
-  --_sh-ctx-bg: #fff; --_sh-ctx-bd: #999; --_sh-ctx-hover: #eee; --_sh-ctx-hover-col: #111;
-  --_sh-ctx-shadow: 0 4px 12px rgba(0, 0, 0, .15);
   background: var(--sh-bg, var(--_sh-bg)); color: var(--sh-color, var(--_sh-txt));
 }
 :host([hidden]), :host(.hidden) { display: none !important; }
@@ -30,8 +28,6 @@
   --_sh-fail-bg: #fef2f2; --_sh-fail-col: #7f1d1d; --_sh-fail-bar: var(--crit, #dc2626); --_sh-fail-bd: #fecaca; --_sh-fail-pre: #fff5f5;
   --_sh-skip-bg: #fffbeb; --_sh-skip-col: #78350f; --_sh-skip-bar: var(--risk, #f59e0b);
   --_sh-empty-bg: #f9fafb; --_sh-empty-bd: #cbd5e1;
-  --_sh-ctx-bg: var(--card, #fff); --_sh-ctx-bd: var(--n-300, #d1d5db); --_sh-ctx-hover: #eff6ff; --_sh-ctx-hover-col: var(--pri-d, #1d4ed8);
-  --_sh-ctx-shadow: 0 10px 24px rgba(15, 23, 42, .14), 0 2px 6px rgba(15, 23, 42, .08);
 }
 :host([theme="dark"]) {
   --_sh-bg: #1e1e1e; --_sh-txt: #e5e7eb; --_sh-sec: #cbd5e1; --_sh-mut: #9ca3af;
@@ -43,8 +39,6 @@
   --_sh-fail-bg: rgba(220, 38, 38, .18); --_sh-fail-col: #fecaca; --_sh-fail-bar: #ef4444; --_sh-fail-bd: #7f1d1d; --_sh-fail-pre: #18181b;
   --_sh-skip-bg: rgba(245, 158, 11, .16); --_sh-skip-col: #fde68a; --_sh-skip-bar: #f59e0b;
   --_sh-empty-bg: #202024; --_sh-empty-bd: #475569;
-  --_sh-ctx-bg: #252526; --_sh-ctx-bd: #475569; --_sh-ctx-hover: #334155; --_sh-ctx-hover-col: #fff;
-  --_sh-ctx-shadow: 0 12px 28px rgba(0, 0, 0, .45);
 }
 
 * { box-sizing: border-box; }
@@ -67,9 +61,24 @@
 .sh-grid { display: grid; gap: 0.55rem; }
 .sh-item { background: var(--_sh-item-bg); border: 1px solid var(--_sh-bd); border-radius: var(--_sh-item-r); padding: 0.5rem 0.65rem; }
 .sh-item-hd { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.3rem; }
-.sh-item-hd b { font-size: 0.75rem; color: var(--_sh-pri); }
+.sh-item-title { display: flex; align-items: baseline; gap: 0.35rem; flex-wrap: wrap; min-width: 0; }
+.sh-item-hd b { font-size: 0.75rem; color: var(--_sh-pri); word-break: break-word; }
+.sh-item-meta { font-size: 0.71rem; font-weight: 500; color: var(--_sh-mut); white-space: nowrap; }
 .sh-item-body { white-space: pre-wrap; font-size: 0.78rem; color: var(--_sh-txt); word-break: break-word; line-height: 1.45; }
 .sh-item-body.empty { color: var(--_sh-mut); font-style: italic; }
+.sh-item-add { border-style: dashed; border-color: var(--_sh-pri); }
+.sh-add-wrap { display: flex; justify-content: flex-start; margin-top: 0.15rem; }
+.sh-edit-btn { --btn-border-width: 0; --btn-border: transparent; }
+.sh-group-sep {
+  margin-top: 0.3rem;
+  padding-top: 0.55rem;
+  border-top: 1px dashed var(--_sh-n300);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--_sh-sec);
+}
 
 /* Secciones con tarjeta */
 .sh-sec { border: 1px solid var(--_sh-bd); border-radius: var(--_sh-rad); background: var(--_sh-sec-bg); }
@@ -102,6 +111,14 @@
 }
 
 /* Editores inline (campos y nota) */
+.sh-editor { display: flex; flex-direction: column; gap: 0.4rem; }
+.sh-editor .sh-input {
+  width: 100%; padding: 0.42rem 0.55rem;
+  font-family: inherit; font-size: 0.8rem; font-weight: 600; line-height: 1.35;
+  color: var(--_sh-txt); background: var(--_sh-in-bg);
+  border: 1px solid var(--_sh-in-bd); border-radius: var(--_sh-item-r);
+}
+.sh-editor .sh-input:focus { outline: 0; border-color: var(--_sh-in-focus); }
 .sh-editor textarea {
   width: 100%; min-height: 115px; padding: 0.55rem;
   font-family: inherit; font-size: 0.8rem; line-height: 1.45;
@@ -110,26 +127,4 @@
 }
 .sh-item .sh-editor textarea { min-height: 85px; }
 .sh-editor textarea:focus { outline: 0; border-color: var(--_sh-in-focus); }
-.sh-editor-actions { margin-top: 0.45rem; }
-
-/* Menú contextual de filas de la tabla */
-.sh-ctx-menu {
-  position: fixed; z-index: 9500; min-width: 195px;
-  background: var(--_sh-ctx-bg); color: var(--_sh-txt);
-  border: 1px solid var(--_sh-ctx-bd); border-radius: var(--_sh-rad);
-  box-shadow: var(--_sh-ctx-shadow);
-  padding: 0.3rem; display: flex; flex-direction: column; gap: 0.15rem; font-size: 0.82rem;
-}
-.sh-ctx-head {
-  padding: 0.28rem 0.55rem 0.35rem; font-size: 0.72rem; font-weight: 700;
-  color: var(--_sh-mut); border-bottom: 1px solid var(--_sh-bd); margin-bottom: 0.1rem;
-}
-.sh-ctx-sub { margin-top: 0.15rem; font-size: 0.67rem; font-weight: 500; font-style: italic; color: var(--_sh-pri); }
-.sh-ctx-item {
-  display: flex; align-items: center; gap: 0.5rem; width: 100%;
-  padding: 0.42rem 0.55rem; border: 0; border-radius: 0.3rem;
-  background: transparent; color: var(--_sh-txt); font: inherit; text-align: left; cursor: pointer;
-}
-.sh-ctx-item:hover { background: var(--_sh-ctx-hover); color: var(--_sh-ctx-hover-col); }
-.sh-ctx-check input { margin: 0; cursor: pointer; accent-color: var(--_sh-pri); }
-.sh-ctx-sep { height: 1px; background: var(--_sh-bd); margin: 0.15rem 0; }
+.sh-editor-actions { margin-top: 0.05rem; }

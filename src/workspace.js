@@ -5,12 +5,13 @@
 
 import {
   state, mdInfoDe, buildDefaultPyTestBlock, getCandidatePaths, getCandidateFuncNames,
-  setTestResolvedPath, asegurarIntegridadMd, parseMd, aplicarAlcanceMetricas
+  setTestResolvedPath, asegurarIntegridadMd, parseMd, aplicarAlcanceMetricas, inferUsMarker
 } from './domain.js';
 import {
   normalizeRelPath,
   createWorkspace,
-  ensurePythonTestsIntegrity
+  ensurePythonTestsIntegrity,
+  PY_FORMAT
 } from '../features/index.js';
 
 let workspaceCtrl = null;
@@ -48,6 +49,8 @@ export function initWorkspace(hooks = {}) {
     },
     onFieldSave: hooks.onFieldSave || null,
     onFieldToggle: hooks.onFieldToggle || null,
+    onFieldAdd: hooks.onFieldAdd || null,
+    onFieldDelete: hooks.onFieldDelete || null,
     onNoteSave: hooks.onNoteSave || null,
     onNoteToggle: hooks.onNoteToggle || null,
     onTableToggle: hooks.onTableToggle || null,
@@ -84,11 +87,8 @@ export function hasUnsavedWorkspaceChanges() {
 
 export async function autoLoadCodeForCurrentTest(forceReload = false, { preserveView = false } = {}) {
   if (!workspaceCtrl) return;
-  const t = state.report.data?.tests?.[state.ui.testIdx];
-  if (!t) {
-    workspaceCtrl.clearCodeView('No hay ningún test seleccionado.');
-    return;
-  }
+  const t = state.ui.testIdx >= 0 ? state.report.data?.tests?.[state.ui.testIdx] : null;
+  if (!t) return;
   await workspaceCtrl.loadCodeForTest({
     candidatePaths: getCandidatePaths(t),
     funcNames: getCandidateFuncNames(t),
@@ -104,16 +104,17 @@ export function renderMdEditorForCurrentTest({
 } = {}) {
   if (!workspaceCtrl) return;
   const hasDoc = Boolean(state.report.data && state.pairs.activeKey);
-  const t = state.report.data?.tests?.[state.ui.testIdx] || null;
+  const t = state.ui.testIdx >= 0 ? (state.report.data?.tests?.[state.ui.testIdx] || null) : null;
   const md = t ? mdInfoDe(t) : null;
   const pair = state.pairs.map.get(state.pairs.activeKey) || null;
 
   workspaceCtrl.setMdDocument(
     {
       hasDoc,
+      scope: t ? 'test' : 'story',
       raw: state.md.raw,
       savedRaw: state.md.savedRaw,
-      fileName: state.md.fileName || (pair?.label ? `${pair.label}.md` : ''),
+      fileName: state.md.fileName || pair?.mdName || (pair?.csv?.stem ? `${pair.csv.stem}.md` : (pair?.storyId ? `${pair.storyId}.md` : (pair?.key ? `${pair.key}.md` : ''))),
       dirty: state.md.dirty,
       labelId: md?.labelId || '',
       funcNames: t ? getCandidateFuncNames(t) : [],
@@ -172,15 +173,38 @@ export async function writeMdToDisk({ skipIntegrity = false } = {}) {
 /** Filtra los tests protegidos asociados al archivo y delega la validación en features/workspace. */
 export function asegurarIntegridadPy(content, filePath) {
   const targetNorm = normalizeRelPath(filePath).toLowerCase();
+  const targetBase = targetNorm.split('/').pop() || '';
   const globalNorm = normalizeRelPath(state.registry.ruta || state.md.ruta).toLowerCase();
+  const pair = state.pairs.map.get(state.pairs.activeKey);
+  const pairPyNorm = normalizeRelPath(pair?.pyStatus === 'ok' ? pair.pyPath : '').toLowerCase();
+  const isStoryPy = Boolean(
+    targetNorm && (
+      (pairPyNorm && pairPyNorm === targetNorm) ||
+      (globalNorm && (globalNorm === targetNorm || (!globalNorm.includes('/') && globalNorm === targetBase)))
+    )
+  );
+
   const specs = [...state.registry.tests.values()].filter(spec => {
     if (!spec?.testName) return false;
     const p1 = normalizeRelPath(spec.resolvedPath).toLowerCase();
     const p2 = normalizeRelPath(spec.rutaImpl).toLowerCase();
-    return (p1 && p1 === targetNorm) || (p2 && p2 === targetNorm) || (!p1 && !p2 && globalNorm && globalNorm === targetNorm);
+    if (p1 && p1 === targetNorm) return true;
+    if (p2 && p2 === targetNorm) return true;
+    if (p2 && !p2.includes('/') && targetBase && p2 === targetBase) return true;
+    if (!p1 && !p2 && isStoryPy) return true;
+    return false;
   });
 
+  const usMarker = inferUsMarker();
+  const usTitle = pair?.label || state.registry.usTitle || state.md.usTitle || '';
+
   return ensurePythonTestsIntegrity(content, specs, {
-    buildDefaultBlock: buildDefaultPyTestBlock
+    buildDefaultBlock: buildDefaultPyTestBlock,
+    buildDefaultHeader: PY_FORMAT.buildDefaultHeader,
+    storyMeta: {
+      usTitle,
+      usMarker,
+      enforceStoryMinimum: isStoryPy || specs.length > 0
+    }
   });
 }

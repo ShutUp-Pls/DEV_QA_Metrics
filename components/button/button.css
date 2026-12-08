@@ -45,7 +45,7 @@
 * { box-sizing: border-box; }
 
 .qa-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: var(--btn-gap, 0.35rem);
+  display: inline-flex; align-items: center; justify-content: var(--btn-justify, center); gap: var(--btn-gap, 0.35rem);
   width: 100%; height: 100%; padding: var(--btn-pad, 0.46rem 0.95rem);
   border: var(--btn-border-width, 1px) solid var(--btn-border, var(--_bd));
   border-radius: var(--btn-radius, var(--_rad));

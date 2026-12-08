@@ -20,13 +20,7 @@
     theme="light"
     show-refresh
     placeholder="Ingresa, pega o selecciona la ruta de la carpeta del proyecto..."
-  >
-    <div id="pairSelectorWrap" class="route-sub hidden">
-      <label for="pairSelect"><b>Historia (par):</b></label>
-      <select id="pairSelect"></select>
-      <span id="pairStatus" class="pill pill-ok"></span>
-    </div>
-  </qa-project-route>
+  ></qa-project-route>
 
   <p id="err" class="err-msg"></p>
 
@@ -36,11 +30,17 @@
     <!-- Barra unificada: selección de vista/test + descargas arriba; salud, referencia y consola abajo -->
     <div class="code-topbar card">
       <div class="topbar-row">
-        <qa-button id="btnPrevTest" theme="light" size="sm" title="Anterior (Todos los tests / test anterior)">◀</qa-button>
-        <select id="codeTestSel" aria-label="Seleccionar vista o test"></select>
-        <qa-button id="btnNextTest" theme="light" size="sm" title="Siguiente test">▶</qa-button>
-        <qa-button id="btnAddTest" theme="light" variant="primary" size="sm" disabled title="Añadir un nuevo test (crea plantilla en .md y .py)">➕ Añadir test</qa-button>
-        <qa-button id="btnDeleteTest" theme="light" variant="danger" size="sm" disabled title="Eliminar el test seleccionado del .md, .csv y .py">🗑️ Eliminar test</qa-button>
+        <qa-selector
+          id="testSelector"
+          theme="light"
+          size="sm"
+          add-label="➕ Añadir test..."
+          delete-label="🗑️ Eliminar test"
+          prev-title="Anterior (Todos los tests / test anterior)"
+          next-title="Siguiente test"
+          delete-title="Eliminar el test seleccionado del .md, .csv y .py"
+          aria-label="Seleccionar vista o test"
+        ></qa-selector>
 
         <div id="barDownloads" class="row ml-auto">
           <qa-button id="btnPdf" theme="light" variant="primary" size="sm">Descargar informe PDF</qa-button>

@@ -9,7 +9,13 @@ export const PROJECT_ROUTE_INITIAL_STATE = Object.freeze({
   locked: false,
   refreshing: false,
   pendingResume: false,
-  status: 'idle'
+  status: 'idle',
+  csvFiles: [],
+  mdFiles: [],
+  pyFiles: [],
+  pairs: [],
+  activeStoryKey: '',
+  formats: null
 });
 
 export const RUNNER_INITIAL_STATE = Object.freeze({
@@ -108,6 +114,21 @@ export const getProjectRouteFsPath = (st = getFeatureState('projectRoute')) =>
 
 export const getProjectRouteDirHandle = (st = getFeatureState('projectRoute')) =>
   (isProjectRouteConnected(st) ? (st.dirHandle || null) : null);
+
+export const getProjectRouteCsvFiles = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) && Array.isArray(st.csvFiles) ? st.csvFiles : []);
+
+export const getProjectRouteMdFiles = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) && Array.isArray(st.mdFiles) ? st.mdFiles : []);
+
+export const getProjectRoutePyFiles = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) && Array.isArray(st.pyFiles) ? st.pyFiles : []);
+
+export const getProjectRoutePairs = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) && Array.isArray(st.pairs) ? st.pairs : []);
+
+export const getProjectRouteFormats = (st = getFeatureState('projectRoute')) =>
+  (st?.formats || null);
 
 export function onProjectRouteAvailability(targetFeature, { id = '', onLoaded, onUnloaded, runOnBind = true } = {}) {
   return defineInteraction({

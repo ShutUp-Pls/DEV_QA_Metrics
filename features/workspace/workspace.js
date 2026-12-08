@@ -226,7 +226,7 @@ export function pythonFuncHasBody(lines, range) {
   return false;
 }
 
-/** Localiza el bloque "#### Caso de Prueba [ACx-yyy]" en el documento `.md`. */
+/** Localiza el bloque "### Caso de Prueba [ACx-yyy]" (o legacy "####") en el documento `.md`. */
 export function locateMdTestCase(content, { labelId = '', funcNames = [] } = {}) {
   if (!content) return null;
   const lines = String(content).split('\n');
@@ -234,7 +234,7 @@ export function locateMdTestCase(content, { labelId = '', funcNames = [] } = {})
 
   if (labelId) {
     const idPattern = String(labelId).split(/[-_]/).map(escapeRegExp).join('[-_]');
-    const reId = new RegExp(`^[ \\t]*####\\s+Caso de Prueba\\s*\\[${idPattern}\\]`, 'i');
+    const reId = new RegExp(`^[ \\t]*#{3,4}\\s+Caso de Prueba\\s*\\[${idPattern}\\]`, 'i');
     const idx = lines.findIndex(l => reId.test(l));
     if (idx >= 0) startLine = idx;
   }
@@ -250,7 +250,7 @@ export function locateMdTestCase(content, { labelId = '', funcNames = [] } = {})
         let hIdx = fIdx;
         for (let i = fIdx - 1; i >= 0; i--) {
           const tr = lines[i].trim();
-          if (/^####\s+Caso de Prueba\b/i.test(tr)) { hIdx = i; break; }
+          if (/^#{3,4}\s+Caso de Prueba\b/i.test(tr)) { hIdx = i; break; }
           if (/^#{2,3}\s/.test(tr) || /^---+$/.test(tr)) break;
         }
         startLine = hIdx;
@@ -263,6 +263,7 @@ export function locateMdTestCase(content, { labelId = '', funcNames = [] } = {})
 
   let endLine = startLine;
   let inFence = false;
+  const caseBoundaryRe = /^(?:#{2,3}\s|####\s+(?:Caso de Prueba\b|\[)|---+[ \t]*$)/i;
   for (let k = startLine + 1; k < lines.length; k++) {
     const trimmed = lines[k].trim();
     if (/^`{3,}|^~{3,}/.test(trimmed)) {
@@ -270,11 +271,44 @@ export function locateMdTestCase(content, { labelId = '', funcNames = [] } = {})
       endLine = k;
       continue;
     }
-    if (!inFence && (/^#{2,4}\s/.test(trimmed) || /^---+$/.test(trimmed))) break;
+    if (!inFence && caseBoundaryRe.test(trimmed)) break;
     if (trimmed) endLine = k;
   }
 
   return { startLine, defLine: startLine, endLine };
+}
+
+/** Localiza la cabecera, "Historia de Usuario" y "Criterios de Aceptación" (previo a Casos de Prueba). */
+export function locateMdStoryHeader(content) {
+  if (!content) return null;
+  const lines = String(content).split('\n');
+  const startLine = lines.findIndex(l => l.trim() !== '');
+  if (startLine < 0) return null;
+
+  const stopRe = /^[ \t]*(?:##\s+(?:Casos de Prueba|Descripciones de Implementaci[oó]n)\b|#{3,4}\s+Caso de Prueba\b)/i;
+  const storyHeadingRe = /^[ \t]*##\s+Historia de Usuario\b/i;
+
+  let stopLine = lines.length;
+  let defLine = startLine;
+  for (let i = startLine; i < lines.length; i++) {
+    if (i > startLine && stopRe.test(lines[i])) {
+      stopLine = i;
+      break;
+    }
+    if (storyHeadingRe.test(lines[i])) {
+      defLine = i;
+    }
+  }
+
+  let endLine = startLine;
+  for (let i = stopLine - 1; i >= startLine; i--) {
+    if (lines[i].trim() !== '') {
+      endLine = i;
+      break;
+    }
+  }
+
+  return { startLine, defLine, endLine };
 }
 
 export function ensurePytestImport(content) {
@@ -290,19 +324,57 @@ function fileHasModuleMarker(content, marker) {
   return re.test(String(content || ''));
 }
 
+function insertModulePytestMark(content, marker) {
+  const markLine = `pytestmark = pytest.mark.${marker}`;
+  const lines = String(content || '').split('\n');
+  let insertAt = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*(?:import\s+pytest\b|from\s+pytest\s+import\b)/.test(lines[i])) {
+      insertAt = i + 1;
+      break;
+    }
+  }
+  if (insertAt < 0) return `${markLine}\n\n${String(content || '').replace(/^\n+/, '')}`;
+  const before = lines.slice(0, insertAt).join('\n').trimEnd();
+  const after = lines.slice(insertAt).join('\n').replace(/^\n+/, '');
+  return after ? `${before}\n\n${markLine}\n\n${after}` : `${before}\n\n${markLine}\n`;
+}
+
 /**
  * Garantiza que, aunque el usuario borre todo el archivo o elimine la firma/cuerpo/marker
- * de alguno de los tests especificados, al guardar se restaure el formato mínimo válido.
+ * de alguno de los tests especificados, al guardar se restaure el estado mínimo funcional
+ * de la historia de usuario en el archivo .py.
  */
-export function ensurePythonTestsIntegrity(content, specs = [], { buildDefaultBlock = null } = {}) {
+export function ensurePythonTestsIntegrity(
+  content,
+  specs = [],
+  { buildDefaultBlock = null, storyMeta = null, buildDefaultHeader = null } = {}
+) {
   let out = String(content || '').replace(/\r\n/g, '\n');
   const validSpecs = (specs || []).filter(spec => spec?.testName);
-  if (!validSpecs.length) return { content: out, restored: false, reasons: [] };
+  const storyMarker = String(storyMeta?.usMarker || '').trim().replace(/^@pytest\.mark\./i, '');
+  const validStoryMarker = /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(storyMarker) ? storyMarker : '';
+  const enforceStory = Boolean(storyMeta?.enforceStoryMinimum && (validStoryMarker || storyMeta?.usTitle));
+
+  if (!validSpecs.length && !enforceStory) {
+    return { content: out, restored: false, reasons: [] };
+  }
 
   let restored = false;
   let needsPytestImport = false;
   const reasons = [];
 
+  // 1) Si el archivo quedó completamente vacío, restaurar cabecera mínima de la historia
+  if (!out.trim() && (enforceStory || validStoryMarker || storyMeta?.usTitle)) {
+    const defaultHdr = typeof buildDefaultHeader === 'function'
+      ? buildDefaultHeader({ usTitle: storyMeta?.usTitle || '', usMarker: validStoryMarker })
+      : `import pytest\n${validStoryMarker ? `\npytestmark = pytest.mark.${validStoryMarker}\n` : ''}`;
+    out = defaultHdr;
+    restored = true;
+    reasons.push('cabecera del módulo');
+  }
+
+  // 2) Restaurar cada test protegido (firma, cuerpo y marker)
   const orderedSpecs = [...validSpecs].sort((a, b) =>
     ((a.acNum || 0) - (b.acNum || 0)) ||
     ((a.serial || 0) - (b.serial || 0)) ||
@@ -311,15 +383,19 @@ export function ensurePythonTestsIntegrity(content, specs = [], { buildDefaultBl
 
   for (const spec of orderedSpecs) {
     const range = locatePythonTest(out, [spec.testName]);
+    const specMarker = String(spec.usMarker || validStoryMarker || '').trim().replace(/^@pytest\.mark\./i, '');
+    const validMarker = /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(specMarker) ? specMarker : '';
+    const hasModMark = Boolean(validMarker && fileHasModuleMarker(out, validMarker));
 
     if (!range) {
-      const marker = String(spec.usMarker || '').trim().replace(/^@pytest\.mark\./i, '');
       const fallbackBlock = [
-        ...(marker && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(marker) ? [`@pytest.mark.${marker}`] : []),
+        ...(validMarker && !hasModMark ? [`@pytest.mark.${validMarker}`] : []),
         `def ${spec.testName}():`,
         `    pytest.skip("Pendiente de implementación")`
       ].join('\n');
-      const block = typeof buildDefaultBlock === 'function' ? buildDefaultBlock(spec) : fallbackBlock;
+      const block = typeof buildDefaultBlock === 'function'
+        ? buildDefaultBlock(spec, { omitMarker: hasModMark })
+        : fallbackBlock;
       out = out.trim() ? `${out.trimEnd()}\n\n\n${block}\n` : `${block}\n`;
       needsPytestImport = true;
       restored = true;
@@ -339,12 +415,11 @@ export function ensurePythonTestsIntegrity(content, specs = [], { buildDefaultBl
       mutated = true;
     }
 
-    const marker = String(spec.usMarker || '').trim().replace(/^@pytest\.mark\./i, '');
-    if (marker && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(marker) && !fileHasModuleMarker(out, marker)) {
+    if (validMarker && !hasModMark) {
       const decBlock = lines.slice(range.startLine, range.defLine).join('\n');
-      const markerRe = new RegExp(`@pytest\\.mark\\.${escapeRegExp(marker)}\\b`, 'i');
+      const markerRe = new RegExp(`@pytest\\.mark\\.${escapeRegExp(validMarker)}\\b`, 'i');
       if (!markerRe.test(decBlock)) {
-        lines.splice(range.defLine, 0, `${indentStr}@pytest.mark.${marker}`);
+        lines.splice(range.defLine, 0, `${indentStr}@pytest.mark.${validMarker}`);
         needsPytestImport = true;
         mutated = true;
       }
@@ -357,7 +432,29 @@ export function ensurePythonTestsIntegrity(content, specs = [], { buildDefaultBl
     }
   }
 
-  if (needsPytestImport) out = ensurePytestImport(out);
+  // 3) Garantizar mínimo detectable de historia en .py (import pytest + marker de historia)
+  const hasPytestImport = /^\s*(?:import\s+pytest\b|from\s+pytest\s+import\b)/m.test(out);
+  const hasAnyStoryMark = Boolean(
+    validStoryMarker && (
+      fileHasModuleMarker(out, validStoryMarker) ||
+      new RegExp(`@pytest\\.mark\\.${escapeRegExp(validStoryMarker)}\\b`, 'i').test(out)
+    )
+  );
+  const hasAnyTestDef = /^[ \t]*(?:async\s+)?def\s+test_[a-zA-Z0-9_]*\s*\(/m.test(out);
+
+  if (needsPytestImport || (enforceStory && (!hasPytestImport || (!hasAnyTestDef && validStoryMarker && !hasAnyStoryMark)))) {
+    if (!hasPytestImport) {
+      out = ensurePytestImport(out);
+      restored = true;
+      reasons.push('import pytest');
+    }
+    if (enforceStory && validStoryMarker && !hasAnyStoryMark) {
+      out = insertModulePytestMark(out, validStoryMarker);
+      restored = true;
+      reasons.push(`pytestmark (${validStoryMarker})`);
+    }
+  }
+
   if (restored && out && !out.endsWith('\n')) out += '\n';
 
   return { content: out, restored, reasons };
@@ -461,6 +558,7 @@ export class QaWorkspace extends HTMLElement {
     this._dirHandle = null;
     this._projectPath = '';
     this._docViewMode = 'vista';
+    this._rightMode = 'code';
     this._splitPct = 46;
     this._dragging = false;
     this._loadSeq = 0;
@@ -480,6 +578,7 @@ export class QaWorkspace extends HTMLElement {
     // Estado interno del editor de documentación (.md)
     this._md = {
       hasDoc: false,
+      scope: 'test',
       mode: 'full',
       raw: '',
       savedRaw: '',
@@ -504,6 +603,8 @@ export class QaWorkspace extends HTMLElement {
       onDocViewChange: null,
       onFieldSave: null,
       onFieldToggle: null,
+      onFieldAdd: null,
+      onFieldDelete: null,
       onNoteSave: null,
       onNoteToggle: null,
       onTableToggle: null,
@@ -529,23 +630,7 @@ export class QaWorkspace extends HTMLElement {
           </div>
           <div class="ws-tertiary hidden" data-ref="tertiary"></div>
         </div>
-      </div>
-
-      <div class="ws-pane-left ws-card" data-ref="paneLeft" part="pane-left">
-        <qa-sheet data-ref="sheet" part="sheet"></qa-sheet>
-
-        <qa-editor
-          data-ref="mdEditor"
-          class="ws-md-editor hidden"
-          part="md-editor"
-          flat
-          search-placeholder="Buscar en el .md..."
-          empty-text="Carga un proyecto con un par x-us-yy para editar su documentación .md."
-          empty-status="Sin archivo .md"
-          aria-label="Editor de documentación Markdown"
-        ></qa-editor>
-
-        <div class="ws-doc-float" part="doc-switch">
+        <div class="ws-doc-switch" data-ref="docSwitchWrap" part="doc-switch">
           <qa-switch data-ref="docSwitch" value="vista" aria-label="Vista de documentación del test">
             <option value="vista">Ficha</option>
             <option value="md">Editor .md</option>
@@ -553,7 +638,21 @@ export class QaWorkspace extends HTMLElement {
         </div>
       </div>
 
+      <div class="ws-pane-left ws-card" data-ref="paneLeft" part="pane-left">
+        <qa-sheet data-ref="sheet" part="sheet"></qa-sheet>
+      </div>
+
       <div class="ws-handle" data-ref="handle" part="handle" title="Arrastra para ajustar el ancho"></div>
+
+      <qa-editor
+        data-ref="mdEditor"
+        class="ws-md-editor hidden"
+        part="md-editor"
+        search-placeholder="Buscar en el .md..."
+        empty-text="Carga un proyecto con una historia detectada para editar su documentación .md."
+        empty-status="Sin archivo .md"
+        aria-label="Editor de documentación Markdown"
+      ></qa-editor>
 
       <qa-editor
         data-ref="codeEditor"
@@ -573,6 +672,7 @@ export class QaWorkspace extends HTMLElement {
     this._titleEl = q('title');
     this._subtitleEl = q('subtitle');
     this._tertiaryEl = q('tertiary');
+    this._docSwitchWrap = q('docSwitchWrap');
     this._paneLeft = q('paneLeft');
     this._handle = q('handle');
 
@@ -580,6 +680,8 @@ export class QaWorkspace extends HTMLElement {
       theme: this.theme,
       onFieldSave: detail => this._hooks.onFieldSave?.(detail),
       onFieldToggle: detail => this._hooks.onFieldToggle?.(detail),
+      onFieldAdd: detail => this._hooks.onFieldAdd?.(detail),
+      onFieldDelete: detail => this._hooks.onFieldDelete?.(detail),
       onNoteSave: detail => this._hooks.onNoteSave?.(detail),
       onNoteToggle: detail => this._hooks.onNoteToggle?.(detail),
       onTableToggle: detail => this._hooks.onTableToggle?.(detail),
@@ -604,10 +706,9 @@ export class QaWorkspace extends HTMLElement {
     // En features/workspace/workspace.js — dentro de constructor() (instanciación de this._mdEd)
     this._mdEd = createEditor(q('mdEditor'), {
       theme: edTheme,
-      flat: true,
       rangeLabel: 'Rango del test',
       searchPlaceholder: 'Buscar en el .md...',
-      emptyText: 'Carga un proyecto con un par x-us-yy para editar su documentación .md.',
+      emptyText: 'Carga un proyecto con una historia detectada para editar su documentación .md.',
       emptyStatus: 'Sin archivo .md',
       mode: this._md.mode,
       modeAriaLabel: 'Modo de vista del editor Markdown',
@@ -667,7 +768,7 @@ export class QaWorkspace extends HTMLElement {
     if (this.hasAttribute('doc-view')) {
       this._docViewMode = this.getAttribute('doc-view') === 'md' ? 'md' : 'vista';
     }
-    this._applyDocViewModeVisual();
+    this._applyLayoutVisual();
     window.addEventListener('mousemove', this._onWindowMouseMove);
     window.addEventListener('mouseup', this._onWindowMouseUp);
     bindFeatureController(FEATURE_NAME, this);
@@ -752,6 +853,7 @@ export class QaWorkspace extends HTMLElement {
 
     if (clearFiles) {
       this._md.hasDoc = false;
+      this._md.scope = 'test';
       this._md.raw = '';
       this._md.savedRaw = '';
       this._md.fileName = '';
@@ -784,6 +886,11 @@ export class QaWorkspace extends HTMLElement {
     this._tertiaryEl.classList.toggle('hidden', !tertiary);
   }
 
+  setRightPaneMode(mode = 'code') {
+    this._rightMode = mode === 'md' ? 'md' : 'code';
+    this._applyLayoutVisual();
+  }
+
   setSheetData(data = {}, opts = {}) {
     this._sheetEl.setData(data, opts);
   }
@@ -803,9 +910,9 @@ export class QaWorkspace extends HTMLElement {
     const prev = this._docViewMode;
     this._docViewMode = next;
     this._sheetEl.closeMenu();
-    this._applyDocViewModeVisual();
+    this._applyLayoutVisual();
 
-    if (next === 'md') {
+    if (next === 'md' && this._rightMode !== 'md') {
       this._renderMdEditor({ jump: true });
     }
 
@@ -855,6 +962,7 @@ export class QaWorkspace extends HTMLElement {
 
   setMdDocument({
     hasDoc = false,
+    scope = 'test',
     raw = '',
     savedRaw = raw,
     fileName = '',
@@ -867,16 +975,19 @@ export class QaWorkspace extends HTMLElement {
     preserveScroll = false,
     preserveFocusRange = false
   } = {}) {
+    const nextScope = scope === 'story' ? 'story' : 'test';
+    const scopeChanged = nextScope !== this._md.scope;
     this._md.hasDoc = Boolean(hasDoc);
+    this._md.scope = nextScope;
     this._md.raw = String(raw ?? '').replace(/\r\n/g, '\n');
     this._md.savedRaw = String(savedRaw ?? '').replace(/\r\n/g, '\n');
-    this._md.fileName = fileName || (pair?.label ? `${pair.label}.md` : '');
+    this._md.fileName = fileName || pair?.mdName || (pair?.csv?.stem ? `${pair.csv.stem}.md` : (pair?.storyId ? `${pair.storyId}.md` : (pair?.key ? `${pair.key}.md` : '')));
     this._md.dirty = Boolean(dirty || this._md.raw !== this._md.savedRaw);
     this._md.labelId = labelId || '';
     this._md.funcNames = Array.isArray(funcNames) ? [...funcNames] : [];
     this._md.pair = pair || null;
 
-    this._renderMdEditor({ jump, preserveScroll, preserveFocusRange });
+    this._renderMdEditor({ jump, preserveScroll, preserveFocusRange, updateModeOptions: scopeChanged });
     this._publishState({
       activeMdFile: this._md.hasDoc ? this._md.fileName : '',
       mdDirty: this._md.dirty
@@ -925,9 +1036,13 @@ export class QaWorkspace extends HTMLElement {
       let targetHandle = pair?.mdHandle || null;
       let createdNow = false;
       if (!targetHandle && pair?.dirHandle && await ensurePermission(pair.dirHandle, true)) {
-        targetHandle = await pair.dirHandle.getFileHandle(`${pair.label}.md`, { create: true });
+        const newMdName = pair.mdName || `${pair.csv?.stem || pair.storyId || pair.key || 'historia'}.md`;
+        targetHandle = await pair.dirHandle.getFileHandle(newMdName, { create: true });
         pair.mdHandle = targetHandle;
-        pair.mdName = `${pair.label}.md`;
+        pair.mdName = newMdName;
+        pair.mdPath = pair.folder ? `${pair.folder}/${newMdName}` : newMdName;
+        pair.mdStatus = 'ok';
+        pair.mdReason = 'MD válido';
         createdNow = true;
       }
       if (targetHandle && await ensurePermission(targetHandle, true)) {
@@ -1263,6 +1378,13 @@ export class QaWorkspace extends HTMLElement {
     let updated = lines.join('\n').replace(/\n{4,}/g, '\n\n\n').replace(/^\n+/, '');
     updated = updated.trim() ? updated.trimEnd() + '\n' : '';
 
+    if (typeof this._hooks.onValidatePySave === 'function') {
+      const check = await this._hooks.onValidatePySave({ content: updated, path: target.path });
+      if (check?.restored && typeof check.content === 'string') {
+        updated = check.content.replace(/\r\n/g, '\n');
+      }
+    }
+
     if (!await ensurePermission(target.handle, true)) {
       return { ok: false, removed: false, path: target.path, error: 'Sin permiso de escritura' };
     }
@@ -1467,28 +1589,53 @@ export class QaWorkspace extends HTMLElement {
     this._publishState({ codeDirty: this.hasUnsavedCode() });
   }
 
-  _buildMdMeta() {
+  _locateCurrentMdRange() {
+    if (this._md.scope === 'story') {
+      return locateMdStoryHeader(this._md.raw);
+    }
+    return locateMdTestCase(this._md.raw, {
+      labelId: this._md.labelId,
+      funcNames: this._md.funcNames
+    });
+  }
+
+  _buildMdMeta({ updateModeOptions = false } = {}) {
     const hasDoc = this._md.hasDoc;
     const dirty = Boolean(hasDoc && (this._md.dirty || this._md.raw !== this._md.savedRaw));
     const r = this._md.range;
     const hasRange = Boolean(r);
+    const isStory = this._md.scope === 'story';
     const fileName = this._md.fileName || 'documentacion.md';
     const effectiveMode = (hasDoc && hasRange && this._md.mode === 'func') ? 'func' : 'full';
-    return {
+    const meta = {
       hasDocument: hasDoc,
       dirty,
       fileTitle: hasDoc ? `${fileName}${dirty ? ' *' : ''}` : 'Sin archivo .md',
+      rangeLabel: isStory ? 'Rango de historia y criterios' : 'Rango del test',
       mode: effectiveMode,
       modeDisabled: { full: !hasDoc, func: !hasDoc || !hasRange },
       highlightRange: r
     };
+    if (updateModeOptions) {
+      meta.modeOptions = [
+        { value: 'full', label: 'Archivo' },
+        {
+          value: 'func',
+          label: isStory ? 'Solo historia' : 'Solo test',
+          title: isStory
+            ? 'Editar únicamente la Historia de Usuario y Criterios de Aceptación en el .md'
+            : 'Editar únicamente el bloque de este test en el .md'
+        }
+      ];
+    }
+    return meta;
   }
 
-  _renderMdEditor({ jump = false, preserveScroll = false, preserveFocusRange = false } = {}) {
+  _renderMdEditor({ jump = false, preserveScroll = false, preserveFocusRange = false, updateModeOptions = false } = {}) {
     if (!this._md.hasDoc) {
       this._md.range = null;
       this._md.offset = 0;
-      this._mdEd.setState(this._buildMdMeta());
+      this._mdEd.setState(this._buildMdMeta({ updateModeOptions }));
       return;
     }
 
@@ -1498,10 +1645,7 @@ export class QaWorkspace extends HTMLElement {
       && Boolean(this._md.range);
 
     if (!keepCurrentRange) {
-      this._md.range = locateMdTestCase(this._md.raw, {
-        labelId: this._md.labelId,
-        funcNames: this._md.funcNames
-      });
+      this._md.range = this._locateCurrentMdRange();
     }
 
     const prevScroll = this._mdEd.getScrollTop();
@@ -1518,7 +1662,7 @@ export class QaWorkspace extends HTMLElement {
     this._md.offset = offset;
 
     this._mdEd.setState({
-      ...this._buildMdMeta(),
+      ...this._buildMdMeta({ updateModeOptions }),
       value: text,
       lineOffset: offset
     });
@@ -1542,15 +1686,15 @@ export class QaWorkspace extends HTMLElement {
       allLines.splice(r.startLine, oldCount, ...newLines);
       this._md.raw = allLines.join('\n');
       r.endLine = r.startLine + newLines.length - 1;
-      const relDef = newLines.findIndex(l => /^[ \t]*####\s+Caso de Prueba\b/i.test(l));
+      const defRe = this._md.scope === 'story'
+        ? /^[ \t]*##\s+Historia de Usuario\b/i
+        : /^[ \t]*#{3,4}\s+Caso de Prueba\b/i;
+      const relDef = newLines.findIndex(l => defRe.test(l));
       r.defLine = relDef >= 0 ? r.startLine + relDef : r.startLine;
       this._md.offset = r.startLine;
     } else {
       this._md.raw = text;
-      this._md.range = locateMdTestCase(this._md.raw, {
-        labelId: this._md.labelId,
-        funcNames: this._md.funcNames
-      });
+      this._md.range = this._locateCurrentMdRange();
       this._md.offset = 0;
     }
 
@@ -1574,11 +1718,17 @@ export class QaWorkspace extends HTMLElement {
     }, MD_SYNC_DEBOUNCE_MS);
   }
 
-  _applyDocViewModeVisual() {
-    const isMd = this._docViewMode === 'md';
-    this._paneLeft.classList.toggle('is-md-mode', isMd);
-    this._sheetEl.setVisible(!isMd);
-    this._mdEd.setVisible(isMd);
+  _applyLayoutVisual() {
+    const isMdRight = this._rightMode === 'md';
+    const isMdLeft = !isMdRight && this._docViewMode === 'md';
+
+    this._split.classList.toggle('is-md-right', isMdRight);
+    this._docSwitchWrap.classList.toggle('hidden', isMdRight);
+
+    this._paneLeft.classList.toggle('hidden', isMdLeft);
+    this._sheetEl.setVisible(!isMdLeft);
+    this._mdEd.setVisible(isMdRight || isMdLeft);
+    this._codeEd.setVisible(!isMdRight);
     this._docSwitch.setValue(this._docViewMode, { silent: true });
   }
 

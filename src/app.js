@@ -4,14 +4,16 @@ import {
   filtrarInformePorTests, mdInfoDe, paresValidos, inferUsMarker, testStatusIcon,
   testScoreLabel, testNeedsAttention, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
-  addTestCaseToMd, removeTestCaseFromMd, removeTestFromCsvText
+  unregisterAcFromRegistry, acNumDeTest, acNumDeDoc,
+  addTestCaseToMd, removeTestCaseFromMd, removeAcFromMd, removeTestFromCsvText
 } from './domain.js';
 import {
   render, showTab, onTabShow, resetDetalleUiState,
-  refrescarListaTests, seleccionarTest, moverTest, drawGlobalCharts,
-  destroyAllCharts, openExportDialog, openAddTestDialog,
+  refrescarListaTests, seleccionarTest, drawGlobalCharts,
+  destroyAllCharts, openExportDialog, openAddTestDialog, openCreateStoryDialog,
   sincronizarVistaDesdeMd, guardarMdActualizado, notificarMdGuardado,
-  guardarDocCampoEnInforme, guardarNotaEnInforme,
+  guardarDocCampoEnInforme, anadirCriterioEnInforme,
+  guardarNotaEnInforme,
   onSheetInlineEditorToggle, onSheetMetricToggle, onSheetMetricAction,
   actualizarEstadoDiagnostico, cerrarEditorDiagnostico, renderCodeReportPanel
 } from './views.js';
@@ -23,13 +25,15 @@ import {
 } from './workspace.js';
 import { buildPDF, buildMarkdown } from './export.js';
 import {
-  $, escapeHtml, rgb, createSegmentedSwitch, showToast, copiarAlPortapapeles
+  $, escapeHtml, rgb, createSegmentedSwitch, createSelector, showToast, copiarAlPortapapeles
 } from '../components/index.js';
 import {
-  CFG, setCFG, loadConfig, SKIP_DIRS, PAIR_RE,
+  CFG, setCFG, loadConfig,
   createProjectRoute,
   getProjectDirHandle,
+  getProjectPairs,
   resolveProjectRoute,
+  ensureCsvIntegrity,
   createRunner,
   ensurePermission
 } from '../features/index.js';
@@ -60,17 +64,10 @@ function parseCsvAsync(csvText) {
   });
 }
 
-/** Refleja en la etiqueta el estado de carga del par activo. */
-function setPairStatus(pair) {
-  $('pairStatus').textContent = pair.mdHandle ? '✔ CSV + MD cargados' : '✔ CSV cargado (sin .md)';
-  $('pairStatus').className = `pill ${pair.mdHandle ? 'pill-ok' : 'pill-warn'}`;
-}
-
 /**
  * Recarga CSV, MD y archivos limpios del editor desde disco sin reiniciar
  * pestañas, filtros, test seleccionado, filas expandidas, scroll ni consola.
  */
-// En src/app.js — actualizarDatosSinReiniciar() completo
 async function actualizarDatosSinReiniciar() {
   const dirHandle = getProjectDirHandle();
   if (!dirHandle && !state.pairs.activeKey) {
@@ -81,27 +78,30 @@ async function actualizarDatosSinReiniciar() {
 
   const prevPairKey = state.pairs.activeKey;
   const prevTab = state.ui.tab;
-  const prevTestName = state.report.data?.tests?.[state.ui.testIdx]?.name || null;
+  const prevSpecialIdx = prevTab === 'detalle' && state.ui.testIdx < 0 ? state.ui.testIdx : null;
+  const prevTestName = prevSpecialIdx !== null ? null : (state.report.data?.tests?.[state.ui.testIdx]?.name || null);
   const prevScroll = getWorkspaceScroll();
 
   try {
-    if (dirHandle) {
-      const freshMap = new Map();
-      await scanPairsDir(dirHandle, freshMap);
+    if (dirHandle && projectRouteCtrl) {
+      const scan = await projectRouteCtrl.rescanFiles({ preserveActiveKey: prevPairKey });
+      const freshMap = new Map(scan.pairs.map(p => [p.key, p]));
       const validPairs = paresValidos(freshMap);
 
       if (!validPairs.length) {
-        throw new Error('No se encontraron archivos x-us-yy.csv en la carpeta conectada.');
+        throw new Error('No se encontraron historias con archivos .csv o .md válidos en la carpeta conectada.');
       }
 
       state.pairs.map = freshMap;
-      renderOpcionesPares(validPairs);
-      state.pairs.activeKey = freshMap.has(prevPairKey) ? prevPairKey : validPairs[0].key;
-      $('pairSelect').value = state.pairs.activeKey;
+      state.pairs.activeKey = freshMap.has(scan.activeStoryKey)
+        ? scan.activeStoryKey
+        : (freshMap.has(prevPairKey) ? prevPairKey : validPairs[0].key);
     }
 
     const pair = state.pairs.map.get(state.pairs.activeKey);
-    if (!pair?.csvHandle) throw new Error('No se encontró el CSV del par activo.');
+    if (!pair || (!pair.csvHandle && !pair.mdHandle)) {
+      throw new Error('La historia activa no tiene un archivo .csv ni .md válido.');
+    }
 
     if (!state.md.dirty) {
       resetMd(pair);
@@ -119,11 +119,15 @@ async function actualizarDatosSinReiniciar() {
     const validNames = new Set(newReport.tests.map(t => t.name));
     $('heat')?.pruneExpandedRows(validNames);
 
-    const sameIdx = prevTestName ? newReport.tests.findIndex(t => t.name === prevTestName) : -1;
-    if (sameIdx >= 0) state.ui.testIdx = sameIdx;
-    else if (state.ui.testIdx >= newReport.tests.length) state.ui.testIdx = 0;
-
-    setPairStatus(pair);
+    if (prevSpecialIdx !== null) {
+      state.ui.testIdx = prevSpecialIdx;
+    } else if (!newReport.tests.length) {
+      state.ui.testIdx = -1;
+    } else {
+      const sameIdx = prevTestName ? newReport.tests.findIndex(t => t.name === prevTestName) : -1;
+      if (sameIdx >= 0) state.ui.testIdx = sameIdx;
+      else if (state.ui.testIdx < 0 || state.ui.testIdx >= newReport.tests.length) state.ui.testIdx = 0;
+    }
 
     await reloadCleanEditorFiles();
     destroyAllCharts();
@@ -147,88 +151,58 @@ async function actualizarDatosSinReiniciar() {
 }
 
 /* ══════════════════════════════════════════════════════════════════════
- * 2 · Proyecto: pares x-us-yy
+ * 2 · Proyecto: historias detectadas por formato
  * ══════════════════════════════════════════════════════════════════════ */
 
-const BACKUP_DIRS = new Set(['respaldo', 'respaldo_original', 'backup', 'backups']);
-
-/** Recorre la carpeta buscando archivos "x-us-yy.csv" / "x-us-yy.md". */
-async function scanPairsDir(dirHandle, map, parent = '', depth = 0) {
-  if (depth > 3) return;
-  try {
-    for await (const [name, handle] of dirHandle.entries()) {
-      if (handle.kind === 'file') {
-        const m = name.match(PAIR_RE);
-        if (!m) continue;
-        const key = m[1].toLowerCase(), ext = m[2].toLowerCase();
-        const entry = map.get(key) || {
-          key, label: m[1], dirHandle, folder: parent,
-          csvHandle: null, mdHandle: null, csvName: '', mdName: '',
-          csvDepth: Infinity, mdDepth: Infinity
-        };
-        if (ext === 'csv' && depth < entry.csvDepth) {
-          entry.csvHandle = handle;
-          entry.csvName = name;
-          entry.dirHandle = dirHandle;
-          entry.folder = parent;
-          entry.csvDepth = depth;
-        } else if (ext === 'md' && depth < entry.mdDepth) {
-          entry.mdHandle = handle;
-          entry.mdName = name;
-          entry.mdDepth = depth;
-        }
-        map.set(key, entry);
-      } else if (
-        handle.kind === 'directory' &&
-        !SKIP_DIRS.has(name) &&
-        !BACKUP_DIRS.has(name.toLowerCase()) &&
-        !name.startsWith('.')
-      ) {
-        await scanPairsDir(handle, map, parent ? `${parent}/${name}` : name, depth + 1);
-      }
-    }
-  } catch (_) { /* ignorar carpetas sin permiso */ }
-}
-
-/** Rellena el selector de historias con los pares detectados. */
-function renderOpcionesPares(validPairs) {
-  $('pairSelect').innerHTML = validPairs.map(p => {
-    const tag = p.mdHandle ? 'CSV + MD' : 'solo CSV';
-    const sub = p.folder ? ` [${p.folder}]` : '';
-    return `<option value="${escapeHtml(p.key)}">${escapeHtml(p.label)} (${tag})${escapeHtml(sub)}</option>`;
-  }).join('');
-  $('pairSelectorWrap').classList.remove('hidden');
-}
-
-/** Escanea la carpeta y ofrece el selector de pares. */
-async function cargarCarpetaPares(dirHandle) {
+/** Carga las historias ya detectadas por la feature project-route. */
+async function cargarParesDetectados(pairs = getProjectPairs(), preferredKey = '') {
   $('err').textContent = '';
   state.pairs.map.clear();
-  await scanPairsDir(dirHandle, state.pairs.map);
+  for (const p of (pairs || [])) {
+    state.pairs.map.set(p.key, p);
+  }
 
   const validPairs = paresValidos(state.pairs.map);
 
   if (!validPairs.length) {
-    $('pairSelectorWrap').classList.add('hidden');
     state.pairs.activeKey = '';
     state.report.data = null;
+    resetMd();
+    resetRegistry();
+    resetDetalleUiState();
+    resetWorkspace({ clearFiles: true });
     destroyAllCharts();
     $('res').classList.add('hidden');
-    $('err').textContent = 'No se encontraron archivos con formato "x-us-yy.csv" en la carpeta seleccionada.';
+    $('err').textContent = 'No se encontraron historias con archivos .csv o .md con formato QA válido en la carpeta seleccionada.';
+    syncRunner(true);
     return;
   }
 
-  renderOpcionesPares(validPairs);
-
-  state.pairs.activeKey = validPairs[0].key;
-  $('pairSelect').value = state.pairs.activeKey;
-  await cargarParActivo(state.pairs.activeKey);
-  showToast(`Carpeta cargada: ${validPairs.length} par(es) x-us-yy detectado(s).`, 'ok');
+  const targetKey = (preferredKey && state.pairs.map.has(preferredKey))
+    ? preferredKey
+    : validPairs[0].key;
+  await cargarParActivo(targetKey);
+  showToast(`Carpeta cargada: ${validPairs.length} historia(s) detectada(s).`, 'ok');
 }
 
-/** Lee el CSV del par y devuelve el informe completo (admite CSV sin filas si hay tests en .md). */
+/** Lee el CSV de la historia (si existe), restaura plantilla si fue borrado y devuelve el informe. */
 async function analizarParCsv(pair) {
-  const csvText = await (await pair.csvHandle.getFile()).text();
+  if (!pair?.csvHandle) {
+    return analyze([]);
+  }
+
+  let csvText = await (await pair.csvHandle.getFile()).text();
+  const check = ensureCsvIntegrity(csvText);
+  if (check.restored) {
+    csvText = check.content;
+    if (await ensurePermission(pair.csvHandle, true)) {
+      const w = await pair.csvHandle.createWritable();
+      await w.write(csvText);
+      await w.close();
+      showToast(`🛡 Plantilla mínima restaurada en ${pair.csvName} (${check.reason})`, 'warn');
+    }
+  }
+
   const parsed = await parseCsvAsync(csvText);
   const fields = parsed.meta?.fields || [];
   const hasGitCol = fields.includes('git_version')
@@ -236,78 +210,225 @@ async function analizarParCsv(pair) {
   if (!hasGitCol) {
     throw new Error('El CSV no tiene la columna git_version.');
   }
-  const report = analyze(parsed.data);
-  if (!report.last && !report.tests.length) {
-    throw new Error('El CSV no contiene ningún commit (columna git_version vacía).');
-  }
-  return report;
+  return analyze(parsed.data);
 }
 
-/** Carga el .md y el .csv del par activo y genera el informe. */
-// En src/app.js — cargarParActivo(), alDesconectarProyecto() y alConectarProyecto() completos
-async function cargarParActivo(key) {
-  const pair = state.pairs.map.get(key);
-  if (!pair || !pair.csvHandle) return;
-  state.pairs.activeKey = key;
-  resetWorkspace({ clearFiles: false });
-  resetRegistry();
-  resetDetalleUiState();
-  state.ui.sessionAjustes.clear();
-  $('heat')?.resetViewState();
-  $('err').textContent = '';
+/* ══════════════════════════════════════════════════════════════════════
+ * 3 · Ciclo de vida de conexión del proyecto y cambio de historia/archivos
+ * ══════════════════════════════════════════════════════════════════════ */
 
-  resetMd(pair);
-  if (pair.mdHandle) {
-    const mdFile = await pair.mdHandle.getFile();
-    parseMd(await mdFile.text(), mdFile.name);
+async function cargarParActivo(key, { preserveView = false, forceReloadMd = true } = {}) {
+  const pair = state.pairs.map.get(key);
+  if (!pair) return;
+
+  const prevTab = state.ui.tab;
+  const prevSpecialIdx = (preserveView && prevTab === 'detalle' && state.ui.testIdx < 0)
+    ? state.ui.testIdx
+    : null;
+  const prevTestName = (preserveView && prevSpecialIdx === null)
+    ? (state.report.data?.tests?.[state.ui.testIdx]?.name || null)
+    : null;
+  const prevScroll = preserveView ? getWorkspaceScroll() : null;
+
+  state.pairs.activeKey = key;
+
+  if (!pair.csvHandle && !pair.mdHandle) {
+    state.report.data = null;
+    resetMd(pair);
+    resetRegistry();
+    resetDetalleUiState();
+    resetWorkspace({ clearFiles: true });
+    destroyAllCharts();
+    $('res').classList.add('hidden');
+    $('err').textContent = 'La historia seleccionada no tiene un archivo .csv ni .md válido.';
+    syncRunner(true);
+    return;
   }
 
   try {
-    state.report.data = await analizarParCsv(pair);
+    if (!preserveView) {
+      resetDetalleUiState();
+      resetRegistry();
+      resetWorkspace({ clearFiles: true });
+    }
+
+    if (forceReloadMd || !state.md.dirty) {
+      resetMd(pair);
+      if (pair.mdHandle) {
+        const mdFile = await pair.mdHandle.getFile();
+        parseMd(await mdFile.text(), mdFile.name);
+      }
+    }
+
+    const report = await analizarParCsv(pair);
+    state.report.data = report;
     syncRegistryFromState(state.report.data, { usMarker: inferUsMarker() });
+    $('err').textContent = '';
+
+    if (preserveView) {
+      const validNames = new Set(report.tests.map(t => t.name));
+      $('heat')?.pruneExpandedRows(validNames);
+      if (prevSpecialIdx !== null) {
+        state.ui.testIdx = prevSpecialIdx;
+      } else if (!report.tests.length) {
+        state.ui.testIdx = -1;
+      } else {
+        const sameIdx = prevTestName ? report.tests.findIndex(t => t.name === prevTestName) : -1;
+        state.ui.testIdx = sameIdx >= 0
+          ? sameIdx
+          : (state.ui.testIdx >= 0 && state.ui.testIdx < report.tests.length ? state.ui.testIdx : 0);
+      }
+    } else {
+      state.ui.testIdx = report.tests.length ? 0 : -1;
+      $('heat')?.resetViewState();
+    }
+
     destroyAllCharts();
-    setPairStatus(pair);
     render();
-    refrescarListaTests(false, false, false);
-    showTab(state.ui.tab);
+    refrescarListaTests(preserveView, preserveView, false);
+
+    if (preserveView) {
+      showTab(prevTab);
+      if (prevTab === 'detalle' && prevScroll) {
+        requestAnimationFrame(() => restoreWorkspaceScroll(prevScroll));
+      }
+    } else {
+      showTab(report.tests.length ? 'resumen' : 'detalle');
+    }
+
     syncRunner(true);
-  } catch (x) {
-    $('err').textContent = 'Error al analizar CSV: ' + x.message;
+  } catch (e) {
+    state.report.data = null;
+    destroyAllCharts();
+    $('res').classList.add('hidden');
+    $('err').textContent = 'Error al cargar la historia: ' + e.message;
+    showToast('Error al cargar historia: ' + e.message, 'err');
   }
+}
+
+async function alConectarProyecto(detail = {}) {
+  await cargarParesDetectados(detail.pairs || getProjectPairs(), detail.activeStoryKey || '');
 }
 
 function alDesconectarProyecto() {
   state.pairs.map.clear();
   state.pairs.activeKey = '';
-  state.md.docs = {};
-  state.md.usTitle = '';
-  state.md.usStory = '';
-  state.md.raw = '';
-  state.md.savedRaw = '';
-  state.md.fileName = '';
-  state.md.dirty = false;
-  extraerRutaDocumentoMd('');
-  resetRegistry();
-  resetWorkspace({ clearFiles: true });
-  resetDetalleUiState();
-  state.ui.sessionAjustes.clear();
-  $('heat')?.resetViewState();
   state.report.data = null;
+  resetMd();
+  resetRegistry();
+  resetDetalleUiState();
+  resetWorkspace({ clearFiles: true });
   destroyAllCharts();
-  renderCodeReportPanel();
-  $('pairSelectorWrap').classList.add('hidden');
   $('res').classList.add('hidden');
   $('err').textContent = '';
-  syncRunner(false);
+  syncRunner(true);
 }
 
-async function alConectarProyecto({ dirHandle }) {
-  resetWorkspace({ clearFiles: true });
-  await cargarCarpetaPares(dirHandle);
-  if (state.report.data && state.ui.tab === 'detalle') {
-    await autoLoadCodeForCurrentTest(true);
+async function alCambiarHistoria(detail = {}) {
+  if (!detail?.key || !detail?.story) return;
+  flushWorkspaceMdSync();
+  state.pairs.map.set(detail.key, detail.story);
+  await cargarParActivo(detail.key, { preserveView: false, forceReloadMd: true });
+}
+
+async function alCambiarArchivoHistoria(detail = {}) {
+  const story = detail?.story;
+  if (!story?.key) return;
+  flushWorkspaceMdSync();
+  state.pairs.map.set(story.key, story);
+
+  if (detail.ext === 'py') {
+    syncRegistryFromState(state.report.data, { usMarker: inferUsMarker() });
+    if (state.ui.tab === 'detalle' && state.report.data) {
+      await autoLoadCodeForCurrentTest(true);
+    }
+    return;
   }
-  syncRunner(false);
+
+  await cargarParActivo(story.key, { preserveView: true, forceReloadMd: detail.ext === 'md' });
+}
+
+/** Crea una nueva Historia de Usuario (.md plantilla + .py derivado) y la selecciona como activa. */
+async function crearNuevaHistoria(spec) {
+  if (!projectRouteCtrl || !spec?.ok) return;
+  try {
+    const res = await projectRouteCtrl.createStoryFiles({
+      mdRelPath: spec.mdRelPath,
+      mdContent: spec.mdContent,
+      pyRelPath: spec.pyRelPath,
+      pyContent: spec.pyContent
+    });
+    if (!res.ok) {
+      showToast(res.error || 'No se pudo crear la historia de usuario.', 'err');
+      return;
+    }
+
+    state.pairs.map = new Map((res.scan?.pairs || []).map(p => [p.key, p]));
+    if (res.story?.key) {
+      await cargarParActivo(res.story.key, { preserveView: false, forceReloadMd: true });
+    }
+    showToast(
+      `✔ Historia "${spec.usCode}: ${spec.cleanName}" creada (${spec.mdRelPath} y ${spec.pyRelPath})`,
+      'ok'
+    );
+  } catch (e) {
+    $('err').textContent = 'Error al crear historia: ' + e.message;
+    showToast('Error al crear historia: ' + e.message, 'err');
+  }
+}
+
+/** Elimina los archivos exclusivos de la historia seleccionada (.md, .csv, .py) tras confirmar. */
+async function eliminarHistoriaSeleccionada({ key, story, toDelete = [], shared = [] } = {}) {
+  if (!projectRouteCtrl || !story || !toDelete.length) return;
+
+  const listDel = toDelete.map(f => `• .${f.ext}: ${f.path}`).join('\n');
+  const listShared = shared.length
+    ? `\n\nSe conservarán (compartidos con otra historia):\n${shared.map(f => `• .${f.ext}: ${f.path}`).join('\n')}`
+    : '';
+
+  const confirmado = confirm(
+    `¿Eliminar por completo la historia "${story.label}"?\n\n` +
+    `Se borrarán de disco los siguientes archivos:\n${listDel}${listShared}`
+  );
+  if (!confirmado) return;
+
+  try {
+    flushWorkspaceMdSync();
+    const res = await projectRouteCtrl.deleteStoryFiles(
+      key,
+      toDelete.map(f => f.path)
+    );
+
+    const freshMap = new Map((res.scan?.pairs || []).map(p => [p.key, p]));
+    state.pairs.map = freshMap;
+
+    if (res.nextStory?.key && freshMap.has(res.nextStory.key)) {
+      await cargarParActivo(res.nextStory.key, { preserveView: false, forceReloadMd: true });
+    } else {
+      state.pairs.activeKey = '';
+      state.report.data = null;
+      resetMd();
+      resetRegistry();
+      resetDetalleUiState();
+      resetWorkspace({ clearFiles: true });
+      destroyAllCharts();
+      $('res').classList.add('hidden');
+      $('err').textContent = '';
+      syncRunner(true);
+    }
+
+    if (res.failed?.length) {
+      showToast(
+        `Eliminados ${res.deleted.length} archivo(s); no se pudo eliminar: ${res.failed.map(f => f.path).join(', ')}`,
+        'warn'
+      );
+    } else {
+      showToast(`🗑️ Historia "${story.label}" eliminada (${res.deleted.join(', ')})`, 'ok');
+    }
+  } catch (e) {
+    $('err').textContent = 'Error al eliminar historia: ' + e.message;
+    showToast('Error al eliminar historia: ' + e.message, 'err');
+  }
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -325,7 +446,6 @@ async function anadirNuevoTest(spec) {
 
     // 2) Insertar caso con plantilla mínima en .md y guardar a disco
     state.md.raw = addTestCaseToMd(state.md.raw, registered, {
-      acTitle: spec.acTitle || '',
       globalRuta: state.md.ruta || state.registry.ruta || registered.rutaImpl,
       usTitle: state.md.usTitle || state.registry.usTitle || pair.label,
       usStory: state.md.usStory || state.registry.usStory
@@ -377,8 +497,8 @@ async function eliminarTestSeleccionado() {
     `¿Eliminar por completo el test ${labelTxt}"${t.name}"?\n\n` +
     `Se borrará toda referencia en:\n` +
     `• Documentación (.md): ${pair.mdName || state.md.fileName || '(sin .md)'}\n` +
-    `• Métricas (.csv): ${pair.csvName}\n` +
-    `• Código (.py): ${t.filePath || state.md.ruta || 'archivo del test'}\n\n` +
+    `• Métricas (.csv): ${pair.csvName || '(sin .csv)'}\n` +
+    `• Código (.py): ${t.filePath || pair.pyPath || state.md.ruta || 'archivo del test'}\n\n` +
     `Esta acción guarda los cambios en disco.`
   );
   if (!confirmado) return;
@@ -425,20 +545,15 @@ async function eliminarTestSeleccionado() {
     $('heat')?.deleteExpandedRow(t.name);
 
     if (!newReport.tests.length) {
-      state.ui.testIdx = 0;
+      state.ui.testIdx = -1;
     } else if (state.ui.testIdx >= newReport.tests.length) {
       state.ui.testIdx = newReport.tests.length - 1;
     }
 
     destroyAllCharts();
     render();
-    if (!newReport.tests.length) {
-      refrescarListaTests(false, false, false);
-      showTab('resumen');
-    } else {
-      refrescarListaTests(true, false, false);
-      showTab('detalle');
-    }
+    refrescarListaTests(true, false, false);
+    showTab('detalle');
     syncRunner(false);
 
     const detalles = [
@@ -459,6 +574,130 @@ async function eliminarTestSeleccionado() {
   }
 }
 
+/** Elimina un criterio de aceptación y todos sus tests asociados en .md, .csv y .py. */
+async function eliminarCriterioSeleccionado(fieldId) {
+  const m = String(fieldId || '').match(/^ac:(\d+)$/);
+  if (!m) return;
+  const acNum = Number(m[1]);
+  const R = state.report.data;
+  const pair = state.pairs.map.get(state.pairs.activeKey);
+  if (!R && !state.md.raw) return;
+
+  flushWorkspaceMdSync();
+
+  const linkedTests = (R?.tests || []).filter(t => acNumDeTest(t) === acNum);
+  const linkedDocs = Object.entries(state.md.docs || {}).filter(([id, doc]) => acNumDeDoc(id, doc) === acNum);
+
+  const listedNames = [...new Set([
+    ...linkedTests.map(t => t.name),
+    ...linkedDocs.map(([id, doc]) => doc?.firmaImpl || id.toUpperCase().replace('_', '-'))
+  ])];
+
+  const confirmMsg = listedNames.length
+    ? `¿Eliminar el criterio de aceptación AC${acNum} junto con sus ${listedNames.length} ${listedNames.length === 1 ? 'test asociado' : 'tests asociados'}?\n\n` +
+      `Se borrarán por completo de .md, .csv y .py:\n` +
+      listedNames.map(n => `• ${n}`).join('\n') +
+      `\n\nEsta acción guarda los cambios en disco.`
+    : `¿Eliminar el criterio de aceptación AC${acNum} de la historia?`;
+
+  if (!confirm(confirmMsg)) return;
+
+  try {
+    // 1) Retirar criterio y todos sus tests del registro protegido antes de escribir
+    unregisterAcFromRegistry(acNum);
+    for (const t of linkedTests) {
+      unregisterTestFromRegistry(t);
+    }
+
+    // 2) Eliminar casos asociados y el criterio del .md y guardar a disco
+    let mdCasesRemoved = 0;
+    if (state.md.raw) {
+      for (const t of linkedTests) {
+        const info = mdInfoDe(t);
+        const res = removeTestCaseFromMd(state.md.raw, {
+          labelId: info?.labelId || '',
+          testName: t.nodeFunc || t.name
+        });
+        if (res.removed) {
+          state.md.raw = res.content;
+          mdCasesRemoved++;
+        }
+      }
+      for (const [id, doc] of linkedDocs) {
+        const labelId = id.toUpperCase().replace('_', '-');
+        const res = removeTestCaseFromMd(state.md.raw, {
+          labelId,
+          testName: doc?.firmaImpl || ''
+        });
+        if (res.removed) {
+          state.md.raw = res.content;
+          mdCasesRemoved++;
+        }
+      }
+      state.md.raw = removeAcFromMd(state.md.raw, acNum);
+      parseMd(state.md.raw, undefined, { markClean: false });
+      for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
+      state.md.dirty = true;
+      await guardarMdActualizado({ skipIntegrity: true, silentToast: true });
+    }
+
+    // 3) Eliminar todas las filas de los tests asociados en el .csv
+    let csvRemoved = 0;
+    if (pair?.csvHandle && linkedTests.length) {
+      let csvText = await (await pair.csvHandle.getFile()).text();
+      for (const t of linkedTests) {
+        const csvRes = removeTestFromCsvText(csvText, t.nodeFunc || t.name);
+        csvText = csvRes.content;
+        csvRemoved += csvRes.removedCount;
+      }
+      if (csvRemoved > 0 && await ensurePermission(pair.csvHandle, true)) {
+        const w = await pair.csvHandle.createWritable();
+        await w.write(csvText);
+        await w.close();
+      }
+    }
+
+    // 4) Eliminar las funciones de los tests asociados en sus archivos .py
+    let pyRemovedCount = 0;
+    for (const t of linkedTests) {
+      const pyRes = await removeTestFromPyFile(t);
+      if (pyRes?.removed) pyRemovedCount++;
+    }
+
+    // 5) Reanalizar CSV y mantener la vista en Criterios de Aceptación
+    if (pair) {
+      state.report.data = await analizarParCsv(pair);
+    }
+    for (const t of linkedTests) {
+      $('heat')?.deleteExpandedRow(t.name);
+    }
+    state.ui.testIdx = -1;
+
+    destroyAllCharts();
+    render();
+    refrescarListaTests(true, false, false);
+    showTab('detalle');
+    syncRunner(false);
+
+    if (listedNames.length) {
+      const detalles = [
+        mdCasesRemoved > 0 ? `.md (${mdCasesRemoved})` : '.md',
+        csvRemoved > 0 ? `.csv (${csvRemoved} filas)` : null,
+        pyRemovedCount > 0 ? `.py (${pyRemovedCount})` : null
+      ].filter(Boolean);
+      showToast(
+        `🗑️ Criterio AC${acNum} y ${listedNames.length} ${listedNames.length === 1 ? 'test eliminado' : 'tests eliminados'} (${detalles.join(', ')})`,
+        'ok'
+      );
+    } else {
+      showToast(`🗑️ Criterio AC${acNum} eliminado`, 'ok');
+    }
+  } catch (e) {
+    $('err').textContent = 'Error al eliminar criterio: ' + e.message;
+    showToast('Error al eliminar criterio: ' + e.message, 'err');
+  }
+}
+
 /* ══════════════════════════════════════════════════════════════════════
  * 4 · Cableado de los eventos de la página
  * ══════════════════════════════════════════════════════════════════════ */
@@ -473,6 +712,22 @@ function bindEvents() {
     onConnect: detail => alConectarProyecto(detail),
     onDisconnect: () => alDesconectarProyecto(),
     onRefresh: () => actualizarDatosSinReiniciar(),
+    onStoryChange: detail => alCambiarHistoria(detail),
+    onStoryFileChange: detail => alCambiarArchivoHistoria(detail),
+    onStoryCreateRequest: async detail => {
+      flushWorkspaceMdSync();
+      const projectDirs = await projectRouteCtrl.listProjectDirs();
+      openCreateStoryDialog(
+        {
+          projectRootPath: detail?.fullPath || '',
+          canPickDir: Boolean(detail?.isServerHandle),
+          projectDirs,
+          onPickDir: curDir => projectRouteCtrl.pickProjectSubdirectory(curDir)
+        },
+        spec => crearNuevaHistoria(spec)
+      );
+    },
+    onStoryDeleteRequest: detail => eliminarHistoriaSeleccionada(detail),
     onConfigChange: ({ config }) => {
       if (config) setCFG(config);
     }
@@ -507,8 +762,10 @@ function bindEvents() {
         notificarMdGuardado(res);
       }
     },
-    onFieldSave: ({ fieldId, value }) => guardarDocCampoEnInforme(fieldId, value),
+    onFieldSave: ({ fieldId, value, name }) => guardarDocCampoEnInforme(fieldId, value, { name }),
     onFieldToggle: detail => onSheetInlineEditorToggle(detail),
+    onFieldAdd: ({ value, name }) => anadirCriterioEnInforme({ name, description: value }),
+    onFieldDelete: ({ fieldId }) => eliminarCriterioSeleccionado(fieldId),
     onNoteSave: ({ value }) => guardarNotaEnInforme(value),
     onNoteToggle: detail => onSheetInlineEditorToggle(detail),
     onTableToggle: detail => onSheetMetricToggle(detail),
@@ -519,8 +776,6 @@ function bindEvents() {
     },
     onTableEditCancel: () => cerrarEditorDiagnostico()
   });
-
-  $('pairSelect').addEventListener('change', e => cargarParActivo(e.target.value));
 
   // Switch de referencia (Mediana / Promedio) — declarado en HTML
   refModeSwitch = createSegmentedSwitch('segRefMode', {
@@ -606,18 +861,22 @@ function bindEvents() {
     copiarAlPortapapeles(hash, `Commit ${String(hash).slice(0, 7)} copiado`);
   });
 
-  // Navegación del selector de vista / test y alta/baja de tests
-  $('codeTestSel').addEventListener('change', async () => { flushWorkspaceMdSync(); await seleccionarTest(); syncRunner(false); });
-  $('btnPrevTest').addEventListener('click', async () => { flushWorkspaceMdSync(); await moverTest(-1); syncRunner(false); });
-  $('btnNextTest').addEventListener('click', async () => { flushWorkspaceMdSync(); await moverTest(1); syncRunner(false); });
-  $('btnAddTest').addEventListener('click', () => {
-    if (!state.pairs.activeKey) return;
-    flushWorkspaceMdSync();
-    openAddTestDialog({ usHint: inferUsMarker() }, spec => anadirNuevoTest(spec));
-  });
-  $('btnDeleteTest').addEventListener('click', async () => {
-    flushWorkspaceMdSync();
-    await eliminarTestSeleccionado();
+  // Selector unificado de vista / test con navegación, alta y baja (<qa-selector>)
+  createSelector('testSelector', {
+    onChange: async ({ value }) => {
+      flushWorkspaceMdSync();
+      await seleccionarTest(value);
+      syncRunner(false);
+    },
+    onAdd: () => {
+      if (!state.pairs.activeKey) return;
+      flushWorkspaceMdSync();
+      openAddTestDialog({ usHint: inferUsMarker() }, spec => anadirNuevoTest(spec));
+    },
+    onDelete: async () => {
+      flushWorkspaceMdSync();
+      await eliminarTestSeleccionado();
+    }
   });
 
   // Aviso al salir con cambios sin guardar
@@ -640,7 +899,7 @@ function bindEvents() {
  */
 function runnerContext() {
   const R = state.report.data;
-  const t = R?.tests?.[state.ui.testIdx] || null;
+  const t = state.ui.testIdx >= 0 ? (R?.tests?.[state.ui.testIdx] || null) : null;
   const pair = state.pairs.map.get(state.pairs.activeKey);
   const presentIdx = t ? new Set(t.xs) : null;
   const missingHashes = (t && R?.commits)
@@ -662,7 +921,7 @@ function runnerContext() {
   }) || [];
 
   return {
-    tab: state.ui.tab,
+    tab: (state.ui.tab === 'detalle' && t) ? 'detalle' : 'resumen',
     test: t ? { name: t.name, fixHash: t.fixCommit?.hash || null, missingHashes } : null,
     tests,
     commits: R?.commits?.map(c => ({ hash: c.hash, fecha: c.fecha })) || [],

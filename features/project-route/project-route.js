@@ -8,7 +8,10 @@
 
 // Imports y constantes de features/project-route/project-route.js
 import {
+  SKIP_DIRS,
+  normalizeRelPath,
   cleanInputPath,
+  joinFsPath,
   ServerDirHandle,
   IDB,
   ensurePermission,
@@ -29,6 +32,7 @@ import {
   getThemeAttr,
   setThemeAttr,
   setElementVisible,
+  createSelector,
   showToast
 } from '../../components/index.js';
 
@@ -38,7 +42,981 @@ const CSS_URL = new URL('./project-route.css', import.meta.url).href;
 const controllers = new WeakMap();
 let activeController = null;
 
-registerFeatureState(FEATURE_NAME, PROJECT_ROUTE_INITIAL_STATE);
+const BACKUP_DIRS = new Set(['respaldo', 'respaldo_original', 'backup', 'backups']);
+const SCAN_MAX_DEPTH = 6;
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 1 · Formatos esperados y plantillas de restauración (.csv y .md)
+ * ══════════════════════════════════════════════════════════════════════ */
+
+export const CSV_FORMAT = Object.freeze({
+  requiredColumns: Object.freeze(['git_version', 'nombre_caso_prueba']),
+  indicatorColumns: Object.freeze(['resultado_final', 'fecha_ejecucion', 'duracion_call', 'ruta_completa']),
+  columns: Object.freeze([
+    'fecha_ejecucion', 'modulo_archivo', 'nombre_caso_prueba',
+    'resultado_final', 'mensaje_error',
+    'duracion_setup', 'duracion_call', 'duracion_teardown',
+    'consultas_db', 'consultas_lectura', 'consultas_escritura',
+    'tiempo_db_total_s', 'tiempo_db_promedio_s', 'consulta_mas_lenta_s',
+    'consultas_duplicadas', 'memoria_peak_mb', 'memoria_final_mb',
+    'marcadores', 'ruta_completa', 'git_version'
+  ]),
+  buildDefaultTemplate(delim = ',') {
+    return this.columns.join(delim) + '\n';
+  }
+});
+
+export const MD_FORMAT = Object.freeze({
+  requiredFields: Object.freeze(['setup', 'pasos', 'oraculo', 'teardown', 'metricas', 'diagnostico']),
+  defaultValues: Object.freeze({
+    setup: 'Pendiente de definir.',
+    pasos: 'Pendiente de definir.',
+    oraculo: 'Pendiente de definir.',
+    teardown: 'Pendiente de definir.',
+    metricas: 'Ninguna.',
+    diagnostico: 'Ninguna.'
+  }),
+  fieldHeaders: Object.freeze({
+    setup: '1. **Setup (Precondiciones):**',
+    pasos: '2. **Ejecución (Pasos a seguir):**',
+    oraculo: '3. **Verificación (Resultado Esperado / Oráculo):**',
+    teardown: '4. **Teardown (Postcondiciones/Limpieza):**',
+    metricas: '5. **Métricas (No aplicables):**',
+    diagnostico: '6. **Diagnóstico (Detalle por métrica):**',
+    ajustes: '7. **Ajustes de gráficos (Parámetros manuales):**'
+  }),
+  storyDefaultValue: 'Pendiente de definir.',
+  acSectionHeader: '## Criterios de Aceptación',
+  casesSectionHeader: '## Casos de Prueba',
+  acDefaultValue: 'Pendiente de definir.',
+  formatAcItem(num, data = '') {
+    const isObj = data && typeof data === 'object';
+    const rawName = isObj ? (data.name ?? '') : '';
+    const rawDesc = isObj
+      ? ('description' in data ? (data.description ?? '') : (data.title ?? ''))
+      : String(data ?? '');
+    const name = String(rawName)
+      .replace(/\r\n/g, '\n')
+      .replace(/\s*\n\s*/g, ' ')
+      .replace(/\*+/g, '')
+      .replace(/:\s*$/, '')
+      .trim();
+    const cleanName = /^pendiente de definir\.?$/i.test(name) ? '' : name;
+    const desc = String(rawDesc)
+      .replace(/\r\n/g, '\n')
+      .replace(/\s*\n\s*/g, ' ')
+      .trim();
+    const cleanDesc = /^pendiente de definir\.?$/i.test(desc) ? '' : desc;
+    const body = cleanDesc || this.acDefaultValue;
+    if (cleanName) {
+      return `- **AC${num}: ${cleanName}:** ${body}`;
+    }
+    return `- **AC${num}:** ${body}`;
+  },
+  buildAcSection(acs = []) {
+    const list = [...(acs || [])]
+      .filter(a => Number.isFinite(Number(a?.num)) && Number(a.num) >= 1)
+      .sort((a, b) => Number(a.num) - Number(b.num));
+    if (!list.length) {
+      return `${this.acSectionHeader}\n> ${this.acDefaultValue}`;
+    }
+    return [
+      this.acSectionHeader,
+      ...list.map(a => this.formatAcItem(Number(a.num), a))
+    ].join('\n');
+  },
+  buildStorySection({ como = '', quiero = '', para = '' } = {}) {
+    const def = this.storyDefaultValue;
+    const fmtClause = (keyword, raw) => {
+      const clean = String(raw ?? '')
+        .replace(/\r\n/g, '\n')
+        .trim()
+        .replace(new RegExp(`^(?:>\\s*)?(?:\\*\\*)?${keyword}(?:\\*\\*)?\\s*[:\\-]?\\s*`, 'i'), '')
+        .trim();
+      const lines = (clean || def).split('\n').map(l => l.trim()).filter(Boolean);
+      return lines
+        .map((l, i) => (i === 0 ? `> **${keyword}** ${l}` : `> ${l}`))
+        .join('\n');
+    };
+    return [
+      '## Historia de Usuario',
+      fmtClause('Como', como),
+      '<br>',
+      fmtClause('Quiero', quiero),
+      '<br>',
+      fmtClause('Para', para)
+    ].join('\n');
+  },
+  buildDefaultHeader({ usTitle = '', usStory = '', storyFields = null, ruta = '', acs = [] } = {}) {
+    const parts = [`# ${usTitle || 'Documentación de Pruebas'}`];
+    const hasStructured = Boolean(
+      storyFields && (storyFields.structured || storyFields.como || storyFields.quiero || storyFields.para)
+    );
+    const trimmedStory = String(usStory || '').trim();
+    if (hasStructured || !trimmedStory || /^pendiente de definir\.?$/i.test(trimmedStory)) {
+      parts.push(this.buildStorySection(storyFields || {}), '---');
+    } else {
+      const quoted = trimmedStory
+        .replace(/\r\n/g, '\n')
+        .split('\n')
+        .map(l => `> ${l}`)
+        .join('\n');
+      parts.push(`## Historia de Usuario\n${quoted}`, '---');
+    }
+    if (ruta) {
+      parts.push(`**Ruta Implementación:** \`${normalizeRelPath(ruta)}\``);
+    }
+    parts.push(this.buildAcSection(acs), '---', this.casesSectionHeader);
+    return parts.join('\n\n') + '\n';
+  },
+  buildDefaultCaseBlock(spec, { globalRuta = '' } = {}) {
+    const labelId = spec.labelId || String(spec.id || '').toUpperCase().replace('_', '-');
+    const titulo = String(spec.titulo || spec.testName).trim();
+    const testName = String(spec.testName || '').trim();
+    const ruta = normalizeRelPath(spec.rutaImpl);
+    const gRuta = normalizeRelPath(globalRuta);
+
+    const lines = [
+      `### Caso de Prueba [${labelId}]: ${titulo}`,
+      `> **Firma Implementación:** \`${testName}\``
+    ];
+    if (ruta && ruta !== gRuta) {
+      lines.push(`> **Ruta Implementación:** \`${ruta}\``);
+    }
+    lines.push(
+      '',
+      `${this.fieldHeaders.setup}\n    - ${this.defaultValues.setup}`,
+      `${this.fieldHeaders.pasos}\n    - ${this.defaultValues.pasos}`,
+      `${this.fieldHeaders.oraculo}\n    - ${this.defaultValues.oraculo}`,
+      `${this.fieldHeaders.teardown}\n    - ${this.defaultValues.teardown}`,
+      `${this.fieldHeaders.metricas}\n    - ${this.defaultValues.metricas}`,
+      `${this.fieldHeaders.diagnostico}\n    - ${this.defaultValues.diagnostico}`,
+      '',
+      '#### Notas:',
+      '>'
+    );
+    return lines.join('\n') + '\n';
+  }
+});
+
+export const PY_FORMAT = Object.freeze({
+  testDefRe: /^[ \t]*(?:async\s+)?def\s+(test_[a-zA-Z0-9_]*)\s*\(/gm,
+  pytestImportRe: /^\s*(?:import\s+pytest\b|from\s+pytest\s+import\b)/m,
+  pytestMarkRe: /@pytest\.mark\.([a-zA-Z_][a-zA-Z0-9_]*)|pytestmark\s*=[^\n]*pytest\.mark\.([a-zA-Z_][a-zA-Z0-9_]*)/gi,
+  buildDefaultHeader({ usTitle = '', usMarker = '' } = {}) {
+    const lines = [];
+    const cleanTitle = String(usTitle || '').replace(/"""/g, "'''").trim();
+    if (cleanTitle) {
+      lines.push(`"""${cleanTitle}."""`, '');
+    }
+    lines.push('import pytest');
+    const marker = String(usMarker || '').trim().replace(/^@pytest\.mark\./i, '');
+    if (marker && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(marker)) {
+      lines.push('', `pytestmark = pytest.mark.${marker}`);
+    }
+    return lines.join('\n') + '\n';
+  }
+});
+
+export const PROJECT_FORMATS = Object.freeze({
+  csv: CSV_FORMAT,
+  md: MD_FORMAT,
+  py: PY_FORMAT
+});
+
+/**
+ * Guardián de integridad del `.csv`: si el archivo fue borrado o perdió la cabecera
+ * mínima esperada (`git_version` y `nombre_caso_prueba`), restaura la plantilla CSV.
+ */
+export function ensureCsvIntegrity(rawCsv, { delim = ',' } = {}) {
+  const text = String(rawCsv || '');
+  const clean = text.replace(/^\uFEFF/, '');
+  const firstLine = clean.split(/\r?\n/).find(l => l.trim() !== '') || '';
+  if (!firstLine) {
+    return { content: CSV_FORMAT.buildDefaultTemplate(delim), restored: true, reason: 'archivo CSV vacío' };
+  }
+  const detectedDelim = firstLine.split(';').length > firstLine.split(',').length ? ';' : ',';
+  const headers = parseCsvLineSimple(firstLine, detectedDelim).map(h => h.trim().toLowerCase());
+  const hasRequired = CSV_FORMAT.requiredColumns.every(col => headers.includes(col));
+  if (!hasRequired) {
+    return { content: CSV_FORMAT.buildDefaultTemplate(delim), restored: true, reason: 'cabecera CSV inválida' };
+  }
+  return { content: text, restored: false, reason: '' };
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 2 · Detección por formato de contenido y correlación de pares
+ * ══════════════════════════════════════════════════════════════════════ */
+
+function parseCsvLineSimple(line, delim = ',') {
+  const out = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') inQuotes = false;
+      else cur += ch;
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delim) {
+      out.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur);
+  return out;
+}
+
+const GENERIC_PY_NAMES = new Set(['tests.py', 'test.py', 'conftest.py', '__init__.py']);
+const GENERIC_MD_TITLES = new Set(['documentacion de pruebas', 'casos de prueba', 'historia de usuario']);
+
+function normalizeTextKey(s) {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function collectStorySignals(text, storyIds, storyNums) {
+  const src = String(text || '');
+  if (!src) return;
+
+  let m;
+  const codeRe = /(?:^|[^a-z0-9])(us|hu)[-_ ]?0*(\d+)(?=[^a-z0-9]|$)/gi;
+  while ((m = codeRe.exec(src)) !== null) {
+    const kind = m[1].toLowerCase();
+    const num = String(parseInt(m[2], 10));
+    if (!num || num === 'NaN') continue;
+    storyIds.add(`${kind}:${num}`);
+    storyIds.add(`story:${num}`);
+    storyNums.add(num);
+  }
+
+  const proseRe = /(?:historia(?:\s+de\s+usuario)?|user\s+story)\s*(?:#|n[°º.]?)?\s*0*(\d+)\b/gi;
+  while ((m = proseRe.exec(src)) !== null) {
+    const num = String(parseInt(m[1], 10));
+    if (!num || num === 'NaN') continue;
+    storyIds.add(`story:${num}`);
+    storyNums.add(num);
+  }
+}
+
+function addTestNameSignal(rawName, testNames, acIds) {
+  const clean = String(rawName || '').replace(/\[.*\]$/, '').trim().toLowerCase();
+  if (!clean) return;
+  testNames.add(clean);
+  const tail = clean.includes('::') ? clean.split('::').pop().trim() : clean;
+  if (tail) {
+    testNames.add(tail);
+    const ac = tail.match(/ac\d+_\d+[a-z]?/i);
+    if (ac) acIds.add(ac[0].toLowerCase());
+  }
+}
+
+function addPyPathSignal(rawPath, filePaths, fileBasenames, storyIds, storyNums) {
+  const fp = normalizeRelPath(rawPath).toLowerCase();
+  if (!fp) return;
+  if (fp.includes('/')) filePaths.add(fp);
+  const base = fp.split('/').pop();
+  if (base) fileBasenames.add(base);
+  collectStorySignals(fp, storyIds, storyNums);
+}
+
+function inspectCsvFormat(text) {
+  const clean = String(text || '').replace(/^\uFEFF/, '');
+  const lines = clean.split(/\r?\n/).filter(l => l.trim() !== '');
+  if (!lines.length) return null;
+
+  const firstLine = lines[0];
+  const delim = firstLine.split(';').length > firstLine.split(',').length ? ';' : ',';
+  const headers = parseCsvLineSimple(firstLine, delim).map(h => h.trim().toLowerCase());
+
+  if (!CSV_FORMAT.requiredColumns.every(c => headers.includes(c))) return null;
+  if (!CSV_FORMAT.indicatorColumns.some(c => headers.includes(c))) return null;
+
+  const testCol = headers.indexOf('nombre_caso_prueba');
+  const routeCol = headers.indexOf('ruta_completa');
+  const modCol = headers.indexOf('modulo_archivo');
+  const markCol = headers.indexOf('marcadores');
+
+  const testNames = new Set();
+  const acIds = new Set();
+  const filePaths = new Set();
+  const fileBasenames = new Set();
+  const storyIds = new Set();
+  const storyNums = new Set();
+
+  for (let i = 1; i < lines.length; i++) {
+    const cols = parseCsvLineSimple(lines[i], delim);
+    if (testCol >= 0 && cols[testCol]) {
+      addTestNameSignal(cols[testCol], testNames, acIds);
+    }
+    if (routeCol >= 0 && cols[routeCol]) {
+      const rawRoute = cols[routeCol].trim();
+      const sepIdx = rawRoute.indexOf('::');
+      const pathPart = sepIdx >= 0 ? rawRoute.slice(0, sepIdx) : rawRoute;
+      addPyPathSignal(pathPart, filePaths, fileBasenames, storyIds, storyNums);
+      if (sepIdx >= 0) {
+        addTestNameSignal(rawRoute.slice(sepIdx + 2), testNames, acIds);
+      }
+    }
+    if (modCol >= 0 && cols[modCol]) {
+      addPyPathSignal(cols[modCol], filePaths, fileBasenames, storyIds, storyNums);
+    }
+    if (markCol >= 0 && cols[markCol]) {
+      collectStorySignals(cols[markCol], storyIds, storyNums);
+    }
+  }
+
+  return {
+    testNames,
+    acIds,
+    filePaths,
+    fileBasenames,
+    storyIds,
+    storyNums,
+    rowCount: Math.max(0, lines.length - 1)
+  };
+}
+
+function inspectMdFormat(text) {
+  const raw = String(text || '').replace(/\r\n/g, '\n');
+  if (!raw.trim()) return null;
+
+  const hasCaseHeading = /^#{3,4}\s+Caso de Prueba\s*\[[^\]]+\]/im.test(raw);
+  const hasFirma = /\*\*Firma Implementaci[oó]n:\*\*/i.test(raw);
+  const hasCasesSection = /^##\s+Casos de Prueba\b/im.test(raw);
+  const hasAcSection = /^##\s+Criterios de Aceptaci[oó]n\b/im.test(raw);
+  const hasUsSection = /^##\s+Historia de Usuario\b/im.test(raw);
+  const hasRutaImpl = /\*\*Ruta Implementaci[oó]n:\*\*/i.test(raw);
+  const hasDocFields = /\*\*(?:Setup|Ejecuci[oó]n|Verificaci[oó]n|Teardown)[^:\n]*:\*\*/i.test(raw);
+  const hasLegacyDesc = /^##\s*Descripciones de Implementaci[oó]n\b/im.test(raw);
+
+  const isQaMd =
+    hasCaseHeading ||
+    hasFirma ||
+    hasLegacyDesc ||
+    hasUsSection ||
+    hasAcSection ||
+    (hasCasesSection && (hasRutaImpl || hasDocFields));
+  if (!isQaMd) return null;
+
+  const testNames = new Set();
+  const acIds = new Set();
+  const filePaths = new Set();
+  const fileBasenames = new Set();
+  const storyIds = new Set();
+  const storyNums = new Set();
+
+  const titleMatch = raw.match(/^#\s+(.*)/m);
+  const title = titleMatch ? titleMatch[1].trim() : '';
+  collectStorySignals(title, storyIds, storyNums);
+
+  const storyMatch = raw.match(/^##\s+Historia de Usuario\s*\n([\s\S]*?)(?=\n[ \t]*>?\s*\*\*Ruta Implementaci[oó]n:\*\*|\n---|\n##\s|$)/im);
+  if (storyMatch && storyNums.size === 0) {
+    collectStorySignals(storyMatch[1], storyIds, storyNums);
+  }
+
+  let m;
+  const firmaRe = /\*\*Firma Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/gi;
+  while ((m = firmaRe.exec(raw)) !== null) {
+    addTestNameSignal(m[1], testNames, acIds);
+  }
+
+  const caseRe = /^#{3,4}\s+(?:Caso de Prueba\s*)?\[([^\]]+)\]/gim;
+  while ((m = caseRe.exec(raw)) !== null) {
+    const ac = m[1].trim().toLowerCase().replace('-', '_');
+    if (ac) acIds.add(ac);
+  }
+
+  const rutaRe = /\*\*Ruta Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/gi;
+  while ((m = rutaRe.exec(raw)) !== null) {
+    const tmpIds = new Set();
+    const tmpNums = new Set();
+    addPyPathSignal(m[1], filePaths, fileBasenames, tmpIds, tmpNums);
+    if (storyNums.size === 0) {
+      tmpIds.forEach(v => storyIds.add(v));
+      tmpNums.forEach(v => storyNums.add(v));
+    }
+  }
+
+  return { testNames, acIds, filePaths, fileBasenames, storyIds, storyNums, title };
+}
+
+function inspectPyFormat(text, relPath = '', { strictDiscovery = true } = {}) {
+  const raw = String(text || '').replace(/\r\n/g, '\n');
+  const normPath = normalizeRelPath(relPath).toLowerCase();
+  const baseName = normPath.split('/').pop() || '';
+
+  if (strictDiscovery && (baseName === 'conftest.py' || baseName === '__init__.py')) {
+    return null;
+  }
+
+  const testNames = new Set();
+  const acIds = new Set();
+  const filePaths = new Set();
+  const fileBasenames = new Set();
+  const storyIds = new Set();
+  const storyNums = new Set();
+  const markers = new Set();
+
+  let m;
+  const defRe = new RegExp(PY_FORMAT.testDefRe.source, 'gm');
+  while ((m = defRe.exec(raw)) !== null) {
+    addTestNameSignal(m[1], testNames, acIds);
+  }
+
+  const markRe = new RegExp(PY_FORMAT.pytestMarkRe.source, 'gi');
+  while ((m = markRe.exec(raw)) !== null) {
+    const mk = (m[1] || m[2] || '').trim().toLowerCase();
+    if (mk) {
+      markers.add(mk);
+      collectStorySignals(mk, storyIds, storyNums);
+    }
+  }
+
+  const hasPytestImport = PY_FORMAT.pytestImportRe.test(raw);
+  const hasTestDef = testNames.size > 0;
+  const hasPytestMark = markers.size > 0;
+
+  if (strictDiscovery) {
+    if (!hasTestDef && !(hasPytestImport && hasPytestMark)) return null;
+  } else {
+    if (!hasTestDef && !hasPytestImport && !hasPytestMark) return null;
+  }
+
+  if (normPath) {
+    if (normPath.includes('/')) filePaths.add(normPath);
+    if (baseName) fileBasenames.add(baseName);
+    if (storyNums.size === 0) collectStorySignals(normPath, storyIds, storyNums);
+  }
+
+  return { testNames, acIds, filePaths, fileBasenames, storyIds, storyNums, markers };
+}
+
+function validateFileByExt(ext, text, relPath = '') {
+  if (ext === 'csv') {
+    const meta = inspectCsvFormat(text);
+    return meta
+      ? { ok: true, meta, reason: `CSV válido (${meta.rowCount} filas)` }
+      : { ok: false, meta: null, reason: 'Formato CSV inválido (requiere columnas git_version, nombre_caso_prueba y métricas QA)' };
+  }
+  if (ext === 'md') {
+    const meta = inspectMdFormat(text);
+    return meta
+      ? { ok: true, meta, reason: 'MD válido' }
+      : { ok: false, meta: null, reason: 'Formato MD inválido (no sigue la estructura de documentación QA)' };
+  }
+  if (ext === 'py') {
+    if (!String(relPath || '').toLowerCase().endsWith('.py')) {
+      return { ok: false, meta: null, reason: 'La ruta debe apuntar a un archivo .py' };
+    }
+    const meta = inspectPyFormat(text, relPath, { strictDiscovery: false });
+    return meta
+      ? { ok: true, meta, reason: `PY válido (${meta.testNames.size} tests)` }
+      : { ok: false, meta: null, reason: 'Formato PY inválido (sin funciones test_* ni uso de pytest)' };
+  }
+  return { ok: false, meta: null, reason: 'Extensión no soportada' };
+}
+
+async function getFileHandleByRelPath(rootDirHandle, relPath) {
+  if (!rootDirHandle || !relPath) return null;
+  const clean = normalizeRelPath(relPath);
+  if (!clean) return null;
+
+  const tryParts = async parts => {
+    let dir = rootDirHandle;
+    for (let i = 0; i < parts.length - 1; i++) {
+      dir = await dir.getDirectoryHandle(parts[i]);
+    }
+    const name = parts[parts.length - 1];
+    const handle = await dir.getFileHandle(name);
+    const norm = parts.join('/');
+    const folder = parts.slice(0, -1).join('/');
+    return { handle, dirHandle: dir, relPath: norm, folder, name };
+  };
+
+  const parts = clean.split('/').filter(Boolean);
+  if (!parts.length) return null;
+
+  try {
+    return await tryParts(parts);
+  } catch (_) {
+    if (parts.length > 1 && parts[0].toLowerCase() === rootDirHandle.name.toLowerCase()) {
+      try { return await tryParts(parts.slice(1)); } catch (_) {}
+    }
+    return null;
+  }
+}
+
+async function writeNewFileByRelPath(rootDirHandle, relPath, content) {
+  const clean = normalizeRelPath(relPath);
+  const parts = clean.split('/').filter(Boolean);
+  if (!parts.length) throw new Error('Ruta de archivo inválida.');
+
+  let dir = rootDirHandle;
+  for (let i = 0; i < parts.length - 1; i++) {
+    dir = await dir.getDirectoryHandle(parts[i], { create: true });
+  }
+  const fileHandle = await dir.getFileHandle(parts[parts.length - 1], { create: true });
+  if (!await ensurePermission(fileHandle, true)) {
+    throw new Error(`Sin permiso de escritura en ${clean}`);
+  }
+  const w = await fileHandle.createWritable();
+  await w.write(content);
+  await w.close();
+  return { handle: fileHandle, dirHandle: dir, relPath: parts.join('/') };
+}
+
+async function deleteFileByRelPath(rootDirHandle, relPath) {
+  if (!rootDirHandle || !relPath) return false;
+  const clean = normalizeRelPath(relPath);
+  const parts = clean.split('/').filter(Boolean);
+  if (!parts.length) return false;
+
+  const tryDelete = async segs => {
+    let dir = rootDirHandle;
+    for (let i = 0; i < segs.length - 1; i++) {
+      dir = await dir.getDirectoryHandle(segs[i]);
+    }
+    if (!await ensurePermission(dir, true)) {
+      throw new Error(`Sin permiso de escritura en ${segs.slice(0, -1).join('/') || '/'}`);
+    }
+    await dir.removeEntry(segs[segs.length - 1]);
+    return true;
+  };
+
+  try {
+    return await tryDelete(parts);
+  } catch (e) {
+    if (parts.length > 1 && parts[0].toLowerCase() === rootDirHandle.name.toLowerCase()) {
+      return await tryDelete(parts.slice(1));
+    }
+    throw e;
+  }
+}
+
+async function listProjectDirectories(rootDirHandle, maxDepth = SCAN_MAX_DEPTH) {
+  const dirs = [''];
+  if (!rootDirHandle) return dirs;
+
+  async function walk(dirHandle, parent, depth) {
+    if (depth >= maxDepth) return;
+    try {
+      for await (const [name, handle] of dirHandle.entries()) {
+        if (
+          handle.kind === 'directory' &&
+          !SKIP_DIRS.has(name) &&
+          !BACKUP_DIRS.has(name.toLowerCase()) &&
+          !name.startsWith('.')
+        ) {
+          const rel = parent ? `${parent}/${name}` : name;
+          dirs.push(rel);
+          await walk(handle, rel, depth + 1);
+        }
+      }
+    } catch (_) {}
+  }
+
+  await walk(rootDirHandle, '', 0);
+  return [...new Set(dirs)].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+}
+
+function setIntersectionCount(a, b) {
+  if (!a?.size || !b?.size) return 0;
+  let count = 0;
+  for (const x of a) if (b.has(x)) count++;
+  return count;
+}
+
+function countMatchingBasenames(a, b) {
+  let specific = 0;
+  let generic = 0;
+  if (!a?.size || !b?.size) return { specific, generic, total: 0 };
+  for (const name of a) {
+    if (!b.has(name)) continue;
+    if (GENERIC_PY_NAMES.has(name)) generic++;
+    else specific++;
+  }
+  return { specific, generic, total: specific + generic };
+}
+
+function computeMetaAffinity(metaA, metaB, sameFolder = false) {
+  const testMatches = setIntersectionCount(metaA.testNames, metaB.testNames);
+  const exactPathMatches = setIntersectionCount(metaA.filePaths, metaB.filePaths);
+  const baseMatches = countMatchingBasenames(metaA.fileBasenames, metaB.fileBasenames);
+  const exactStoryMatches = setIntersectionCount(metaA.storyIds, metaB.storyIds);
+  const numStoryMatches = setIntersectionCount(metaA.storyNums, metaB.storyNums);
+  const acMatches = setIntersectionCount(metaA.acIds, metaB.acIds);
+
+  const hasStoryConflict = metaA.storyNums.size > 0 && metaB.storyNums.size > 0 && numStoryMatches === 0;
+  if (hasStoryConflict && testMatches === 0 && exactPathMatches === 0) return 0;
+
+  const hasPathSignal = exactPathMatches > 0 || baseMatches.specific > 0;
+  const hasStorySignal = exactStoryMatches > 0 || numStoryMatches > 0;
+  const hasStrongSignal = testMatches > 0 || hasPathSignal || hasStorySignal;
+
+  if (!hasStrongSignal) {
+    if (acMatches === 0) return 0;
+    const testsConflict = metaA.testNames.size > 0 && metaB.testNames.size > 0;
+    const pathsConflict = metaA.fileBasenames.size > 0 && metaB.fileBasenames.size > 0 && baseMatches.total === 0;
+    if (testsConflict || pathsConflict) return 0;
+  }
+
+  let score = 0;
+  if (testMatches > 0) {
+    const denom = Math.max(1, Math.min(metaA.testNames.size, metaB.testNames.size));
+    score += testMatches * 20 + Math.round((testMatches / denom) * 15);
+  }
+  score += exactPathMatches * 14;
+  score += baseMatches.specific * 8 + baseMatches.generic * 2;
+  score += exactStoryMatches * 12;
+  if (exactStoryMatches === 0 && numStoryMatches > 0) {
+    score += numStoryMatches * 8;
+  }
+  if (acMatches > 0) {
+    score += hasStrongSignal ? acMatches * 3 : acMatches * 2;
+  }
+  if (score > 0 && sameFolder) score += 1;
+  return score;
+}
+
+function computePyAffinity(storyMeta, pyItem) {
+  const pm = pyItem.meta;
+  const pyPathLow = pyItem.path.toLowerCase();
+  const pyBaseLow = pyItem.name.toLowerCase();
+
+  const exactPathMatch = storyMeta.filePaths.has(pyPathLow);
+  const baseMatch = storyMeta.fileBasenames.has(pyBaseLow);
+  const specificBaseMatch = baseMatch && !GENERIC_PY_NAMES.has(pyBaseLow);
+  const testMatches = setIntersectionCount(storyMeta.testNames, pm.testNames);
+  const numStoryMatches = setIntersectionCount(storyMeta.storyNums, pm.storyNums);
+  const acMatches = setIntersectionCount(storyMeta.acIds, pm.acIds);
+
+  const hasStoryConflict = storyMeta.storyNums.size > 0 && pm.storyNums.size > 0 && numStoryMatches === 0;
+  if (hasStoryConflict && testMatches === 0 && !exactPathMatch) return 0;
+
+  let score = 0;
+  if (exactPathMatch) score += 60;
+  else if (specificBaseMatch) score += 28;
+  else if (baseMatch) score += 6;
+
+  score += testMatches * 22;
+  score += numStoryMatches * 14;
+  if (score > 0 && acMatches > 0) score += acMatches * 3;
+  return score;
+}
+
+function mergeStoryMeta(target, src) {
+  if (!src) return;
+  src.testNames?.forEach(v => target.testNames.add(v));
+  src.acIds?.forEach(v => target.acIds.add(v));
+  src.filePaths?.forEach(v => target.filePaths.add(v));
+  src.fileBasenames?.forEach(v => target.fileBasenames.add(v));
+  src.storyIds?.forEach(v => target.storyIds.add(v));
+  src.storyNums?.forEach(v => target.storyNums.add(v));
+}
+
+function stripRedundantDocPrefix(rawTitle) {
+  const s = String(rawTitle || '').trim();
+  if (!s) return '';
+  const m = s.match(/documentaci[oó]n\s+de\s+pruebas\s*[:\-–—]\s*(.*)$/i);
+  if (m) return m[1].trim();
+  return s.replace(/^documentaci[oó]n\s+de\s+pruebas\b\s*[:\-–—]?\s*/i, '').trim();
+}
+
+function buildStoryLabel(story) {
+  const num = story.storyNum;
+  const prefersHu = num && story.meta.storyIds.has(`hu:${num}`) && !story.meta.storyIds.has(`us:${num}`);
+  const code = num ? `${prefersHu ? 'HU' : 'US'}-${String(num).padStart(2, '0')}` : '';
+
+  const strippedTitle = stripRedundantDocPrefix(story.md?.meta?.title);
+  const normTitle = normalizeTextKey(strippedTitle);
+  const cleanTitle = strippedTitle && !GENERIC_MD_TITLES.has(normTitle) ? strippedTitle : '';
+
+  if (code && cleanTitle) {
+    const hasCodeInTitle = new RegExp(`(?:us|hu)[-_ ]?0*${num}\\b`, 'i').test(cleanTitle);
+    const full = hasCodeInTitle ? cleanTitle : `${code}: ${cleanTitle}`;
+    return full.length > 68 ? full.slice(0, 65).trimEnd() + '…' : full;
+  }
+  if (code) return code;
+  if (cleanTitle) return cleanTitle.length > 68 ? cleanTitle.slice(0, 65).trimEnd() + '…' : cleanTitle;
+  return story.csv?.stem || story.md?.stem || 'Historia sin nombre';
+}
+
+function buildProjectStories(csvFiles, mdFiles, pyFiles, rootDirHandle) {
+  const sortedMd = [...mdFiles].sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
+  const sortedCsv = [...csvFiles].sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
+  const sortedPy = [...pyFiles].sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
+
+  const groups = [];
+  const byStoryNum = new Map();
+
+  const createGroup = () => ({
+    storyNum: '',
+    md: null,
+    csv: null,
+    py: null,
+    meta: {
+      testNames: new Set(),
+      acIds: new Set(),
+      filePaths: new Set(),
+      fileBasenames: new Set(),
+      storyIds: new Set(),
+      storyNums: new Set()
+    }
+  });
+
+  const singleStoryNum = meta => (meta?.storyNums?.size === 1 ? [...meta.storyNums][0] : '');
+
+  // 1) Sembrar historias desde los .md válidos (el primero que aparezca por historia se conserva)
+  for (const md of sortedMd) {
+    const sNum = singleStoryNum(md.meta);
+    let grp = sNum ? byStoryNum.get(sNum) : null;
+
+    if (!grp) {
+      let best = null;
+      let bestScore = 0;
+      for (const g of groups) {
+        const sc = computeMetaAffinity(g.meta, md.meta, g.md?.folder === md.folder);
+        if (sc > bestScore) { bestScore = sc; best = g; }
+      }
+      grp = best;
+    }
+
+    if (!grp) {
+      grp = createGroup();
+      if (sNum) {
+        grp.storyNum = sNum;
+        byStoryNum.set(sNum, grp);
+      }
+      groups.push(grp);
+    }
+
+    if (!grp.md) {
+      grp.md = md;
+      mergeStoryMeta(grp.meta, md.meta);
+      if (!grp.storyNum && sNum) {
+        grp.storyNum = sNum;
+        if (!byStoryNum.has(sNum)) byStoryNum.set(sNum, grp);
+      }
+    }
+  }
+
+  // 2) Asociar o sembrar historias desde los .csv válidos (el primero por historia se conserva)
+  for (const csv of sortedCsv) {
+    const sNum = singleStoryNum(csv.meta);
+    let grp = sNum ? byStoryNum.get(sNum) : null;
+
+    if (!grp) {
+      let best = null;
+      let bestScore = 0;
+      for (const g of groups) {
+        const refFolder = g.csv?.folder ?? g.md?.folder ?? '';
+        const sc = computeMetaAffinity(g.meta, csv.meta, refFolder === csv.folder);
+        if (sc > bestScore) { bestScore = sc; best = g; }
+      }
+      grp = best;
+    }
+
+    if (!grp) {
+      grp = createGroup();
+      if (sNum) {
+        grp.storyNum = sNum;
+        byStoryNum.set(sNum, grp);
+      }
+      groups.push(grp);
+    }
+
+    if (!grp.csv) {
+      grp.csv = csv;
+      mergeStoryMeta(grp.meta, csv.meta);
+      if (!grp.storyNum && sNum) {
+        grp.storyNum = sNum;
+        if (!byStoryNum.has(sNum)) byStoryNum.set(sNum, grp);
+      }
+    }
+  }
+
+  // 3) Asociar el primer .py coincidente a cada historia
+  for (const grp of groups) {
+    let bestPy = null;
+    let bestScore = 0;
+    for (const py of sortedPy) {
+      const sc = computePyAffinity(grp.meta, py);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestPy = py;
+      }
+    }
+    if (bestPy) grp.py = bestPy;
+  }
+
+  const usedKeys = new Set();
+  const uniqueKey = raw => {
+    const base = String(raw || 'historia')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'historia';
+    let k = base;
+    let n = 2;
+    while (usedKeys.has(k)) { k = `${base}_${n++}`; }
+    usedKeys.add(k);
+    return k;
+  };
+
+  const stories = groups.map((grp, idx) => {
+    const storyNum = grp.storyNum || (grp.meta.storyNums.size === 1 ? [...grp.meta.storyNums][0] : '');
+    grp.storyNum = storyNum;
+    const storyId = storyNum ? `us${String(storyNum).padStart(2, '0')}` : '';
+    const label = buildStoryLabel(grp);
+    const rawKey = storyNum
+      ? `us-${String(storyNum).padStart(2, '0')}`
+      : (grp.csv?.stem || grp.md?.stem || `historia_${idx + 1}`);
+    const key = uniqueKey(rawKey);
+
+    const csv = grp.csv;
+    const md = grp.md;
+    const py = grp.py;
+
+    return {
+      key,
+      label,
+      storyId,
+      storyNum,
+      title: md?.meta?.title || '',
+      dirHandle: csv?.dirHandle || md?.dirHandle || py?.dirHandle || rootDirHandle || null,
+      folder: csv?.folder ?? md?.folder ?? '',
+      mdDirHandle: md?.dirHandle || null,
+      mdFolder: md?.folder || '',
+
+      csvHandle: csv?.handle || null,
+      csvName: csv?.name || '',
+      csvPath: csv?.path || '',
+      csvStatus: csv ? 'ok' : 'missing',
+      csvReason: csv ? `CSV válido (${csv.meta.rowCount} filas)` : 'Sin archivo .csv',
+      csv,
+
+      mdHandle: md?.handle || null,
+      mdName: md?.name || '',
+      mdPath: md?.path || '',
+      mdStatus: md ? 'ok' : 'missing',
+      mdReason: md ? 'MD válido' : 'Sin archivo .md',
+      md,
+
+      pyHandle: py?.handle || null,
+      pyName: py?.name || '',
+      pyPath: py?.path || '',
+      pyStatus: py ? 'ok' : 'missing',
+      pyReason: py ? `PY válido (${py.meta.testNames.size} tests)` : 'Sin archivo .py',
+      py,
+      pyManual: false
+    };
+  });
+
+  stories.sort((a, b) => {
+    if (a.storyNum && b.storyNum) return Number(a.storyNum) - Number(b.storyNum);
+    if (a.storyNum) return -1;
+    if (b.storyNum) return 1;
+    return a.label.localeCompare(b.label, undefined, { numeric: true });
+  });
+
+  return stories;
+}
+
+async function scanProjectFilesByFormat(rootDirHandle) {
+  const csvFiles = [];
+  const mdFiles = [];
+  const pyFiles = [];
+
+  async function walk(dirHandle, parent, depth) {
+    if (depth > SCAN_MAX_DEPTH) return;
+    try {
+      for await (const [name, handle] of dirHandle.entries()) {
+        const relPath = parent ? `${parent}/${name}` : name;
+        if (handle.kind === 'file') {
+          const lower = name.toLowerCase();
+          if (lower.endsWith('.csv')) {
+            try {
+              const text = await (await handle.getFile()).text();
+              const meta = inspectCsvFormat(text);
+              if (meta) {
+                csvFiles.push({
+                  name,
+                  stem: name.replace(/\.csv$/i, ''),
+                  path: relPath,
+                  folder: parent,
+                  handle,
+                  dirHandle,
+                  meta
+                });
+              }
+            } catch (_) {}
+          } else if (lower.endsWith('.md')) {
+            try {
+              const text = await (await handle.getFile()).text();
+              const meta = inspectMdFormat(text);
+              if (meta) {
+                mdFiles.push({
+                  name,
+                  stem: name.replace(/\.md$/i, ''),
+                  path: relPath,
+                  folder: parent,
+                  handle,
+                  dirHandle,
+                  meta
+                });
+              }
+            } catch (_) {}
+          } else if (lower.endsWith('.py')) {
+            try {
+              const text = await (await handle.getFile()).text();
+              const meta = inspectPyFormat(text, relPath, { strictDiscovery: true });
+              if (meta) {
+                pyFiles.push({
+                  name,
+                  stem: name.replace(/\.py$/i, ''),
+                  path: relPath,
+                  folder: parent,
+                  handle,
+                  dirHandle,
+                  meta
+                });
+              }
+            } catch (_) {}
+          }
+        } else if (
+          handle.kind === 'directory' &&
+          !SKIP_DIRS.has(name) &&
+          !BACKUP_DIRS.has(name.toLowerCase()) &&
+          !name.startsWith('.')
+        ) {
+          await walk(handle, relPath, depth + 1);
+        }
+      }
+    } catch (_) { /* ignorar carpetas sin permiso */ }
+  }
+
+  if (rootDirHandle) {
+    await walk(rootDirHandle, '', 0);
+  }
+  const pairs = buildProjectStories(csvFiles, mdFiles, pyFiles, rootDirHandle);
+  return { csvFiles, mdFiles, pyFiles, pairs, formats: PROJECT_FORMATS };
+}
+
+registerFeatureState(FEATURE_NAME, {
+  ...PROJECT_ROUTE_INITIAL_STATE,
+  formats: PROJECT_FORMATS
+});
+setFeatureState(FEATURE_NAME, { formats: PROJECT_FORMATS });
 
 /** Única función del software autorizada a interpretar RUTAS_DEFECTO desde config.json. */
 function extractDefaultProjectRoute(cfg = {}) {
@@ -117,6 +1095,12 @@ export class QaProjectRoute extends HTMLElement {
     this._skipNextBlur = false;
     this._hydrated = false;
     this._hydratePromise = null;
+    this._csvFiles = [];
+    this._mdFiles = [];
+    this._pyFiles = [];
+    this._stories = [];
+    this._activeStoryKey = '';
+    this._storyOverrides = new Map();
 
     const root = this.attachShadow({ mode: 'open' });
     this._styles = createStyleManager(root, CSS_URL);
@@ -168,6 +1152,81 @@ export class QaProjectRoute extends HTMLElement {
               title="Establecer ruta por defecto y bloquear edición"
             >🔒 Establecer Ruta</qa-button>
           </div>
+
+          <div class="pr-story-bar hidden" data-ref="storyBar" part="story-bar">
+            <div class="pr-story-col">
+              <span class="pr-story-lbl">Historia</span>
+              <qa-selector
+                class="pr-story-selector"
+                data-ref="storySelector"
+                size="xs"
+                full-width
+                allow-add
+                empty-label="— Sin historias detectadas —"
+                add-label="➕ Nueva historia de usuario..."
+                delete-label="🗑️"
+                prev-title="Historia anterior"
+                next-title="Historia siguiente"
+                delete-title="Eliminar la historia de usuario seleccionada (.md, .csv y .py)"
+                aria-label="Seleccionar historia de usuario"
+              ></qa-selector>
+            </div>
+
+            <div class="pr-files-col">
+              <div class="pr-file-row">
+                <span class="pr-ext-tag">.csv</span>
+                <input
+                  type="text"
+                  class="pr-file-input"
+                  data-ref="csvInput"
+                  data-ext="csv"
+                  list="prCsvDatalist"
+                  placeholder="Ruta al archivo .csv de métricas..."
+                  aria-label="Ruta del archivo .csv"
+                  autocomplete="off"
+                  spellcheck="false"
+                >
+                <span class="pr-file-ind is-missing" data-ref="csvInd">✕ Sin archivo</span>
+              </div>
+
+              <div class="pr-file-row">
+                <span class="pr-ext-tag">.md</span>
+                <input
+                  type="text"
+                  class="pr-file-input"
+                  data-ref="mdInput"
+                  data-ext="md"
+                  list="prMdDatalist"
+                  placeholder="Ruta al archivo .md de documentación..."
+                  aria-label="Ruta del archivo .md"
+                  autocomplete="off"
+                  spellcheck="false"
+                >
+                <span class="pr-file-ind is-missing" data-ref="mdInd">✕ Sin archivo</span>
+              </div>
+
+              <div class="pr-file-row">
+                <span class="pr-ext-tag">.py</span>
+                <input
+                  type="text"
+                  class="pr-file-input"
+                  data-ref="pyInput"
+                  data-ext="py"
+                  list="prPyDatalist"
+                  placeholder="Ruta al archivo .py del test..."
+                  aria-label="Ruta del archivo .py"
+                  autocomplete="off"
+                  spellcheck="false"
+                >
+                <span class="pr-file-ind is-missing" data-ref="pyInd">✕ Sin archivo</span>
+              </div>
+
+              <datalist id="prCsvDatalist" data-ref="csvList"></datalist>
+              <datalist id="prMdDatalist" data-ref="mdList"></datalist>
+              <datalist id="prPyDatalist" data-ref="pyList"></datalist>
+            </div>
+          </div>
+
           <slot></slot>
         </div>
       </section>
@@ -186,6 +1245,25 @@ export class QaProjectRoute extends HTMLElement {
     this._btnSelect = q('btnSelect');
     this._btnRefresh = q('btnRefresh');
     this._btnToggleLock = q('btnToggleLock');
+    this._storyBar = q('storyBar');
+    this._fileInputs = { csv: q('csvInput'), md: q('mdInput'), py: q('pyInput') };
+    this._fileInds = { csv: q('csvInd'), md: q('mdInd'), py: q('pyInd') };
+    this._fileLists = { csv: q('csvList'), md: q('mdList'), py: q('pyList') };
+
+    this._storySelector = createSelector(q('storySelector'), {
+      theme: this.theme,
+      onChange: ({ value }) => this._handleStoryChange(value),
+      onAdd: () => {
+        this._emit('project-story-create-request', {
+          fullPath: this._fullPath,
+          isServerHandle: Boolean(this._dirHandle?.isServerHandle),
+          stories: this._stories,
+          mdFiles: this._mdFiles,
+          pyFiles: this._pyFiles
+        });
+      },
+      onDelete: () => this._handleStoryDeleteRequest()
+    });
 
     this._bindEvents();
   }
@@ -271,6 +1349,7 @@ export class QaProjectRoute extends HTMLElement {
   }
 
   /** Desconecta el proyecto actual y limpia estado global y banner. */
+  /** Desconecta el proyecto actual y limpia estado global y banner. */
   disconnect({ clearInput = true, silent = false } = {}) {
     const wasConnected = Boolean(this._dirHandle || this._fullPath);
     this._dirHandle = null;
@@ -279,6 +1358,12 @@ export class QaProjectRoute extends HTMLElement {
     this._lastAppliedPath = '';
     this._lastAttemptedInput = '';
     this._refreshing = false;
+    this._csvFiles = [];
+    this._mdFiles = [];
+    this._pyFiles = [];
+    this._stories = [];
+    this._activeStoryKey = '';
+    this._storyOverrides.clear();
 
     this._hideBanner();
     if (clearInput) this._input.value = '';
@@ -292,13 +1377,237 @@ export class QaProjectRoute extends HTMLElement {
       locked: this._locked,
       refreshing: false,
       pendingResume: false,
-      status: 'idle'
+      status: 'idle',
+      csvFiles: [],
+      mdFiles: [],
+      pyFiles: [],
+      pairs: [],
+      activeStoryKey: '',
+      formats: PROJECT_FORMATS
     });
     this._renderUI();
 
     if (wasConnected && !silent) {
       this._emit('project-disconnect', { cleared: clearInput });
     }
+  }
+
+  /** Re-escanea por formato los archivos .csv, .md y .py del proyecto conectado y actualiza el estado global. */
+  async rescanFiles({ preserveActiveKey = this._activeStoryKey } = {}) {
+    if (!this._dirHandle) {
+      return {
+        csvFiles: [],
+        mdFiles: [],
+        pyFiles: [],
+        pairs: [],
+        activeStoryKey: '',
+        formats: PROJECT_FORMATS
+      };
+    }
+    const scan = await scanProjectFilesByFormat(this._dirHandle);
+    await this._applyStoredOverrides(scan.pairs);
+
+    this._csvFiles = scan.csvFiles;
+    this._mdFiles = scan.mdFiles;
+    this._pyFiles = scan.pyFiles;
+    this._stories = scan.pairs;
+    this._activeStoryKey = scan.pairs.some(s => s.key === preserveActiveKey)
+      ? preserveActiveKey
+      : (scan.pairs[0]?.key || '');
+
+    this._renderStoriesUI();
+    this._publishState({
+      csvFiles: scan.csvFiles,
+      mdFiles: scan.mdFiles,
+      pyFiles: scan.pyFiles,
+      pairs: scan.pairs,
+      activeStoryKey: this._activeStoryKey,
+      formats: scan.formats
+    });
+    return { ...scan, activeStoryKey: this._activeStoryKey };
+  }
+
+  getActiveStory() {
+    return this._stories.find(s => s.key === this._activeStoryKey) || null;
+  }
+
+  /** Lista todas las subcarpetas navegables dentro del proyecto conectado. */
+  async listProjectDirs() {
+    return listProjectDirectories(this._dirHandle);
+  }
+
+  /** Abre el selector nativo para elegir una carpeta dentro del proyecto conectado. */
+  async pickProjectSubdirectory(initialRelDir = '') {
+    if (!this._dirHandle?.isServerHandle || !this._fullPath) {
+      return { ok: false, unavailable: true };
+    }
+    const cleanInit = normalizeRelPath(initialRelDir);
+    const startDir = cleanInit ? joinFsPath(this._fullPath, cleanInit) : this._fullPath;
+    const native = await pickDirectoryNative(startDir);
+    if (!native.available) return { ok: false, unavailable: true };
+    if (native.cancelled || !native.path) return { ok: false, cancelled: true };
+
+    const rootNorm = String(this._fullPath).replace(/\\/g, '/').replace(/\/+$/, '');
+    const pickedNorm = String(native.path).replace(/\\/g, '/').replace(/\/+$/, '');
+
+    if (pickedNorm.toLowerCase() === rootNorm.toLowerCase()) {
+      return { ok: true, relDir: '' };
+    }
+    if (pickedNorm.toLowerCase().startsWith((rootNorm + '/').toLowerCase())) {
+      return { ok: true, relDir: pickedNorm.slice(rootNorm.length + 1) };
+    }
+    return {
+      ok: false,
+      outside: true,
+      error: 'La carpeta seleccionada debe estar dentro de la carpeta del proyecto.'
+    };
+  }
+
+  /** Crea los archivos plantilla .md y .py de una nueva historia, re-escanea y la selecciona. */
+  async createStoryFiles({ mdRelPath, mdContent, pyRelPath, pyContent }) {
+    if (!this._dirHandle) {
+      return { ok: false, error: 'No hay ningún proyecto conectado.' };
+    }
+    if (!await ensurePermission(this._dirHandle, true)) {
+      return { ok: false, error: 'Sin permiso de escritura en la carpeta del proyecto.' };
+    }
+
+    const cleanMd = normalizeRelPath(mdRelPath);
+    const cleanPy = normalizeRelPath(pyRelPath);
+    if (!cleanMd || !cleanPy) {
+      return { ok: false, error: 'Faltan las rutas para crear los archivos .md y .py.' };
+    }
+
+    const existingMd = await getFileHandleByRelPath(this._dirHandle, cleanMd);
+    if (existingMd) {
+      return { ok: false, error: `Ya existe el archivo .md: ${cleanMd}` };
+    }
+    const existingPy = await getFileHandleByRelPath(this._dirHandle, cleanPy);
+    if (existingPy) {
+      return { ok: false, error: `Ya existe el archivo .py: ${cleanPy}` };
+    }
+
+    try {
+      await writeNewFileByRelPath(this._dirHandle, cleanMd, mdContent);
+      await writeNewFileByRelPath(this._dirHandle, cleanPy, pyContent);
+    } catch (e) {
+      return { ok: false, error: e.message || 'No se pudieron crear los archivos.' };
+    }
+
+    const scan = await this.rescanFiles({ preserveActiveKey: '' });
+    const createdStory = scan.pairs.find(
+      s => normalizeRelPath(s.mdPath).toLowerCase() === cleanMd.toLowerCase()
+    ) || scan.pairs[scan.pairs.length - 1] || null;
+
+    if (createdStory) {
+      this._activeStoryKey = createdStory.key;
+      this._renderStoriesUI();
+      this._publishState({ activeStoryKey: createdStory.key });
+    }
+    return { ok: true, story: createdStory, scan };
+  }
+
+  /** Devuelve los archivos eliminables de una historia (excluyendo los compartidos con otras). */
+  getStoryDeletableFiles(story) {
+    if (!story) return { toDelete: [], shared: [] };
+    const toDelete = [];
+    const shared = [];
+    for (const ext of ['md', 'csv', 'py']) {
+      const handle = story[`${ext}Handle`];
+      const rawPath = story[`${ext}Path`];
+      if (!handle || !rawPath) continue;
+      const norm = normalizeRelPath(rawPath).toLowerCase();
+      const usedElsewhere = this._stories.some(
+        s => s.key !== story.key && normalizeRelPath(s[`${ext}Path`]).toLowerCase() === norm
+      );
+      if (usedElsewhere) shared.push({ ext, path: rawPath });
+      else toDelete.push({ ext, path: rawPath });
+    }
+    return { toDelete, shared };
+  }
+
+  /** Elimina de disco los archivos indicados de una historia, re-escanea y actualiza la selección. */
+  async deleteStoryFiles(storyKey, relPaths = []) {
+    if (!this._dirHandle) {
+      return { ok: false, error: 'No hay ningún proyecto conectado.' };
+    }
+    const idx = this._stories.findIndex(s => s.key === storyKey);
+    const nextFallbackKey = idx >= 0
+      ? (this._stories[idx + 1]?.key || this._stories[idx - 1]?.key || '')
+      : '';
+
+    const deleted = [];
+    const failed = [];
+    for (const relPath of relPaths) {
+      try {
+        await deleteFileByRelPath(this._dirHandle, relPath);
+        deleted.push(relPath);
+      } catch (e) {
+        failed.push({ path: relPath, error: e.message });
+      }
+    }
+
+    this._storyOverrides.delete(storyKey);
+    const scan = await this.rescanFiles({ preserveActiveKey: nextFallbackKey });
+    return {
+      ok: failed.length === 0,
+      deleted,
+      failed,
+      scan,
+      nextStory: this.getActiveStory()
+    };
+  }
+
+  /** Actualiza los metadatos e indicadores de la historia activa tras cambios externos (ej. al crear .md). */
+  syncStoryMetadata(updatedStory) {
+    if (!updatedStory?.key) return;
+    const idx = this._stories.findIndex(s => s.key === updatedStory.key);
+    if (idx >= 0) this._stories[idx] = updatedStory;
+    if (updatedStory.key === this._activeStoryKey) {
+      this._renderActiveStoryFiles();
+    }
+    this._publishState({ pairs: [...this._stories] });
+  }
+
+  /** Resuelve y valida una ruta editada por el usuario para .csv, .md o .py de la historia activa. */
+  async setStoryFilePath(ext, rawPath, { silent = false } = {}) {
+    const story = this.getActiveStory();
+    if (!story || !this._dirHandle || !['csv', 'md', 'py'].includes(ext)) return false;
+
+    const normalized = this._normalizeStoryInputPath(rawPath);
+    const curPath = story[`${ext}Path`] || '';
+    const curStatus = story[`${ext}Status`] || 'missing';
+    if (normalized === curPath && (curStatus === 'ok' || (!normalized && curStatus === 'missing'))) {
+      this._renderActiveStoryFiles();
+      return curStatus === 'ok';
+    }
+
+    const overrides = this._storyOverrides.get(story.key) || {};
+    overrides[ext] = normalized;
+    this._storyOverrides.set(story.key, overrides);
+
+    const res = await this._applyFilePathToStory(story, ext, normalized);
+    this._renderActiveStoryFiles();
+    this._publishState({ pairs: [...this._stories] });
+
+    if (!silent) {
+      if (res.status === 'invalid') {
+        showToast(res.reason, 'warn');
+      } else if (res.status === 'missing' && normalized) {
+        showToast(`No se encontró el archivo: ${normalized}`, 'warn');
+      }
+      this._emit('project-story-file-change', {
+        ext,
+        story,
+        key: story.key,
+        path: story[`${ext}Path`],
+        status: res.status,
+        reason: res.reason,
+        valid: res.status === 'ok',
+        pairs: this._stories
+      });
+    }
+    return res.status === 'ok';
   }
 
   /** Valida y conecta una ruta escrita o pegada (vía features/common.js). */
@@ -596,11 +1905,13 @@ export class QaProjectRoute extends HTMLElement {
 
   async _connectHandle(dirHandle, explicitPath, { silentToast = false } = {}) {
     const fullPath = explicitPath || dirHandle.fullPath || dirHandle.name || '';
+    const changedProject = fullPath !== this._fullPath || dirHandle !== this._dirHandle;
     this._dirHandle = dirHandle;
     this._fullPath = fullPath;
     this._pendingHandle = null;
     this._lastAppliedPath = fullPath;
     this._lastAttemptedInput = fullPath;
+    if (changedProject) this._storyOverrides.clear();
 
     this._hideBanner();
     this._input.value = fullPath;
@@ -608,6 +1919,13 @@ export class QaProjectRoute extends HTMLElement {
     if (!dirHandle.isServerHandle && this._defaultRoute && dirHandle.name === this._defaultRoute) {
       try { await IDB.set('projDir', dirHandle); } catch (_) {}
     }
+
+    const scan = await scanProjectFilesByFormat(dirHandle);
+    this._csvFiles = scan.csvFiles;
+    this._mdFiles = scan.mdFiles;
+    this._pyFiles = scan.pyFiles;
+    this._stories = scan.pairs;
+    this._activeStoryKey = scan.pairs[0]?.key || '';
 
     const nextState = {
       connected: true,
@@ -618,7 +1936,13 @@ export class QaProjectRoute extends HTMLElement {
       locked: this._locked,
       refreshing: false,
       pendingResume: false,
-      status: 'connected'
+      status: 'connected',
+      csvFiles: scan.csvFiles,
+      mdFiles: scan.mdFiles,
+      pyFiles: scan.pyFiles,
+      pairs: scan.pairs,
+      activeStoryKey: this._activeStoryKey,
+      formats: scan.formats
     };
 
     this._publishState(nextState);
@@ -632,8 +1956,206 @@ export class QaProjectRoute extends HTMLElement {
       name: dirHandle.name || '',
       isServerHandle: Boolean(dirHandle.isServerHandle),
       locked: this._locked,
-      silent: silentToast
+      silent: silentToast,
+      csvFiles: scan.csvFiles,
+      mdFiles: scan.mdFiles,
+      pyFiles: scan.pyFiles,
+      pairs: scan.pairs,
+      activeStoryKey: this._activeStoryKey,
+      activeStory: this.getActiveStory(),
+      formats: scan.formats
     });
+  }
+
+  _normalizeStoryInputPath(rawPath) {
+    let cleaned = cleanInputPath(rawPath).replace(/\\/g, '/');
+    if (!cleaned) return '';
+    const rootNorm = String(this._fullPath || '').replace(/\\/g, '/').replace(/\/+$/, '');
+    if (rootNorm && cleaned.toLowerCase().startsWith((rootNorm + '/').toLowerCase())) {
+      cleaned = cleaned.slice(rootNorm.length + 1);
+    }
+    return normalizeRelPath(cleaned);
+  }
+
+  async _applyFilePathToStory(story, ext, relPath) {
+    const clearSlot = (status, reason, keptPath = '') => {
+      story[`${ext}Handle`] = null;
+      story[`${ext}Name`] = '';
+      story[`${ext}Path`] = keptPath;
+      story[`${ext}Status`] = status;
+      story[`${ext}Reason`] = reason;
+      story[ext] = null;
+      if (ext === 'py') story.pyManual = Boolean(keptPath);
+      return { status, reason };
+    };
+
+    if (!relPath) {
+      return clearSlot('missing', `Sin archivo .${ext}`, '');
+    }
+
+    const found = await getFileHandleByRelPath(this._dirHandle, relPath);
+    if (!found) {
+      return clearSlot('missing', `No encontrado: ${relPath}`, relPath);
+    }
+
+    try {
+      const text = await (await found.handle.getFile()).text();
+      const check = validateFileByExt(ext, text, found.relPath);
+      if (!check.ok) {
+        return clearSlot('invalid', check.reason, found.relPath);
+      }
+
+      const stem = found.name.replace(new RegExp(`\\.${ext}$`, 'i'), '');
+      const item = {
+        name: found.name,
+        stem,
+        path: found.relPath,
+        folder: found.folder,
+        handle: found.handle,
+        dirHandle: found.dirHandle,
+        meta: check.meta
+      };
+
+      story[`${ext}Handle`] = found.handle;
+      story[`${ext}Name`] = found.name;
+      story[`${ext}Path`] = found.relPath;
+      story[`${ext}Status`] = 'ok';
+      story[`${ext}Reason`] = check.reason;
+      story[ext] = item;
+
+      if (ext === 'csv') {
+        story.dirHandle = found.dirHandle;
+        story.folder = found.folder;
+      } else if (ext === 'md') {
+        story.mdDirHandle = found.dirHandle;
+        story.mdFolder = found.folder;
+        if (!story.csvHandle) {
+          story.dirHandle = found.dirHandle;
+          story.folder = found.folder;
+        }
+      } else if (ext === 'py') {
+        story.pyManual = true;
+      }
+      return { status: 'ok', reason: check.reason };
+    } catch (e) {
+      return clearSlot('invalid', `No se pudo leer: ${e.message}`, found.relPath);
+    }
+  }
+
+  async _applyStoredOverrides(stories) {
+    if (!this._storyOverrides.size || !this._dirHandle) return;
+    for (const story of stories) {
+      const ov = this._storyOverrides.get(story.key);
+      if (!ov) continue;
+      for (const ext of ['csv', 'md', 'py']) {
+        if (ext in ov) {
+          await this._applyFilePathToStory(story, ext, ov[ext]);
+        }
+      }
+    }
+  }
+
+  _renderDatalists() {
+    const fill = (el, items) => {
+      if (!el) return;
+      el.textContent = '';
+      for (const item of items) {
+        const opt = document.createElement('option');
+        opt.value = item.path;
+        el.appendChild(opt);
+      }
+    };
+    fill(this._fileLists.csv, this._csvFiles);
+    fill(this._fileLists.md, this._mdFiles);
+    fill(this._fileLists.py, this._pyFiles);
+  }
+
+  _syncStorySelector() {
+    if (!this._storySelector) return;
+    const options = this._stories.map(s => ({
+      value: s.key,
+      label: s.label,
+      title: s.label,
+      deletable: this.getStoryDeletableFiles(s).toDelete.length > 0
+    }));
+    this._storySelector.setState({
+      options,
+      value: this._activeStoryKey,
+      allowAdd: true,
+      disabled: this.disabled || !this._dirHandle
+    });
+  }
+
+  _handleStoryChange(nextKey) {
+    if (!nextKey || nextKey === this._activeStoryKey) return;
+    this._activeStoryKey = nextKey;
+    this._renderActiveStoryFiles();
+    this._publishState({ activeStoryKey: nextKey });
+    this._emit('project-story-change', {
+      key: nextKey,
+      story: this.getActiveStory(),
+      pairs: this._stories
+    });
+  }
+
+  _handleStoryDeleteRequest() {
+    const story = this.getActiveStory();
+    if (!story || this.disabled || !this._dirHandle) return;
+    const { toDelete, shared } = this.getStoryDeletableFiles(story);
+    if (!toDelete.length) return;
+    this._emit('project-story-delete-request', {
+      key: story.key,
+      story,
+      toDelete,
+      shared
+    });
+  }
+
+  _renderActiveStoryFiles() {
+    const story = this.getActiveStory();
+    const disabled = this.disabled || !this._dirHandle || !story;
+
+    for (const ext of ['csv', 'md', 'py']) {
+      const inp = this._fileInputs[ext];
+      const ind = this._fileInds[ext];
+      if (!inp || !ind) continue;
+
+      const pathVal = story ? (story[`${ext}Path`] || '') : '';
+      const status = story ? (story[`${ext}Status`] || 'missing') : 'missing';
+      const reason = story ? (story[`${ext}Reason`] || `Sin archivo .${ext}`) : `Sin archivo .${ext}`;
+
+      inp.disabled = disabled;
+      inp.title = pathVal || reason;
+      if (this.shadowRoot.activeElement !== inp) {
+        inp.value = pathVal;
+      }
+
+      ind.className = `pr-file-ind is-${status}`;
+      ind.title = reason;
+      if (status === 'ok') {
+        ind.textContent = '✔ Válido';
+      } else if (status === 'invalid') {
+        ind.textContent = '⚠ Inválido';
+      } else {
+        ind.textContent = pathVal ? '✕ No existe' : '✕ Sin archivo';
+      }
+    }
+    this._syncStorySelector();
+  }
+
+  _renderStoriesUI() {
+    const show = Boolean(this._dirHandle);
+    this._storyBar.classList.toggle('hidden', !show);
+    if (!show) return;
+
+    if (!this._stories.length) {
+      this._activeStoryKey = '';
+    } else if (!this._stories.some(s => s.key === this._activeStoryKey)) {
+      this._activeStoryKey = this._stories[0]?.key || '';
+    }
+
+    this._renderDatalists();
+    this._renderActiveStoryFiles();
   }
 
   _publishState(patch) {
@@ -663,6 +2185,7 @@ export class QaProjectRoute extends HTMLElement {
     this._btnSelect.theme = t;
     this._btnRefresh.theme = t;
     this._btnToggleLock.theme = t;
+    if (this._storySelector) this._storySelector.theme = t;
   }
 
   _syncPlaceholder() {
@@ -705,6 +2228,8 @@ export class QaProjectRoute extends HTMLElement {
     this._btnToggleLock.title = locked
       ? 'Desbloquear para editar o seleccionar otra ruta'
       : 'Establecer ruta por defecto y bloquear edición';
+
+    this._renderStoriesUI();
   }
 
   _bindEvents() {
@@ -758,6 +2283,21 @@ export class QaProjectRoute extends HTMLElement {
 
     this._btnResume.addEventListener('click', () => this.resumeDefaultRoute());
     this._btnClear.addEventListener('click', () => this.clearDefaultRoute());
+
+    for (const ext of ['csv', 'md', 'py']) {
+      const inp = this._fileInputs[ext];
+      if (!inp) continue;
+      inp.addEventListener('keydown', async e => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          await this.setStoryFilePath(ext, inp.value);
+          inp.blur();
+        }
+      });
+      inp.addEventListener('change', async () => {
+        await this.setStoryFilePath(ext, inp.value);
+      });
+    }
   }
 }
 
@@ -784,6 +2324,40 @@ export function getProjectDirHandle() {
   return st?.connected && st?.dirHandle ? st.dirHandle : null;
 }
 
+/** Devuelve la lista de archivos .csv válidos detectados por formato. */
+export function getProjectCsvFiles() {
+  const st = getFeatureState(FEATURE_NAME);
+  return st?.connected && Array.isArray(st.csvFiles) ? st.csvFiles : [];
+}
+
+/** Devuelve la lista de archivos .md válidos detectados por formato. */
+export function getProjectMdFiles() {
+  const st = getFeatureState(FEATURE_NAME);
+  return st?.connected && Array.isArray(st.mdFiles) ? st.mdFiles : [];
+}
+
+/** Devuelve la lista de archivos .py de test válidos detectados por formato. */
+export function getProjectPyFiles() {
+  const st = getFeatureState(FEATURE_NAME);
+  return st?.connected && Array.isArray(st.pyFiles) ? st.pyFiles : [];
+}
+
+/** Devuelve las historias detectadas con sus rutas (.csv, .md, .py). */
+export function getProjectPairs() {
+  const st = getFeatureState(FEATURE_NAME);
+  return st?.connected && Array.isArray(st.pairs) ? st.pairs : [];
+}
+
+/** Devuelve los formatos esperados y plantillas de restauración (.csv, .md y .py). */
+export function getProjectFormats() {
+  return PROJECT_FORMATS;
+}
+
+/** Sincroniza los indicadores de la historia activa en <qa-project-route> tras cambios externos. */
+export function syncActiveProjectStory(story) {
+  activeController?.syncStoryMetadata(story);
+}
+
 /**
  * Punto único para obtener la ruta del proyecto consultando config.json
  * (exclusivamente desde esta feature) si aún no se ha hidratado.
@@ -807,11 +2381,18 @@ export async function resolveProjectRoute() {
       name: '',
       dirHandle: null,
       isServerHandle: false,
+      csvFiles: [],
+      mdFiles: [],
+      pyFiles: [],
+      pairs: [],
+      activeStoryKey: '',
+      formats: PROJECT_FORMATS,
       status: verified.serverAvailable ? 'missing' : 'pending'
     });
   }
 
   const dirHandle = new ServerDirHandle(verified.path, verified.name);
+  const scan = await scanProjectFilesByFormat(dirHandle);
   return setFeatureState(FEATURE_NAME, {
     connected: true,
     path: verified.path,
@@ -821,7 +2402,13 @@ export async function resolveProjectRoute() {
     locked: true,
     refreshing: false,
     pendingResume: false,
-    status: 'connected'
+    status: 'connected',
+    csvFiles: scan.csvFiles,
+    mdFiles: scan.mdFiles,
+    pyFiles: scan.pyFiles,
+    pairs: scan.pairs,
+    activeStoryKey: scan.pairs[0]?.key || '',
+    formats: scan.formats
   });
 }
 
@@ -835,14 +2422,22 @@ export function createProjectRoute(target = null, {
   onDisconnect = null,
   onRefresh = null,
   onLockChange = null,
-  onConfigChange = null
+  onConfigChange = null,
+  onStoryChange = null,
+  onStoryFileChange = null,
+  onStoryCreateRequest = null,
+  onStoryDeleteRequest = null
 } = {}) {
   const el = setupFactory(target, TAG_NAME, {
     'project-connect': onConnect ? e => onConnect(e.detail) : null,
     'project-disconnect': onDisconnect ? e => onDisconnect(e.detail) : null,
     'project-refresh': onRefresh ? e => onRefresh(e.detail) : null,
     'project-lock-change': onLockChange ? e => onLockChange(e.detail) : null,
-    'project-config-change': onConfigChange ? e => onConfigChange(e.detail) : null
+    'project-config-change': onConfigChange ? e => onConfigChange(e.detail) : null,
+    'project-story-change': onStoryChange ? e => onStoryChange(e.detail) : null,
+    'project-story-file-change': onStoryFileChange ? e => onStoryFileChange(e.detail) : null,
+    'project-story-create-request': onStoryCreateRequest ? e => onStoryCreateRequest(e.detail) : null,
+    'project-story-delete-request': onStoryDeleteRequest ? e => onStoryDeleteRequest(e.detail) : null
   }, controllers);
   if (!el) return null;
 
