@@ -47,8 +47,12 @@ export function initWorkspace(hooks = {}) {
     onMdSync: () => hooks.onMdSync?.(),
     onMdSaved: res => {
       state.md.raw = res.content;
-      state.md.savedRaw = res.content;
-      state.md.dirty = false;
+      if (res.restoredOnly) {
+        state.md.dirty = Boolean(res.dirty);
+      } else {
+        state.md.savedRaw = res.content;
+        state.md.dirty = false;
+      }
       hooks.onMdSaved?.(res);
     },
     onFieldSave: hooks.onFieldSave || null,

@@ -1105,6 +1105,15 @@ export function notificarMdGuardado(res, { silentToast = false } = {}) {
   });
 
   if (silentToast) return;
+  if (res.restoredOnly) {
+    showToast(
+      res.dirty
+        ? `🛡 Formato restaurado en ${res.fileName}. Revisa los cambios y guarda nuevamente para confirmar.`
+        : `🛡 Formato restaurado en ${res.fileName} (sin cambios pendientes por guardar).`,
+      'warn'
+    );
+    return;
+  }
   if (res.ok) {
     showToast(
       res.restored

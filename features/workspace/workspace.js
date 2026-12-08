@@ -1163,7 +1163,29 @@ export class QaWorkspace extends HTMLElement {
       }
     }
 
-    if (source === 'editor' && !wasDirty && !restored) return null;
+    if (source === 'editor' && restored) {
+      this._md.dirty = this._md.raw !== this._md.savedRaw;
+      const result = {
+        ok: false,
+        saved: false,
+        restoredOnly: true,
+        source,
+        createdNow: false,
+        restored: true,
+        downloaded: false,
+        dirty: this._md.dirty,
+        fileName: this._md.pair?.mdName || this._md.fileName || 'documentacion.md',
+        content: rawToSave,
+        pair: this._md.pair
+      };
+      this._renderMdEditor({ preserveScroll: true, preserveFocusRange: false });
+      this._publishState({ mdDirty: this._md.dirty });
+      this._hooks.onMdSaved?.(result);
+      this._emit('workspace-md-restored', result);
+      return result;
+    }
+
+    if (source === 'editor' && !wasDirty) return null;
 
     const pair = this._md.pair;
     let writeError = null;
@@ -1369,7 +1391,28 @@ export class QaWorkspace extends HTMLElement {
       }
     }
 
-    if (!wasDirty && !restored) return;
+    if (restored) {
+      const stillDirty = f.content !== f.savedContent;
+      this._renderCodeEditor({ preserveScroll: true });
+      this._publishState({ codeDirty: this.hasUnsavedCode() });
+      this._emit('workspace-code-restored', {
+        ok: false,
+        saved: false,
+        restoredOnly: true,
+        path: f.path,
+        restored: true,
+        dirty: stillDirty
+      });
+      showToast(
+        stillDirty
+          ? `🛡 Formato restaurado en ${f.path}. Revisa los cambios y guarda nuevamente para confirmar.`
+          : `🛡 Formato restaurado en ${f.path} (sin cambios pendientes por guardar).`,
+        'warn'
+      );
+      return;
+    }
+
+    if (!wasDirty) return;
 
     try {
       if (f.handle && await ensurePermission(f.handle, true)) {
