@@ -343,7 +343,8 @@ async function alCambiarArchivoHistoria(detail = {}) {
   if (detail.ext === 'py') {
     syncRegistryFromState(state.report.data, { usMarker: inferUsMarker() });
     if (state.ui.tab === 'detalle' && state.report.data) {
-      await autoLoadCodeForCurrentTest(true);
+      if (state.ui.testIdx >= 0) await autoLoadCodeForCurrentTest(true);
+      else renderCodeReportPanel({ skipMdEditor: true });
     }
     return;
   }
@@ -503,7 +504,7 @@ async function eliminarTestSeleccionado() {
     `Se borrará toda referencia en:\n` +
     `• Documentación (.md): ${pair.mdName || state.md.fileName || '(sin .md)'}\n` +
     `• Métricas (.csv): ${pair.csvName || '(sin .csv)'}\n` +
-    `• Código (.py): ${t.filePath || pair.pyPath || state.md.ruta || 'archivo del test'}\n\n` +
+    `• Código (.py): ${pair.pyStatus === 'ok' && pair.pyPath ? pair.pyPath : '(sin .py)'}\n\n` +
     `Esta acción guarda los cambios en disco.`
   );
   if (!confirmado) return;

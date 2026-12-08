@@ -4,7 +4,7 @@
 // e inyecta los guardianes de integridad y los metadatos del dominio.
 
 import {
-  state, mdInfoDe, buildDefaultPyTestBlock, getCandidatePaths, getCandidateFuncNames,
+  state, mdInfoDe, buildDefaultPyTestBlock, getActivePyRoute, getCandidateFuncNames,
   setTestResolvedPath, asegurarIntegridadMd, parseMd, aplicarAlcanceMetricas, inferUsMarker
 } from './domain.js';
 import {
@@ -36,9 +36,9 @@ export function initWorkspace(hooks = {}) {
       }
       return check;
     },
-    onCodeResolved: ({ path }) => {
+    onCodeResolved: ({ path, range }) => {
       const t = state.report.data?.tests?.[state.ui.testIdx];
-      if (t && path) setTestResolvedPath(t, path);
+      if (t && path && range) setTestResolvedPath(t, path);
     },
     onMdChange: ({ raw, dirty }) => {
       state.md.raw = raw;
@@ -98,7 +98,7 @@ export async function autoLoadCodeForCurrentTest(forceReload = false, { preserve
   const t = state.ui.testIdx >= 0 ? state.report.data?.tests?.[state.ui.testIdx] : null;
   if (!t) return;
   await workspaceCtrl.loadCodeForTest({
-    candidatePaths: getCandidatePaths(t),
+    pyRoute: getActivePyRoute(),
     funcNames: getCandidateFuncNames(t),
     forceReload,
     preserveView
@@ -142,16 +142,20 @@ export async function collectTestsCode(tests = []) {
     .filter(t => t?.name)
     .map(t => ({
       name: t.name,
-      candidatePaths: getCandidatePaths(t),
       funcNames: getCandidateFuncNames(t)
     }));
-  return workspaceCtrl.collectTestsCode(specs);
+  return workspaceCtrl.collectTestsCode(specs, { pyRoute: getActivePyRoute() });
 }
 
 export async function addTestToPyFile(spec) {
   if (!workspaceCtrl) return { ok: false, error: 'Workspace no inicializado.' };
+  const pyRoute = getActivePyRoute();
+  if (pyRoute.status !== 'ok' || !pyRoute.path) {
+    return { ok: false, error: 'No hay un archivo .py válido seleccionado en la barra de rutas del proyecto.' };
+  }
   return workspaceCtrl.addTestBlockToFile({
-    relPath: spec?.rutaImpl,
+    relPath: pyRoute.path,
+    handle: pyRoute.handle,
     testName: spec?.testName,
     codeBlock: buildDefaultPyTestBlock(spec)
   });
@@ -160,7 +164,7 @@ export async function addTestToPyFile(spec) {
 export async function removeTestFromPyFile(t) {
   if (!workspaceCtrl || !t) return { ok: false, removed: false, path: '' };
   return workspaceCtrl.removeTestBlockFromFile({
-    candidatePaths: getCandidatePaths(t),
+    pyRoute: getActivePyRoute(),
     funcNames: getCandidateFuncNames(t)
   });
 }
@@ -181,25 +185,17 @@ export async function writeMdToDisk({ skipIntegrity = false } = {}) {
 /** Filtra los tests protegidos asociados al archivo y delega la validación en features/workspace. */
 export function asegurarIntegridadPy(content, filePath) {
   const targetNorm = normalizeRelPath(filePath).toLowerCase();
-  const targetBase = targetNorm.split('/').pop() || '';
-  const globalNorm = normalizeRelPath(state.registry.ruta || state.md.ruta).toLowerCase();
   const pair = state.pairs.map.get(state.pairs.activeKey);
-  const pairPyNorm = normalizeRelPath(pair?.pyStatus === 'ok' ? pair.pyPath : '').toLowerCase();
-  const isStoryPy = Boolean(
-    targetNorm && (
-      (pairPyNorm && pairPyNorm === targetNorm) ||
-      (globalNorm && (globalNorm === targetNorm || (!globalNorm.includes('/') && globalNorm === targetBase)))
-    )
-  );
+  const pyRoute = getActivePyRoute();
+  const pairPyNorm = normalizeRelPath(pyRoute.status === 'ok' ? pyRoute.path : '').toLowerCase();
+  const isStoryPy = Boolean(targetNorm && pairPyNorm && pairPyNorm === targetNorm);
 
   const specs = [...state.registry.tests.values()].filter(spec => {
     if (!spec?.testName) return false;
     const p1 = normalizeRelPath(spec.resolvedPath).toLowerCase();
     const p2 = normalizeRelPath(spec.rutaImpl).toLowerCase();
     if (p1 && p1 === targetNorm) return true;
-    if (p2 && p2 === targetNorm) return true;
-    if (p2 && !p2.includes('/') && targetBase && p2 === targetBase) return true;
-    if (!p1 && !p2 && isStoryPy) return true;
+    if (!p1 && p2 && p2 === targetNorm) return true;
     return false;
   });
 
@@ -212,7 +208,7 @@ export function asegurarIntegridadPy(content, filePath) {
     storyMeta: {
       usTitle,
       usMarker,
-      enforceStoryMinimum: isStoryPy || specs.length > 0
+      enforceStoryMinimum: (isStoryPy && !pair?.pyManual) || specs.length > 0
     }
   });
 }

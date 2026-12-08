@@ -15,7 +15,8 @@ import {
 } from '../components/index.js';
 import {
   CFG, label, piso, DUP, ABSOLUTE, estadoDe, isFail, isSkip, normalizeRelPath,
-  MD_FORMAT, PY_FORMAT
+  MD_FORMAT, PY_FORMAT,
+  getProjectRouteActiveStory, getProjectRouteActivePy, getProjectRoutePyFiles
 } from '../features/index.js';
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -1831,13 +1832,14 @@ function registryKeyFor(spec) {
 /** Sincroniza el registro canónico protegido desde el estado recién cargado (.md + CSV). */
 export function syncRegistryFromState(R = state.report.data, { usMarker = '' } = {}) {
   const reg = state.registry;
-  const pair = state.pairs.map.get(state.pairs.activeKey);
+  const pair = getProjectRouteActiveStory() || state.pairs.map.get(state.pairs.activeKey);
+  const activePy = getActivePyRoute();
+  const storyPyPath = activePy.status === 'ok' ? activePy.path : '';
   if (state.md.usTitle) reg.usTitle = state.md.usTitle;
   else if (!reg.usTitle && pair?.label) reg.usTitle = `Documentación de Pruebas: ${pair.label}`;
   if (state.md.usStory) reg.usStory = state.md.usStory;
   if (state.md.storyFields?.structured) reg.storyFields = { ...state.md.storyFields };
-  if (state.md.ruta) reg.ruta = normalizeRelPath(state.md.ruta);
-  else if (!reg.ruta && pair?.pyStatus === 'ok' && pair.pyPath) reg.ruta = normalizeRelPath(pair.pyPath);
+  reg.ruta = storyPyPath || normalizeRelPath(state.md.ruta);
 
   const mdAcs = parseAcGroupsFromMd(state.md.raw);
   reg.acs.clear();
@@ -1860,7 +1862,9 @@ export function syncRegistryFromState(R = state.report.data, { usMarker = '' } =
 
     const prev = reg.tests.get(id) || {};
     const acNum = p ? p.acNum : (prev.acNum || 1);
-    const rutaImpl = normalizeRelPath(doc.rutaImpl || matchingTest?.filePath || prev.rutaImpl || reg.ruta);
+    const rutaImpl = normalizeRelPath(
+      (pair?.pyManual ? prev.rutaImpl : storyPyPath) || prev.rutaImpl || (!pair?.pyManual ? reg.ruta : '')
+    );
     reg.tests.set(id, {
       ...prev,
       id,
@@ -1881,7 +1885,9 @@ export function syncRegistryFromState(R = state.report.data, { usMarker = '' } =
     const p = parseAcSerial(info?.id || t.name);
     const prev = reg.tests.get(key) || {};
     const testName = String(info?.data?.firmaImpl || t.nodeFunc || t.name).replace(/\[.*\]$/, '').trim();
-    const rutaImpl = normalizeRelPath(info?.data?.rutaImpl || t.filePath || prev.rutaImpl || reg.ruta);
+    const rutaImpl = normalizeRelPath(
+      (pair?.pyManual ? prev.rutaImpl : storyPyPath) || prev.rutaImpl || (!pair?.pyManual ? reg.ruta : '')
+    );
     reg.tests.set(key, {
       ...prev,
       id: info?.id || prev.id || '',
@@ -2502,20 +2508,41 @@ export function splitTitleParentheses(titulo) {
   return { main, tertiary: parens.join(' ') };
 }
 
-/** Rutas candidatas para el archivo que implementa un test, por orden de prioridad. */
-export function getCandidatePaths(t) {
-  const pair = state.pairs.map.get(state.pairs.activeKey);
-  const pairPy = pair?.pyStatus === 'ok' ? (pair.pyPath || '') : '';
-  const mdPath = mdInfoDe(t)?.data?.rutaImpl || '';
-  const mdGlobal = state.md.ruta || '';
-  const csvPath = t.filePath || '';
-  const modArch = t.moduloArchivo || '';
+/** Ruta `.py` activa de la historia, obtenida exclusivamente desde la feature `project-route`. */
+export function getActivePyRoute() {
+  const fromFeature = getProjectRouteActivePy();
+  if (fromFeature && (!state.pairs.activeKey || !fromFeature.storyKey || fromFeature.storyKey === state.pairs.activeKey)) {
+    return fromFeature;
+  }
+  const pair = state.pairs.map.get(state.pairs.activeKey) || getProjectRouteActiveStory() || null;
+  if (!pair) {
+    return {
+      storyKey: '',
+      path: '',
+      rawPath: '',
+      name: '',
+      handle: null,
+      status: 'missing',
+      reason: 'No hay una historia seleccionada.'
+    };
+  }
+  const rawPath = normalizeRelPath(pair.pyPath || '');
+  const ok = pair.pyStatus === 'ok' && Boolean(rawPath);
+  return {
+    storyKey: pair.key || '',
+    path: ok ? rawPath : '',
+    rawPath,
+    name: ok ? (pair.pyName || rawPath.split('/').pop() || '') : '',
+    handle: ok ? (pair.pyHandle || null) : null,
+    status: pair.pyStatus || 'missing',
+    reason: pair.pyReason || 'Sin archivo .py seleccionado en la barra de rutas del proyecto.'
+  };
+}
 
-  const norm = p => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
-  const ordered = pair?.pyManual
-    ? [pairPy, mdPath, mdGlobal, csvPath, modArch]
-    : [mdPath, pairPy, mdGlobal, csvPath, modArch];
-  return [...new Set(ordered.map(norm).filter(Boolean))];
+/** Rutas candidatas `.py` resueltas exclusivamente desde la feature `project-route`. */
+export function getCandidatePaths() {
+  const route = getActivePyRoute();
+  return route.status === 'ok' && route.path ? [route.path] : [];
 }
 
 /** Nombres de función candidatos para localizar el test dentro del archivo. */
@@ -2528,34 +2555,21 @@ export function getCandidateFuncNames(t) {
   )];
 }
 
-/** Ruta .py sugerida por defecto para nuevos tests de la historia activa. */
+/** Ruta .py activa para nuevos tests, tomada exclusivamente desde `project-route`. */
 export function defaultPyPathForPair() {
-  const pair = state.pairs.map.get(state.pairs.activeKey);
-  if (pair?.pyStatus === 'ok' && pair.pyPath) return pair.pyPath;
-  if (state.md.ruta) return state.md.ruta;
-  if (state.registry.ruta) return state.registry.ruta;
-  const counts = new Map();
-  for (const t of (state.report.data?.tests || [])) {
-    if (!t.filePath) continue;
-    counts.set(t.filePath, (counts.get(t.filePath) || 0) + 1);
-  }
-  const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
-  if (best) return best[0];
-  const slug = (pair?.storyId || pair?.key || 'tests').replace(/[^a-z0-9]+/gi, '_').toLowerCase();
-  return `tests/test_${slug}.py`;
+  const route = getActivePyRoute();
+  return route.status === 'ok' && route.path ? route.path : '';
 }
 
-/** Recolecta todas las rutas .py conocidas en la historia actual. */
+/** Recolecta las rutas .py conocidas desde la feature `project-route`. */
 export function collectKnownPyPaths() {
   const set = new Set();
-  const pair = state.pairs.map.get(state.pairs.activeKey);
-  if (pair?.pyStatus === 'ok' && pair.pyPath) set.add(pair.pyPath);
-  if (state.md.ruta) set.add(state.md.ruta);
-  if (state.registry.ruta) set.add(state.registry.ruta);
-  for (const t of (state.report.data?.tests || [])) {
-    if (t.filePath) set.add(t.filePath);
+  const active = getActivePyRoute();
+  if (active.status === 'ok' && active.path) set.add(active.path);
+  for (const f of getProjectRoutePyFiles()) {
+    const p = normalizeRelPath(f?.path);
+    if (p) set.add(p);
   }
-  state.registry.tests.forEach(s => { if (s.rutaImpl) set.add(s.rutaImpl); });
   return [...set].sort();
 }
 

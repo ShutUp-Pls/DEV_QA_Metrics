@@ -15,6 +15,7 @@ export const PROJECT_ROUTE_INITIAL_STATE = Object.freeze({
   pyFiles: [],
   pairs: [],
   activeStoryKey: '',
+  activePyRoute: null,
   formats: null
 });
 
@@ -127,6 +128,28 @@ export const getProjectRoutePyFiles = (st = getFeatureState('projectRoute')) =>
 export const getProjectRoutePairs = (st = getFeatureState('projectRoute')) =>
   (isProjectRouteConnected(st) && Array.isArray(st.pairs) ? st.pairs : []);
 
+export const getProjectRouteActiveStory = (st = getFeatureState('projectRoute')) => {
+  if (!isProjectRouteConnected(st) || !Array.isArray(st.pairs) || !st.pairs.length) return null;
+  return st.pairs.find(p => p.key === st.activeStoryKey) || null;
+};
+
+export const getProjectRouteActivePy = (st = getFeatureState('projectRoute')) => {
+  if (!isProjectRouteConnected(st)) return null;
+  if (st.activePyRoute) return st.activePyRoute;
+  const story = getProjectRouteActiveStory(st);
+  if (!story) return null;
+  const ok = story.pyStatus === 'ok' && Boolean(story.pyPath);
+  return {
+    storyKey: story.key || '',
+    path: ok ? String(story.pyPath || '').replace(/\\/g, '/').replace(/^\/+|^\.\//g, '').trim() : '',
+    rawPath: String(story.pyPath || '').replace(/\\/g, '/').replace(/^\/+|^\.\//g, '').trim(),
+    name: ok ? (story.pyName || '') : '',
+    handle: ok ? (story.pyHandle || null) : null,
+    status: story.pyStatus || 'missing',
+    reason: story.pyReason || 'Sin archivo .py'
+  };
+};
+
 export const getProjectRouteFormats = (st = getFeatureState('projectRoute')) =>
   (st?.formats || null);
 
@@ -162,6 +185,7 @@ onProjectRouteAvailability('workspace', {
   onLoaded: ({ sourceState, setTargetState, targetController }) => {
     setTargetState({ projectConnected: true });
     targetController?.setProjectDir?.(sourceState.dirHandle, sourceState.path);
+    targetController?.setActivePyRoute?.(getProjectRouteActivePy(sourceState));
   },
   onUnloaded: ({ setTargetState, targetController }) => {
     setTargetState({
@@ -173,5 +197,27 @@ onProjectRouteAvailability('workspace', {
       status: 'idle'
     });
     targetController?.setProjectDir?.(null, '');
+  }
+});
+
+defineInteraction({
+  id: 'projectRoute:syncActivePy->workspace',
+  source: 'projectRoute',
+  target: 'workspace',
+  when: (next, prev) => {
+    const a = getProjectRouteActivePy(next);
+    if (next === prev) return Boolean(a);
+    const b = getProjectRouteActivePy(prev);
+    if (!a && !b) return false;
+    if (!a || !b) return true;
+    return a.storyKey !== b.storyKey
+      || a.path !== b.path
+      || a.rawPath !== b.rawPath
+      || a.status !== b.status
+      || a.handle !== b.handle
+      || a.reason !== b.reason;
+  },
+  effect: ({ sourceState, targetController }) => {
+    targetController?.setActivePyRoute?.(getProjectRouteActivePy(sourceState));
   }
 });

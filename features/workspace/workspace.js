@@ -6,7 +6,7 @@
 //   · Nunca importa de src/, de features/index.js ni de otras features.
 //   · Administra el estado global `workspace` en ../interactions.js y reacciona a `projectRoute`.
 
-import { ensurePermission, SKIP_DIRS, normalizeRelPath } from '../common.js';
+import { ensurePermission, normalizeRelPath } from '../common.js';
 import {
   WORKSPACE_INITIAL_STATE,
   registerFeatureState,
@@ -639,46 +639,6 @@ async function ensureFileHandleForWrite(rootDirHandle, relPath) {
   return await dir.getFileHandle(parts[parts.length - 1], { create: true });
 }
 
-async function findFileByNameOrFunc(rootDirHandle, targetFileNames, funcNames, maxDepth = 5) {
-  const wantedFiles = new Set(targetFileNames.map(n => n.toLowerCase()));
-  const pyMatches = [];
-
-  async function walk(dirHandle, prefix, depth) {
-    if (depth > maxDepth) return null;
-    try {
-      for await (const [name, handle] of dirHandle.entries()) {
-        const rel = prefix ? `${prefix}/${name}` : name;
-        if (handle.kind === 'file') {
-          if (wantedFiles.has(name.toLowerCase())) {
-            return { handle, path: rel, name };
-          }
-          if (name.endsWith('.py') && /^test_|_test\.py$/i.test(name)) {
-            pyMatches.push({ handle, path: rel, name });
-          }
-        } else if (handle.kind === 'directory' && !SKIP_DIRS.has(name) && !name.startsWith('.')) {
-          const found = await walk(handle, rel, depth + 1);
-          if (found) return found;
-        }
-      }
-    } catch (_) { /* ignorar directorios sin acceso */ }
-    return null;
-  }
-
-  const byName = await walk(rootDirHandle, '', 0);
-  if (byName) return byName;
-
-  if (funcNames?.length) {
-    const patterns = funcNames.map(fn => new RegExp(`^\\s*(?:async\\s+)?def\\s+${escapeRegExp(fn)}\\s*\\(`, 'm'));
-    for (const item of pyMatches) {
-      try {
-        const text = await (await item.handle.getFile()).text();
-        if (patterns.some(re => re.test(text))) return item;
-      } catch (_) {}
-    }
-  }
-  return null;
-}
-
 /* ══════════════════════════════════════════════════════════════════════
  * 3 · Custom Element <qa-workspace>
  * ══════════════════════════════════════════════════════════════════════ */
@@ -693,6 +653,7 @@ export class QaWorkspace extends HTMLElement {
 
     this._dirHandle = null;
     this._projectPath = '';
+    this._activePyRoute = null;
     this._docViewMode = 'vista';
     this._rightMode = 'code';
     this._splitPct = 46;
@@ -965,10 +926,34 @@ export class QaWorkspace extends HTMLElement {
     this._projectPath = fullPath || '';
 
     if (!this._dirHandle) {
+      this._activePyRoute = null;
       this.reset({ clearFiles: true });
     } else if (changed) {
       this.reset({ clearFiles: true });
     }
+  }
+
+  /** Invocado automáticamente desde `features/interactions.js` al cambiar la ruta `.py` en `projectRoute`. */
+  setActivePyRoute(pyRoute = null) {
+    this._activePyRoute = pyRoute ? { ...pyRoute } : null;
+    if (!this._activePyRoute || this._activePyRoute.status !== 'ok' || !this._activePyRoute.path) {
+      if (this._code.activeKey || this._code.resolution) {
+        this.clearCodeView(this._getMissingPyMessage(this._activePyRoute));
+      }
+    }
+  }
+
+  _getMissingPyMessage(route = this._activePyRoute) {
+    if (!this._dirHandle) {
+      return 'Selecciona la carpeta raíz del proyecto en el panel superior para cargar el archivo .py de la historia.';
+    }
+    if (route?.status === 'invalid') {
+      return route.reason || 'El archivo .py seleccionado en la barra de rutas del proyecto no tiene un formato válido.';
+    }
+    if (route?.rawPath) {
+      return route.reason || `No se encontró el archivo .py seleccionado: ${route.rawPath}`;
+    }
+    return 'No hay un archivo .py seleccionado para esta historia en la barra de rutas del proyecto.';
   }
 
   reset({ clearFiles = true } = {}) {
@@ -1262,7 +1247,7 @@ export class QaWorkspace extends HTMLElement {
   }
 
   async loadCodeForTest({
-    candidatePaths = [],
+    pyRoute = undefined,
     funcNames = [],
     forceReload = false,
     preserveView = false
@@ -1270,100 +1255,74 @@ export class QaWorkspace extends HTMLElement {
     const mySeq = ++this._loadSeq;
     this._code.funcNames = Array.isArray(funcNames) ? [...funcNames] : [];
 
-    if (!funcNames?.length && !candidatePaths?.length) {
-      return this.clearCodeView('No hay ningún test seleccionado.');
+    if (pyRoute !== undefined) {
+      this._activePyRoute = pyRoute ? { ...pyRoute } : null;
     }
 
     if (!this._dirHandle) {
-      return this.clearCodeView(
-        'Selecciona la carpeta raíz del proyecto en el panel superior para ubicar automáticamente la función de cada test.'
-      );
+      return this.clearCodeView(this._getMissingPyMessage(this._activePyRoute));
     }
 
-    const loadFileObj = async item => {
-      const key = item.path;
-      let fileObj = this._code.files.get(key);
+    const route = this._activePyRoute;
+    const targetPath = route?.status === 'ok' ? normalizeRelPath(route.path) : '';
+    if (!targetPath) {
+      return this.clearCodeView(this._getMissingPyMessage(route));
+    }
+
+    let handle = route.handle || null;
+    if (!handle || forceReload) {
+      const freshHandle = await getFileHandleByPath(this._dirHandle, targetPath);
+      if (mySeq !== this._loadSeq) return null;
+      if (freshHandle) handle = freshHandle;
+    }
+
+    if (!handle) {
+      return this.clearCodeView(`No se encontró el archivo .py seleccionado: ${targetPath}`);
+    }
+
+    let fileObj = this._code.files.get(targetPath);
+    try {
       if (!fileObj || (forceReload && fileObj.content === fileObj.savedContent)) {
-        const text = (await (await item.handle.getFile()).text()).replace(/\r\n/g, '\n');
-        if (mySeq !== this._loadSeq) return { stale: true };
+        const text = (await (await handle.getFile()).text()).replace(/\r\n/g, '\n');
+        if (mySeq !== this._loadSeq) return null;
         fileObj = {
-          key,
-          path: item.path,
-          name: item.name,
-          handle: item.handle,
+          key: targetPath,
+          path: targetPath,
+          name: route.name || handle.name || targetPath.split('/').pop() || targetPath,
+          handle,
           content: text,
           savedContent: text
         };
-        this._code.files.set(key, fileObj);
+        this._code.files.set(targetPath, fileObj);
       } else {
-        fileObj.handle = item.handle;
+        fileObj.handle = handle;
       }
-      return { stale: false, fileObj, range: locatePythonTest(fileObj.content, funcNames) };
-    };
-
-    let chosen = null;
-    let fallbackExisting = null;
-    let readError = null;
-
-    for (const cand of candidatePaths) {
-      const handle = await getFileHandleByPath(this._dirHandle, cand);
+    } catch (e) {
       if (mySeq !== this._loadSeq) return null;
-      if (!handle) continue;
-      try {
-        const loaded = await loadFileObj({ handle, path: cand, name: handle.name });
-        if (loaded.stale) return null;
-        if (loaded.range) { chosen = loaded; break; }
-        if (!fallbackExisting) fallbackExisting = loaded;
-      } catch (e) {
-        if (mySeq !== this._loadSeq) return null;
-        if (!readError) readError = { path: cand, message: e.message };
-      }
+      return this.clearCodeView(`No se pudo leer ${targetPath}: ${e.message}`);
     }
 
-    if (!chosen) {
-      const baseNames = fallbackExisting
-        ? []
-        : [...new Set(candidatePaths.map(p => p.split('/').pop()).filter(Boolean))];
-      const found = await findFileByNameOrFunc(this._dirHandle, baseNames, funcNames);
-      if (mySeq !== this._loadSeq) return null;
-      if (found) {
-        try {
-          const loaded = await loadFileObj(found);
-          if (loaded.stale) return null;
-          if (loaded.range || !fallbackExisting) chosen = loaded;
-        } catch (e) {
-          if (mySeq !== this._loadSeq) return null;
-          if (!readError) readError = { path: found.path, message: e.message };
-        }
-      }
-    }
+    const switchedFile = this._code.activeKey !== fileObj.key;
+    const range = locatePythonTest(fileObj.content, this._code.funcNames);
 
-    const finalChoice = chosen || fallbackExisting;
-    if (!finalChoice) {
-      const hint = readError
-        ? `No se pudo leer ${readError.path}: ${readError.message}`
-        : candidatePaths.length
-          ? `No se encontró el archivo del test en el proyecto. Rutas probadas: ${candidatePaths.join(', ')}`
-          : 'No se encontró una ruta de implementación ni en el .md ni en el CSV.';
-      this.clearCodeView(hint);
-      return null;
-    }
+    this._code.activeKey = fileObj.key;
+    this._code.range = range;
+    this._code.resolution = { ok: true, path: fileObj.path };
 
-    this._code.activeKey = finalChoice.fileObj.key;
-    this._code.range = finalChoice.range;
-    this._code.resolution = { ok: true, path: finalChoice.fileObj.path };
-
-    this._renderCodeEditor();
+    this._renderCodeEditor({ preserveScroll: preserveView && !switchedFile });
     this._publishState({
-      activeCodePath: finalChoice.fileObj.path,
+      activeCodePath: fileObj.path,
       codeDirty: this.hasUnsavedCode(),
       status: 'ready'
     });
 
-    if (!preserveView && this._code.range) this.jumpToCodeRange(false);
+    if (!preserveView || switchedFile) {
+      if (this._code.range) this.jumpToCodeRange(false);
+      else this._codeEd.setScrollTop(0);
+    }
 
-    this._hooks.onCodeResolved?.({ path: finalChoice.fileObj.path, range: finalChoice.range });
-    return { path: finalChoice.fileObj.path, range: finalChoice.range };
+    this._hooks.onCodeResolved?.({ path: fileObj.path, range: this._code.range });
+    return { path: fileObj.path, range: this._code.range };
   }
 
   jumpToCodeRange(focus = false) {
@@ -1456,17 +1415,22 @@ export class QaWorkspace extends HTMLElement {
     }
   }
 
-  async addTestBlockToFile({ relPath, testName, codeBlock }) {
+  async addTestBlockToFile({ relPath, handle: explicitHandle = null, testName, codeBlock }) {
     if (!this._dirHandle) {
       return { ok: false, error: 'No hay carpeta de proyecto conectada.' };
     }
-    const cleanPath = normalizeRelPath(relPath);
+    const cleanPath = normalizeRelPath(
+      relPath || (this._activePyRoute?.status === 'ok' ? this._activePyRoute.path : '')
+    );
     if (!cleanPath) {
-      return { ok: false, error: 'No se especificó la ruta del archivo .py.' };
+      return { ok: false, error: 'No hay un archivo .py seleccionado en la barra de rutas del proyecto.' };
     }
 
     let fileObj = this._code.files.get(cleanPath) || null;
-    let handle = fileObj?.handle || await getFileHandleByPath(this._dirHandle, cleanPath);
+    let handle = fileObj?.handle
+      || explicitHandle
+      || (this._activePyRoute?.path === cleanPath ? this._activePyRoute.handle : null)
+      || await getFileHandleByPath(this._dirHandle, cleanPath);
     let created = false;
     let content = '';
 
@@ -1516,41 +1480,30 @@ export class QaWorkspace extends HTMLElement {
     return { ok: true, path: cleanPath, created, existed: Boolean(existingRange) };
   }
 
-  async removeTestBlockFromFile({ candidatePaths = [], funcNames = [] } = {}) {
+  async removeTestBlockFromFile({ pyRoute = undefined, funcNames = [] } = {}) {
     if (!this._dirHandle || !funcNames.length) return { ok: false, removed: false, path: '' };
 
-    let target = null;
-    for (const cand of candidatePaths) {
-      const cached = this._code.files.get(cand);
-      if (cached) {
-        const range = locatePythonTest(cached.content, funcNames);
-        if (range) {
-          target = { fileObj: cached, handle: cached.handle, path: cached.path, content: cached.content, range };
-          break;
-        }
-      }
-      const handle = await getFileHandleByPath(this._dirHandle, cand);
-      if (!handle) continue;
-      try {
-        const content = (await (await handle.getFile()).text()).replace(/\r\n/g, '\n');
-        const range = locatePythonTest(content, funcNames);
-        if (range) {
-          target = { fileObj: cached || null, handle, path: cand, content, range };
-          break;
-        }
-      } catch (_) {}
-    }
+    const route = pyRoute !== undefined ? pyRoute : this._activePyRoute;
+    const targetPath = route?.status === 'ok' ? normalizeRelPath(route.path) : '';
+    if (!targetPath) return { ok: true, removed: false, path: '' };
 
-    if (!target) {
-      const baseNames = [...new Set(candidatePaths.map(p => p.split('/').pop()).filter(Boolean))];
-      const found = await findFileByNameOrFunc(this._dirHandle, baseNames, funcNames);
-      if (found) {
-        const cached = this._code.files.get(found.path) || null;
-        const content = cached
-          ? cached.content
-          : (await (await found.handle.getFile()).text()).replace(/\r\n/g, '\n');
-        const range = locatePythonTest(content, funcNames);
-        if (range) target = { fileObj: cached, handle: found.handle, path: found.path, content, range };
+    let target = null;
+    const cached = this._code.files.get(targetPath) || null;
+    if (cached) {
+      const range = locatePythonTest(cached.content, funcNames);
+      if (range) {
+        target = { fileObj: cached, handle: cached.handle, path: cached.path, content: cached.content, range };
+      }
+    } else {
+      const handle = route.handle || await getFileHandleByPath(this._dirHandle, targetPath);
+      if (handle) {
+        try {
+          const content = (await (await handle.getFile()).text()).replace(/\r\n/g, '\n');
+          const range = locatePythonTest(content, funcNames);
+          if (range) {
+            target = { fileObj: null, handle, path: targetPath, content, range };
+          }
+        } catch (_) {}
       }
     }
 
@@ -1589,103 +1542,45 @@ export class QaWorkspace extends HTMLElement {
 
   /**
    * Extrae los bloques de código Python de una lista de especificaciones
-   * `[{ name, candidatePaths, funcNames }]` sin alterar el estado visual.
+   * `[{ name, funcNames }]` desde la ruta `.py` activa de `project-route`, sin alterar el estado visual.
    */
-  async collectTestsCode(specs = []) {
+  async collectTestsCode(specs = [], { pyRoute = undefined } = {}) {
     const result = new Map();
     if (!specs?.length) return result;
 
-    const localFiles = new Map();
-    const missingPaths = new Set();
+    const route = pyRoute !== undefined ? pyRoute : this._activePyRoute;
+    const targetPath = route?.status === 'ok' ? normalizeRelPath(route.path) : '';
+    if (!targetPath) return result;
 
-    const readByPath = async candPath => {
-      if (localFiles.has(candPath)) return localFiles.get(candPath);
-      if (missingPaths.has(candPath)) return null;
-
-      const cachedEd = this._code.files.get(candPath);
-      if (cachedEd) {
-        const entry = { path: cachedEd.path, content: cachedEd.content };
-        localFiles.set(candPath, entry);
-        return entry;
+    let fileEntry = null;
+    const cachedEd = this._code.files.get(targetPath);
+    if (cachedEd) {
+      fileEntry = { path: cachedEd.path, content: cachedEd.content };
+    } else if (this._dirHandle) {
+      const handle = route.handle || await getFileHandleByPath(this._dirHandle, targetPath);
+      if (handle) {
+        try {
+          const content = (await (await handle.getFile()).text()).replace(/\r\n/g, '\n');
+          fileEntry = { path: targetPath, content };
+        } catch (_) {}
       }
+    }
+    if (!fileEntry) return result;
 
-      if (!this._dirHandle) {
-        missingPaths.add(candPath);
-        return null;
-      }
-
-      const handle = await getFileHandleByPath(this._dirHandle, candPath);
-      if (!handle) {
-        missingPaths.add(candPath);
-        return null;
-      }
-      try {
-        const content = (await (await handle.getFile()).text()).replace(/\r\n/g, '\n');
-        const entry = { path: candPath, content };
-        localFiles.set(candPath, entry);
-        return entry;
-      } catch (_) {
-        missingPaths.add(candPath);
-        return null;
-      }
-    };
-
+    const lines = fileEntry.content.split('\n');
     for (const sp of specs) {
       if (!sp?.name) continue;
-      const candidates = sp.candidatePaths || [];
-      const funcNames = sp.funcNames || [];
-      let found = null;
-
-      for (const cand of candidates) {
-        const fileEntry = await readByPath(cand);
-        if (!fileEntry) continue;
-        const range = locatePythonTest(fileEntry.content, funcNames);
-        if (range) { found = { fileEntry, range }; break; }
-      }
-
-      if (!found) {
-        for (const pool of [localFiles.values(), this._code.files.values()]) {
-          for (const f of pool) {
-            const range = locatePythonTest(f.content, funcNames);
-            if (range) { found = { fileEntry: { path: f.path, content: f.content }, range }; break; }
-          }
-          if (found) break;
-        }
-      }
-
-      if (!found && this._dirHandle) {
-        const baseNames = [...new Set(candidates.map(p => p.split('/').pop()).filter(Boolean))];
-        const diskHit = await findFileByNameOrFunc(this._dirHandle, baseNames, funcNames);
-        if (diskHit) {
-          let entry = localFiles.get(diskHit.path) || this._code.files.get(diskHit.path);
-          if (!entry) {
-            try {
-              const content = (await (await diskHit.handle.getFile()).text()).replace(/\r\n/g, '\n');
-              entry = { path: diskHit.path, content };
-              localFiles.set(diskHit.path, entry);
-            } catch (_) {
-              entry = null;
-            }
-          }
-          if (entry) {
-            const range = locatePythonTest(entry.content, funcNames);
-            if (range) found = { fileEntry: entry, range };
-          }
-        }
-      }
-
-      if (found) {
-        const lines = found.fileEntry.content.split('\n');
-        const start = Math.max(0, Math.min(found.range.startLine, lines.length - 1));
-        const end = Math.max(start, Math.min(found.range.endLine, lines.length - 1));
-        result.set(sp.name, {
-          path: found.fileEntry.path,
-          startLine: start + 1,
-          endLine: end + 1,
-          funcName: found.range.name,
-          code: lines.slice(start, end + 1).join('\n')
-        });
-      }
+      const range = locatePythonTest(fileEntry.content, sp.funcNames || []);
+      if (!range) continue;
+      const start = Math.max(0, Math.min(range.startLine, lines.length - 1));
+      const end = Math.max(start, Math.min(range.endLine, lines.length - 1));
+      result.set(sp.name, {
+        path: fileEntry.path,
+        startLine: start + 1,
+        endLine: end + 1,
+        funcName: range.name,
+        code: lines.slice(start, end + 1).join('\n')
+      });
     }
 
     return result;

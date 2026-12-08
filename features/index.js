@@ -38,6 +38,8 @@ export {
   getProjectRouteMdFiles,
   getProjectRoutePyFiles,
   getProjectRoutePairs,
+  getProjectRouteActiveStory,
+  getProjectRouteActivePy,
   getProjectRouteFormats,
   onProjectRouteAvailability
 } from './interactions.js';

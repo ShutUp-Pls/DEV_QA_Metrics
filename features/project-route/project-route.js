@@ -1066,6 +1066,21 @@ async function scanProjectFilesByFormat(rootDirHandle) {
   return { csvFiles, mdFiles, pyFiles, pairs, formats: PROJECT_FORMATS };
 }
 
+function buildActivePyRoute(story) {
+  if (!story) return null;
+  const rawPath = normalizeRelPath(story.pyPath || '');
+  const ok = story.pyStatus === 'ok' && Boolean(rawPath);
+  return Object.freeze({
+    storyKey: story.key || '',
+    path: ok ? rawPath : '',
+    rawPath,
+    name: ok ? (story.pyName || rawPath.split('/').pop() || '') : '',
+    handle: ok ? (story.pyHandle || null) : null,
+    status: story.pyStatus || 'missing',
+    reason: story.pyReason || 'Sin archivo .py'
+  });
+}
+
 registerFeatureState(FEATURE_NAME, {
   ...PROJECT_ROUTE_INITIAL_STATE,
   formats: PROJECT_FORMATS
@@ -1443,6 +1458,7 @@ export class QaProjectRoute extends HTMLElement {
       pyFiles: [],
       pairs: [],
       activeStoryKey: '',
+      activePyRoute: null,
       formats: PROJECT_FORMATS
     });
     this._renderUI();
@@ -1482,6 +1498,7 @@ export class QaProjectRoute extends HTMLElement {
       pyFiles: scan.pyFiles,
       pairs: scan.pairs,
       activeStoryKey: this._activeStoryKey,
+      activePyRoute: buildActivePyRoute(this.getActiveStory()),
       formats: scan.formats
     });
     return { ...scan, activeStoryKey: this._activeStoryKey };
@@ -1568,7 +1585,10 @@ export class QaProjectRoute extends HTMLElement {
     if (createdStory) {
       this._activeStoryKey = createdStory.key;
       this._renderStoriesUI();
-      this._publishState({ activeStoryKey: createdStory.key });
+      this._publishState({
+        activeStoryKey: createdStory.key,
+        activePyRoute: buildActivePyRoute(createdStory)
+      });
     }
     return { ok: true, story: createdStory, scan };
   }
@@ -1632,7 +1652,10 @@ export class QaProjectRoute extends HTMLElement {
     if (updatedStory.key === this._activeStoryKey) {
       this._renderActiveStoryFiles();
     }
-    this._publishState({ pairs: [...this._stories] });
+    this._publishState({
+      pairs: [...this._stories],
+      activePyRoute: buildActivePyRoute(this.getActiveStory())
+    });
   }
 
   /** Resuelve y valida una ruta editada por el usuario para .csv, .md o .py de la historia activa. */
@@ -1654,7 +1677,10 @@ export class QaProjectRoute extends HTMLElement {
 
     const res = await this._applyFilePathToStory(story, ext, normalized);
     this._renderActiveStoryFiles();
-    this._publishState({ pairs: [...this._stories] });
+    this._publishState({
+      pairs: [...this._stories],
+      activePyRoute: buildActivePyRoute(this.getActiveStory())
+    });
 
     if (!silent) {
       if (res.status === 'invalid') {
@@ -1917,6 +1943,7 @@ export class QaProjectRoute extends HTMLElement {
         isServerHandle: false,
         locked: false,
         pendingResume: false,
+        activePyRoute: null,
         status: 'missing'
       });
       this._renderUI();
@@ -1961,6 +1988,7 @@ export class QaProjectRoute extends HTMLElement {
       isServerHandle: false,
       locked: false,
       pendingResume: true,
+      activePyRoute: null,
       status: 'pending'
     });
     this._renderUI();
@@ -2008,6 +2036,7 @@ export class QaProjectRoute extends HTMLElement {
       pyFiles: scan.pyFiles,
       pairs: scan.pairs,
       activeStoryKey: this._activeStoryKey,
+      activePyRoute: buildActivePyRoute(this.getActiveStory()),
       formats: scan.formats
     };
 
@@ -2171,7 +2200,10 @@ export class QaProjectRoute extends HTMLElement {
     if (!nextKey || nextKey === this._activeStoryKey) return;
     this._activeStoryKey = nextKey;
     this._renderActiveStoryFiles();
-    this._publishState({ activeStoryKey: nextKey });
+    this._publishState({
+      activeStoryKey: nextKey,
+      activePyRoute: buildActivePyRoute(this.getActiveStory())
+    });
     this._emit('project-story-change', {
       key: nextKey,
       story: this.getActiveStory(),
@@ -2460,6 +2492,7 @@ export async function resolveProjectRoute() {
       pyFiles: [],
       pairs: [],
       activeStoryKey: '',
+      activePyRoute: null,
       formats: PROJECT_FORMATS,
       status: verified.serverAvailable ? 'missing' : 'pending'
     });
@@ -2482,6 +2515,7 @@ export async function resolveProjectRoute() {
     pyFiles: scan.pyFiles,
     pairs: scan.pairs,
     activeStoryKey: scan.pairs[0]?.key || '',
+    activePyRoute: buildActivePyRoute(scan.pairs[0] || null),
     formats: scan.formats
   });
 }

@@ -615,7 +615,8 @@ export function renderCodeReportPanel({
     const pair = state.pairs.map.get(state.pairs.activeKey);
     const rawTitle = state.md.usTitle || pair?.label || '';
     const cleanTitle = rawTitle.replace(/^documentaci[oó]n\s+de\s+pruebas\s*[:\-–—]\s*/i, '').trim() || rawTitle;
-    const tertiary = pair?.mdPath ? `${pair.mdPath}${pair.pyPath ? ' · ' + pair.pyPath : ''}` : '';
+    const activePyPath = pair?.pyStatus === 'ok' ? pair.pyPath : '';
+    const tertiary = pair?.mdPath ? `${pair.mdPath}${activePyPath ? ' · ' + activePyPath : ''}` : '';
     const hasStoryData = Boolean(pair || state.md.raw);
 
     ws.setRightPaneMode('md');
@@ -1849,7 +1850,7 @@ function syncAddTestModalUI() {
   } else if (addDlg.existingNames.has(fullTestName.toLowerCase())) {
     errorMsg = `Ya existe un test con la firma "${fullTestName}".`;
   } else if (!rutaImpl || !rutaImpl.endsWith('.py')) {
-    errorMsg = 'No hay una ruta de implementación .py definida para la historia de usuario.';
+    errorMsg = 'No hay un archivo .py válido seleccionado en la barra de rutas del proyecto.';
   }
 
   if (errBox) {
