@@ -32,7 +32,8 @@ import {
   setThemeAttr,
   setElementVisible,
   createSelector,
-  showToast
+  showToast,
+  copiarAlPortapapeles
 } from '../../components/index.js';
 
 const TAG_NAME = 'qa-project-route';
@@ -1199,6 +1200,24 @@ export class QaProjectRoute extends HTMLElement {
       <section class="pr-panel" part="panel">
         <div class="pr-box" data-ref="box" part="box">
           <div class="pr-bar-row" part="bar-row">
+            <div class="pr-git-meta hidden" data-ref="gitMeta" part="git-meta">
+              <span class="pr-git-seg" data-ref="gitCountSeg">
+                <b data-ref="gitCount">0</b>
+                <span class="pr-git-lbl" data-ref="gitCountLbl">commits</span>
+              </span>
+              <span class="pr-git-seg" data-ref="gitCommitSeg">
+                <code class="pr-git-hash" data-ref="gitLastHash">—</code>
+                <qa-button
+                  class="pr-copy-btn"
+                  data-ref="btnCopyCommit"
+                  variant="ghost"
+                  size="xs"
+                  disabled
+                  title="Copiar hash completo del último commit"
+                  aria-label="Copiar último commit"
+                >📋</qa-button>
+              </span>
+            </div>
             <div class="pr-path-bar" data-ref="pathBar" part="path-bar">
               <input
                 type="text"
@@ -1306,6 +1325,13 @@ export class QaProjectRoute extends HTMLElement {
 
     const q = ref => wrap.querySelector(`[data-ref="${ref}"]`);
     this._box = q('box');
+    this._gitMeta = q('gitMeta');
+    this._gitCountSeg = q('gitCountSeg');
+    this._gitCount = q('gitCount');
+    this._gitCountLbl = q('gitCountLbl');
+    this._gitCommitSeg = q('gitCommitSeg');
+    this._gitLastHash = q('gitLastHash');
+    this._btnCopyCommit = q('btnCopyCommit');
     this._pathBar = q('pathBar');
     this._input = q('input');
     this._btnSelect = q('btnSelect');
@@ -1488,6 +1514,7 @@ export class QaProjectRoute extends HTMLElement {
       this._gitBranches = [];
       this._isGitRepo = false;
       this._publishState({ commits: [], gitBranch: '', gitBranches: [], isGitRepo: false });
+      this._renderGitMeta();
       return { isGitRepo: false, branch: '', currentBranch: '', branches: [], commits: [] };
     }
     const git = await fetchGitCommits(this._dirHandle, this._fullPath, branch);
@@ -1501,6 +1528,7 @@ export class QaProjectRoute extends HTMLElement {
       gitBranches: git.branches,
       isGitRepo: git.isGitRepo
     });
+    this._renderGitMeta();
     return git;
   }
 
@@ -1539,6 +1567,7 @@ export class QaProjectRoute extends HTMLElement {
       : (scan.pairs[0]?.key || '');
 
     this._renderStoriesUI();
+    this._renderGitMeta();
     this._publishState({
       csvFiles: scan.csvFiles,
       mdFiles: scan.mdFiles,
@@ -2248,6 +2277,7 @@ export class QaProjectRoute extends HTMLElement {
   _syncTheme() {
     const t = this.theme;
     this._styles.setTheme(t);
+    this._btnCopyCommit.theme = t;
     this._btnSelect.theme = t;
     this._btnRefresh.theme = t;
     this._btnToggleLock.theme = t;
@@ -2301,10 +2331,45 @@ export class QaProjectRoute extends HTMLElement {
       ? 'Desbloquear para editar o seleccionar otra ruta'
       : 'Establecer ruta por defecto y bloquear edición';
 
+    this._renderGitMeta();
     this._renderStoriesUI();
   }
 
+  _renderGitMeta() {
+    if (!this._gitMeta) return;
+    const show = Boolean(this._dirHandle && (this._isGitRepo || this._commits.length));
+    this._gitMeta.classList.toggle('hidden', !show);
+    if (!show) return;
+
+    const count = this._commits.length;
+    const branch = this._gitBranch || '';
+    const last = count ? this._commits[count - 1] : null;
+    const fullHash = last?.hash || '';
+    const shortHash = last ? (last.shortHash || fullHash.slice(0, 7)) : '—';
+    const fecha = last?.fecha ? last.fecha.slice(0, 10) : '';
+
+    this._gitCount.textContent = String(count);
+    this._gitCountLbl.textContent = count === 1 ? 'commit' : 'commits';
+    this._gitCountSeg.title = branch ? `${count} commits en rama ${branch}` : `${count} commits`;
+
+    this._gitLastHash.textContent = shortHash;
+    const commitTitleParts = [fullHash, fecha, last?.asunto].filter(Boolean);
+    this._gitCommitSeg.title = commitTitleParts.join(' · ') || 'Sin commits';
+
+    this._btnCopyCommit.dataset.hash = fullHash;
+    this._btnCopyCommit.disabled = !fullHash || this.disabled;
+    this._btnCopyCommit.title = fullHash
+      ? `Copiar hash completo del último commit (${fullHash})`
+      : 'Sin último commit para copiar';
+  }
+
   _bindEvents() {
+    this._btnCopyCommit.addEventListener('click', () => {
+      const hash = this._btnCopyCommit.dataset.hash || '';
+      if (!hash) return;
+      copiarAlPortapapeles(hash, `Commit ${hash.slice(0, 7)} copiado`);
+    });
+
     this._btnSelect.addEventListener('mousedown', () => { this._skipNextBlur = true; });
     this._btnToggleLock.addEventListener('mousedown', () => { this._skipNextBlur = true; });
 

@@ -25,25 +25,6 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
 .err-msg:empty{display:none}
 .chk-label{font-size:.88rem;display:inline-flex;align-items:center;gap:.35rem;cursor:pointer}
 
-/* === KPIs Y BARRA === */
-.kpis{display:flex;gap:.9rem;flex-wrap:wrap;margin:1.1rem 0;align-items:stretch}
-.kpi-group{background:#f8fafc;border:1px solid var(--bd);border-radius:var(--rad);padding:.65rem .8rem;display:flex;flex-direction:column;gap:.55rem}
-.kpi-group-qa{flex:2 1 560px;border-top:3px solid var(--pri)}
-.kpi-group-dev{flex:1 1 310px;border-top:3px solid var(--sec)}
-.kpi-group-title{font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--sec)}
-.kpi-group-items{display:flex;gap:.65rem;flex-wrap:wrap;flex:1}
-.kpi{background:var(--card);border-radius:var(--rad);border:1px solid var(--bd);padding:.8rem 1rem;min-width:130px;flex:1 1 130px}
-.kpi b{display:block;font-size:1.55rem;line-height:1.1;margin-bottom:.25rem}
-.kpi-main{font-size:.84rem;color:var(--txt);font-weight:600;line-height:1.25}
-.kpi-sub{font-size:.76rem;color:var(--mut);font-style:italic;line-height:1.25}
-.kpi b .kpi-copy-btn {
-  margin-left: .35rem;
-  --btn-pad: .12rem .3rem;
-  --btn-font-size: .82rem;
-  opacity: .75;
-  vertical-align: middle;
-}
-.kpi b .kpi-copy-btn:hover { opacity: 1; }
 .bar{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap;margin:1rem 0}
 
 /* === LEYENDA === */

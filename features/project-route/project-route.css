@@ -40,6 +40,48 @@
 .pr-box.connected { border-color: var(--pr-connected-border, var(--_pr-box-connected-bd)); background: var(--pr-connected-bg, var(--_pr-box-connected-bg)); }
 
 .pr-bar-row { display: flex; align-items: stretch; gap: 0.5rem; flex-wrap: wrap; }
+
+.pr-git-meta {
+  display: inline-flex;
+  align-items: center;
+  background: var(--pr-input-bg, var(--_pr-input-bg));
+  border: 1px solid var(--_pr-n300);
+  border-radius: var(--_pr-bar-r);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.pr-git-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0 0.55rem;
+  height: 100%;
+  font-size: 0.78rem;
+  color: var(--_pr-sec);
+  white-space: nowrap;
+}
+.pr-git-seg + .pr-git-seg {
+  border-left: 1px solid var(--pr-border, var(--_pr-bd));
+}
+.pr-git-seg b {
+  font-size: 0.82rem;
+  color: var(--pr-color, var(--_pr-txt));
+}
+.pr-git-lbl {
+  font-size: 0.72rem;
+  color: var(--_pr-mut);
+}
+.pr-git-hash {
+  font-family: var(--pr-mono, var(--_mono));
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--pr-color, var(--_pr-txt));
+}
+.pr-copy-btn {
+  --btn-pad: 0.16rem 0.34rem;
+  --btn-font-size: 0.78rem;
+}
+
 .pr-path-bar { flex: 1 1 360px; min-width: 240px; display: flex; align-items: stretch; background: var(--pr-input-bg, var(--_pr-input-bg)); border: 1px solid var(--_pr-n300); border-radius: var(--_pr-bar-r); overflow: hidden; transition: var(--_pr-tr); }
 .pr-path-bar:focus-within:not(.locked) { border-color: var(--_pr-focus-bd); box-shadow: 0 0 0 2px var(--_pr-focus-ring); }
 

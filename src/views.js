@@ -30,8 +30,7 @@ import {
 } from '../components/index.js';
 import {
   CFG, label, DUP, isProjectRouteConnected, syncActiveProjectStory,
-  getProjectCsvFiles, getProjectMdFiles, getProjectPyFiles, getProjectPairs,
-  getProjectCommits, getProjectGitBranch
+  getProjectCsvFiles, getProjectMdFiles, getProjectPyFiles, getProjectPairs
 } from '../features/index.js';
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -214,87 +213,12 @@ export function heatmapTableSpec(R = state.report.data) {
   };
 }
 
-function hashMatches(a, b) {
-  const ha = String(a || '').trim().toLowerCase();
-  const hb = String(b || '').trim().toLowerCase();
-  if (!ha || !hb) return false;
-  return ha === hb || ha.startsWith(hb) || hb.startsWith(ha);
-}
-
-/** Dibuja la barra de KPIs (Proyecto QA y Desarrollo) tomando commits desde project-route. */
-export function renderKpis(R = state.report.data) {
-  const kpisEl = $('kpis');
-  if (!R || !kpisEl) return;
-
-  const projectCommits = getProjectCommits();
-  const gitBranch = getProjectGitBranch();
-  const lastProjectCommit = projectCommits.length ? projectCommits[projectCommits.length - 1] : null;
-  const lastProjectHash = lastProjectCommit?.hash || '';
-  const lastProjectShort = lastProjectCommit
-    ? (lastProjectCommit.shortHash || lastProjectHash.slice(0, 7))
-    : '-';
-
-  const csvLastHash = R.last?.hash || '';
-  const qaCommitSub = !csvLastHash
-    ? 'sin ejecuciones'
-    : (lastProjectHash && !hashMatches(csvLastHash, lastProjectHash))
-      ? `último en CSV · ${csvLastHash.slice(0, 7)}`
-      : 'último commit';
-
-  const renderKpiCard = ({ v, main, sub, copy }) => {
-    const btn = copy
-      ? renderButton({
-          label: '📋',
-          size: 'xs',
-          className: 'kpi-copy-btn',
-          title: `Copiar hash completo del commit (${copy})`,
-          dataset: { action: 'copy-commit', hash: copy }
-        })
-      : '';
-    const subLine = sub ? `<div class="kpi-sub">(${escapeHtml(sub)})</div>` : '';
-    return `<div class="kpi">
-      <b>${v}${btn}</b>
-      <div class="kpi-main">${escapeHtml(main)}</div>
-      ${subLine}
-    </div>`;
-  };
-
-  const kpiGroups = [
-    {
-      cls: 'kpi-group-qa',
-      title: 'Proyecto (QA)',
-      items: [
-        { v: R.tests.length, main: 'Tests analizados', sub: '' },
-        { v: R.failing,      main: 'Tests fallando',   sub: qaCommitSub },
-        { v: R.skipping,     main: 'Tests omitidos',   sub: qaCommitSub },
-        { v: R.dupTests,     main: 'Con duplicadas',   sub: `>${CFG.DUP_OK}` }
-      ]
-    },
-    {
-      cls: 'kpi-group-dev',
-      title: 'Desarrollo',
-      items: [
-        { v: projectCommits.length, main: 'Commits',       sub: gitBranch },
-        { v: lastProjectShort,      main: 'Último commit', sub: lastProjectCommit?.fecha ? lastProjectCommit.fecha.slice(0, 10) : '', copy: lastProjectHash }
-      ]
-    }
-  ];
-
-  kpisEl.innerHTML = kpiGroups.map(g => `
-    <div class="kpi-group ${g.cls}">
-      <div class="kpi-group-title">${escapeHtml(g.title)}</div>
-      <div class="kpi-group-items">${g.items.map(renderKpiCard).join('')}</div>
-    </div>
-  `).join('');
-}
-
-/** Dibuja la pantalla de resumen (KPIs agrupados + mapa de calor). */
+/** Dibuja la pantalla de resumen (mapa de calor y salud global). */
 export function render() {
   const R = state.report.data;
   if (!R) return;
   $('res').classList.remove('hidden');
 
-  renderKpis(R);
   renderTestScoreBadge();
   createGroupedColumnsTable($('heat'), heatmapTableSpec(R));
 }

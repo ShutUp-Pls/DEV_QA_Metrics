@@ -8,7 +8,7 @@ import {
   addTestCaseToMd, removeTestCaseFromMd, removeAcFromMd, removeAcTestIndexFromMd, removeTestFromCsvText
 } from './domain.js';
 import {
-  render, renderKpis, showTab, onTabShow, resetDetalleUiState,
+  render, showTab, onTabShow, resetDetalleUiState,
   refrescarListaTests, seleccionarTest, drawGlobalCharts,
   destroyAllCharts, openExportDialog, openAddTestDialog, openCreateStoryDialog,
   sincronizarVistaDesdeMd, guardarMdActualizado, notificarMdGuardado,
@@ -25,11 +25,10 @@ import {
 } from './workspace.js';
 import { buildPDF, buildMarkdown } from './export.js';
 import {
-  $, escapeHtml, rgb, createSegmentedSwitch, createSelector, showToast, copiarAlPortapapeles
+  $, rgb, createSegmentedSwitch, createSelector, showToast
 } from '../components/index.js';
 import {
   CFG, setCFG, loadConfig,
-  defineInteraction,
   createProjectRoute,
   getProjectDirHandle,
   getProjectPairs,
@@ -858,21 +857,6 @@ function bindEvents() {
     }
   });
 
-  defineInteraction({
-    id: 'projectRoute:syncKpis->app',
-    source: 'projectRoute',
-    runOnBind: false,
-    when: (next, prev) => (
-      next.connected !== prev.connected
-      || next.commits !== prev.commits
-      || next.gitBranch !== prev.gitBranch
-      || next.isGitRepo !== prev.isGitRepo
-    ),
-    effect: () => {
-      if (state.report.data) renderKpis();
-    }
-  });
-
   // Feature: consola de ejecución (<qa-runner>)
   const syncToggleRunnerBtn = open => {
     const btn = $('btnToggleRunner');
@@ -996,14 +980,6 @@ function bindEvents() {
 
   runExport('pdf', 'btnPdf', 'Descargar informe PDF', buildPDF, { defer: true });
   runExport('md', 'btnMd', 'Descargar informe MD', buildMarkdown);
-
-  // KPIs: copiar el hash del commit
-  $('kpis').addEventListener('click', e => {
-    const btn = e.target.closest('[data-action="copy-commit"]');
-    if (!btn) return;
-    const hash = btn.dataset.hash;
-    copiarAlPortapapeles(hash, `Commit ${String(hash).slice(0, 7)} copiado`);
-  });
 
   // Selector unificado de vista / test con navegación, alta y baja (<qa-selector>)
   createSelector('testSelector', {
