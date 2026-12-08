@@ -8,7 +8,7 @@ import {
   addTestCaseToMd, removeTestCaseFromMd, removeAcFromMd, removeTestFromCsvText
 } from './domain.js';
 import {
-  render, showTab, onTabShow, resetDetalleUiState,
+  render, renderKpis, showTab, onTabShow, resetDetalleUiState,
   refrescarListaTests, seleccionarTest, drawGlobalCharts,
   destroyAllCharts, openExportDialog, openAddTestDialog, openCreateStoryDialog,
   sincronizarVistaDesdeMd, guardarMdActualizado, notificarMdGuardado,
@@ -29,6 +29,7 @@ import {
 } from '../components/index.js';
 import {
   CFG, setCFG, loadConfig,
+  defineInteraction,
   createProjectRoute,
   getProjectDirHandle,
   getProjectPairs,
@@ -736,6 +737,21 @@ function bindEvents() {
     onStoryDeleteRequest: detail => eliminarHistoriaSeleccionada(detail),
     onConfigChange: ({ config }) => {
       if (config) setCFG(config);
+    }
+  });
+
+  defineInteraction({
+    id: 'projectRoute:syncKpis->app',
+    source: 'projectRoute',
+    runOnBind: false,
+    when: (next, prev) => (
+      next.connected !== prev.connected
+      || next.commits !== prev.commits
+      || next.gitBranch !== prev.gitBranch
+      || next.isGitRepo !== prev.isGitRepo
+    ),
+    effect: () => {
+      if (state.report.data) renderKpis();
     }
   });
 
