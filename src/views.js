@@ -10,7 +10,7 @@ import {
   upsertHistoriaUsuarioEnMd, upsertAcInMd, upsertAcTestIndexInMd, testsPorCriterioAceptacion,
   aplicarAlcanceMetricas, metricaOculta, normalizarEntradas,
   editarAjusteMetrica, normalizarAjustes, agruparColumnasPorSeccion,
-  listarCriteriosAceptacion, calcularSiguienteAcDisponible, calcularSiguienteSerieAc, slugifyTestSuffix,
+  listarCriteriosAceptacion, calcularSiguienteAcDisponible, calcularSiguienteSerieAc,
   testStatusIcon, testScoreLabel, testNeedsAttention, splitTitleParentheses,
   defaultPyPathForPair, inferUsMarker,
   planificarEstadoDiagnostico, validarAjusteMetrica,
@@ -1910,10 +1910,8 @@ let addTestModalEl = null;
 const addDlg = {
   acs: [],
   acNum: null,
-  itemChoice: 'new',
-  titulo: '',
+  itemToken: '',
   suffix: '',
-  suffixManual: false,
   rutaImpl: '',
   usMarker: '',
   existingNames: new Set(),
@@ -1940,94 +1938,50 @@ function resolveAddTestTarget() {
   if (!existingAc) return { existingAc: null, target: null };
 
   const available = existingAc.availableItems || [];
-  if (String(addDlg.itemChoice || '').startsWith('existing:')) {
-    const token = addDlg.itemChoice.slice('existing:'.length);
-    const item = available.find(it => it.token === token) || null;
-    if (item) {
-      return {
-        existingAc,
-        target: {
-          isExisting: true,
-          item,
-          acNum: existingAc.num,
-          id: item.id,
-          labelId: item.labelId,
-          serial: item.serial,
-          serialStr: item.serialStr,
-          letter: item.letter || '',
-          token: item.token,
-          prefix: `test_${item.id}_`
-        }
-      };
-    }
-  }
+  const item = available.find(it => it.token === addDlg.itemToken) || available[0] || null;
+  if (!item) return { existingAc, target: null };
 
-  const nextInfo = calcularSiguienteSerieAc(existingAc.num, state.report.data, state.md.raw);
   return {
     existingAc,
     target: {
-      isExisting: false,
-      item: null,
+      item,
       acNum: existingAc.num,
-      id: nextInfo.id,
-      labelId: nextInfo.labelId,
-      serial: nextInfo.serial,
-      serialStr: nextInfo.serialStr,
-      letter: '',
-      token: nextInfo.serialStr,
-      prefix: nextInfo.prefix
+      id: item.id,
+      labelId: item.labelId,
+      serial: item.serial,
+      serialStr: item.serialStr,
+      letter: item.letter || '',
+      token: item.token,
+      prefix: `test_${item.id}_`
     }
   };
 }
 
-function populateAddTestItemSelect(ac, preferredChoice = null) {
+function populateAddTestItemSelect(ac, preferredToken = '') {
   if (!addTestModalEl || !ac) return;
   const itemSel = addTestModalEl.querySelector('#addTestItemSelect');
   if (!itemSel) return;
 
   const available = ac.availableItems || [];
-  const nextInfo = calcularSiguienteSerieAc(ac.num, state.report.data, state.md.raw);
-  const newOptHtml = `<option value="new">➕ Nuevo [${escapeHtml(nextInfo.serialStr)}] (siguiente disponible)</option>`;
+  itemSel.innerHTML = available
+    .map(it => {
+      const desc = it.titulo ? ` — ${it.titulo}` : ' — (sin descripción)';
+      return `<option value="${escapeHtml(it.token)}">[${escapeHtml(it.token)}]${escapeHtml(desc)}</option>`;
+    })
+    .join('');
 
-  if (available.length) {
-    const existingOptsHtml = available
-      .map(it => {
-        const desc = it.titulo ? ` — ${it.titulo}` : ' — (sin descripción)';
-        return `<option value="existing:${escapeHtml(it.token)}">[${escapeHtml(it.token)}]${escapeHtml(desc)}</option>`;
-      })
-      .join('');
-    itemSel.innerHTML =
-      `<optgroup label="Existentes en ${escapeHtml(ac.label)} (sin test)">${existingOptsHtml}</optgroup>` +
-      `<optgroup label="Crear nuevo">${newOptHtml}</optgroup>`;
-  } else {
-    itemSel.innerHTML = newOptHtml;
-  }
-
-  const validValues = new Set(['new', ...available.map(it => `existing:${it.token}`)]);
-  if (preferredChoice && validValues.has(preferredChoice)) {
-    addDlg.itemChoice = preferredChoice;
-  } else {
-    addDlg.itemChoice = available.length ? `existing:${available[0].token}` : 'new';
-  }
-  itemSel.value = addDlg.itemChoice;
+  const validTokens = new Set(available.map(it => it.token));
+  addDlg.itemToken = (preferredToken && validTokens.has(preferredToken))
+    ? preferredToken
+    : (available[0]?.token || '');
+  itemSel.value = addDlg.itemToken;
 }
 
 function applyAddTestItemSelection() {
   if (!addTestModalEl) return;
-  const { target } = resolveAddTestTarget();
-  const titleInp = addTestModalEl.querySelector('#addTestTitle');
+  addDlg.suffix = '';
   const suffixInp = addTestModalEl.querySelector('#addTestSuffix');
-
-  if (target?.isExisting) {
-    addDlg.titulo = target.item?.titulo || '';
-    addDlg.suffix = addDlg.titulo ? slugifyTestSuffix(addDlg.titulo) : '';
-  } else {
-    addDlg.titulo = '';
-    addDlg.suffix = '';
-  }
-  addDlg.suffixManual = false;
-  if (titleInp) titleInp.value = addDlg.titulo;
-  if (suffixInp) suffixInp.value = addDlg.suffix;
+  if (suffixInp) suffixInp.value = '';
 }
 
 function syncAddTestModalUI() {
@@ -2035,6 +1989,7 @@ function syncAddTestModalUI() {
 
   const { existingAc, target } = resolveAddTestTarget();
   addDlg.acNum = existingAc ? existingAc.num : null;
+  addDlg.itemToken = target ? target.token : '';
 
   const sel = addTestModalEl.querySelector('#addTestAcSelect');
   const itemSel = addTestModalEl.querySelector('#addTestItemSelect');
@@ -2045,7 +2000,7 @@ function syncAddTestModalUI() {
   const confirmBtn = addTestModalEl.querySelector('#addTestConfirmBtn');
 
   if (sel && existingAc) sel.value = String(existingAc.num);
-  if (itemSel && target) itemSel.value = target.isExisting ? `existing:${target.token}` : 'new';
+  if (itemSel && target) itemSel.value = target.token;
 
   const cleanSuffix = normalizeAddTestSuffix(addDlg.suffix, target?.prefix);
   const fullTestName = target && cleanSuffix ? `${target.prefix}${cleanSuffix}` : '';
@@ -2058,10 +2013,9 @@ function syncAddTestModalUI() {
   }
 
   let errorMsg = '';
-  const titulo = addDlg.titulo.trim();
   const rutaImpl = addDlg.rutaImpl.trim();
   if (!existingAc || !target) {
-    errorMsg = 'Primero debes definir al menos un criterio de aceptación en la sección "Criterios de Aceptación".';
+    errorMsg = 'Primero debes definir un elemento [xxx] sin test en algún criterio de aceptación.';
   } else if (!cleanSuffix || !/^[a-z0-9_]+$/.test(cleanSuffix)) {
     errorMsg = 'Ingresa un nombre válido para el caso de prueba (definirá la firma en el .py).';
   } else if (addDlg.existingNames.has(fullTestName.toLowerCase())) {
@@ -2071,7 +2025,7 @@ function syncAddTestModalUI() {
   }
 
   if (errBox) {
-    const showErr = Boolean(errorMsg) && (!existingAc || Boolean(titulo) || Boolean(addDlg.suffix));
+    const showErr = Boolean(errorMsg) && (!target || Boolean(addDlg.suffix));
     errBox.textContent = showErr ? errorMsg : '';
     errBox.classList.toggle('hidden', !showErr);
   }
@@ -2108,15 +2062,10 @@ function ensureAddTestModalEl() {
         </div>
 
         <div class="add-form-field add-form-wide">
-          <label for="addTestTitle">Descripción del caso (.md)</label>
-          <input type="text" id="addTestTitle" placeholder="Descripción para el criterio en el .md (opcional si el [xxx] ya existe)..." autocomplete="off">
-        </div>
-
-        <div class="add-form-field add-form-wide">
           <label for="addTestSuffix">Nombre del caso de prueba (firma en .py)</label>
           <div class="add-sig-wrap">
             <span id="addTestSigPrefix" class="add-sig-prefix">test_ac1_001_</span>
-            <input type="text" id="addTestSuffix" placeholder="ej. envio_con_enter" required autocomplete="off" spellcheck="false">
+            <input type="text" id="addTestSuffix" required autocomplete="off" spellcheck="false">
           </div>
           <div id="addTestSigPreview" class="add-path-file hidden"></div>
         </div>
@@ -2141,8 +2090,6 @@ function ensureAddTestModalEl() {
     }
     const cleanSuffix = normalizeAddTestSuffix(addDlg.suffix, target.prefix);
     const testName = `${target.prefix}${cleanSuffix}`;
-    const rawTitulo = addDlg.titulo.trim();
-    const titulo = rawTitulo || (!target.isExisting ? addDlg.suffix.trim() : '');
     const rutaImpl = addDlg.rutaImpl.trim().replace(/\\/g, '/').replace(/^\.\//, '');
     const usMarker = addDlg.usMarker.trim().replace(/^@pytest\.mark\./i, '');
 
@@ -2160,12 +2107,12 @@ function ensureAddTestModalEl() {
       serialStr: target.serialStr,
       letter: target.letter,
       token: target.token,
-      titulo,
+      titulo: target.item?.titulo || '',
       testName,
       rutaImpl,
       usMarker,
-      fromExistingItem: target.isExisting,
-      overwriteTitle: Boolean(rawTitulo)
+      fromExistingItem: true,
+      overwriteTitle: false
     };
     addTestModalEl.close('confirm');
     cb?.(payload);
@@ -2190,23 +2137,13 @@ function ensureAddTestModalEl() {
   });
 
   addTestModalEl.querySelector('#addTestItemSelect').addEventListener('change', e => {
-    addDlg.itemChoice = e.target.value || 'new';
+    addDlg.itemToken = e.target.value || '';
     applyAddTestItemSelection();
-    syncAddTestModalUI();
-  });
-
-  addTestModalEl.querySelector('#addTestTitle').addEventListener('input', e => {
-    addDlg.titulo = e.target.value;
-    if (!addDlg.suffixManual) {
-      addDlg.suffix = slugifyTestSuffix(addDlg.titulo);
-      addTestModalEl.querySelector('#addTestSuffix').value = addDlg.suffix;
-    }
     syncAddTestModalUI();
   });
 
   addTestModalEl.querySelector('#addTestSuffix').addEventListener('input', e => {
     addDlg.suffix = e.target.value;
-    addDlg.suffixManual = Boolean(e.target.value.trim());
     syncAddTestModalUI();
   });
 
@@ -2214,8 +2151,8 @@ function ensureAddTestModalEl() {
 }
 
 /**
- * Abre el modal para añadir un nuevo test al par activo sobre un AC existente
- * (ya sea creando un `[xxx]` nuevo o vinculándolo a un `[xxx]` existente sin test).
+ * Abre el modal para añadir un nuevo test al par activo únicamente sobre
+ * un criterio de aceptación y número `[xxx]` previamente definidos sin test.
  * @param {{ usHint?: string }} opts
  * @param {(spec: object) => void} onConfirm
  */
@@ -2230,9 +2167,16 @@ export function openAddTestDialog({ usHint = '' } = {}, onConfirm) {
     return;
   }
 
+  const acsWithPending = acs.filter(a => (a.availableItems || []).length > 0);
+  if (!acsWithPending.length) {
+    showToast('Primero define un elemento [xxx] sin test en algún criterio de aceptación en "Historia de Usuario y Criterios".', 'warn');
+    seleccionarTest('story');
+    return;
+  }
+
   ensureAddTestModalEl();
-  addDlg.acs = acs;
-  const preferredAc = [...acs].reverse().find(a => (a.availableItems || []).length > 0) || acs[acs.length - 1];
+  addDlg.acs = acsWithPending;
+  const preferredAc = acsWithPending[acsWithPending.length - 1];
   addDlg.acNum = preferredAc.num;
   addDlg.rutaImpl = defaultPyPathForPair();
   addDlg.usMarker = usHint || inferUsMarker() || '';
@@ -2247,15 +2191,14 @@ export function openAddTestDialog({ usHint = '' } = {}, onConfirm) {
     .map(a => {
       const summary = a.name || a.description || '';
       const pend = (a.availableItems || []).length;
-      const pendTxt = pend > 0 ? ` (${pend} sin test)` : '';
-      return `<option value="${a.num}">${escapeHtml(a.label)}${summary ? ' — ' + escapeHtml(summary) : ''}${pendTxt}</option>`;
+      return `<option value="${a.num}">${escapeHtml(a.label)}${summary ? ' — ' + escapeHtml(summary) : ''} (${pend} sin test)</option>`;
     })
     .join('');
 
   populateAddTestItemSelect(preferredAc);
   applyAddTestItemSelection();
   syncAddTestModalUI();
-  addTestModalEl.show({ focus: addDlg.titulo ? '#addTestSuffix' : '#addTestTitle' });
+  addTestModalEl.show({ focus: '#addTestSuffix' });
 }
 
 /* ══════════════════════════════════════════════════════════════════════
