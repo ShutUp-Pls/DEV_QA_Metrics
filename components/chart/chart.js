@@ -165,6 +165,8 @@ const metricBandsPlugin = {
 };
 
 const dragStates = new WeakMap();
+const rawDragLinesOpts = new WeakMap();
+const rawPanZoomOpts = new WeakMap();
 const DRAG_HIT_PX = 7;
 
 function snapDragValue(val, yMin, yMax, step) {
@@ -201,7 +203,7 @@ function fillRoundedRect(ctx, x, y, w, h, r) {
 const dragLinesPlugin = {
   id: 'dragLines',
   afterInit(chart) {
-    const opts = chart.options?.plugins?.dragLines;
+    const opts = rawDragLinesOpts.get(chart.canvas);
     if (!opts?.items?.length) return;
 
     const canvas = chart.canvas;
@@ -262,9 +264,11 @@ const dragLinesPlugin = {
       return v;
     };
 
+    const getYCfg = () => chart.config?.options?.scales?.y || chart.options?.scales?.y;
+
     const lockYScale = () => {
       const yScale = chart.scales?.y;
-      const yCfg = chart.options?.scales?.y;
+      const yCfg = getYCfg();
       if (!yScale || !yCfg || st.lockedY) return;
       st.lockedY = { min: yCfg.min, max: yCfg.max, beginAtZero: yCfg.beginAtZero };
       yCfg.min = yScale.min;
@@ -273,7 +277,7 @@ const dragLinesPlugin = {
     };
 
     const restoreYScale = () => {
-      const yCfg = chart.options?.scales?.y;
+      const yCfg = getYCfg();
       if (!yCfg || !st.lockedY) return;
       yCfg.min = st.lockedY.min;
       yCfg.max = st.lockedY.max;
@@ -330,6 +334,14 @@ const dragLinesPlugin = {
     const onPointerDown = e => {
       if (e.button !== 0 || st.busy) return;
       const { x, y } = getPos(e);
+      const prevDown = chart.$lastPointerDown;
+      if (
+        prevDown &&
+        (performance.now() - prevDown.t) <= PAN_DBLCLICK_MS &&
+        Math.hypot(x - prevDown.x, y - prevDown.y) <= PAN_DBLCLICK_PX
+      ) {
+        return;
+      }
       const hit = hitTest(x, y);
       if (!hit) return;
 
@@ -460,7 +472,7 @@ const dragLinesPlugin = {
 
   afterDatasetsDraw(chart) {
     const st = dragStates.get(chart);
-    const opts = chart.options?.plugins?.dragLines;
+    const opts = rawDragLinesOpts.get(chart.canvas);
     if (!st || !opts?.items?.length) return;
 
     const area = chart.chartArea;
@@ -545,11 +557,14 @@ const dragLinesPlugin = {
     c.removeEventListener('pointerleave', h.onPointerLeave);
     window.removeEventListener('keydown', h.onKeyDown);
     dragStates.delete(chart);
+    rawDragLinesOpts.delete(c);
   }
 };
 
 const panZoomStates = new WeakMap();
 const PAN_DRAG_THRESHOLD_PX = 3;
+const PAN_DBLCLICK_MS = 350;
+const PAN_DBLCLICK_PX = 14;
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 20;
 const ZOOM_EPS = 0.005;
@@ -588,8 +603,11 @@ function formatAxisOffset(axisBase, pan, fmtFn) {
 const panZoomPlugin = {
   id: 'panZoom',
   afterInit(chart) {
-    const opts = chart.options?.plugins?.panZoom;
+    const opts = rawPanZoomOpts.get(chart.canvas);
     if (!opts) return;
+
+    const getScaleCfg = axisKey =>
+      chart.config?.options?.scales?.[axisKey] || chart.options?.scales?.[axisKey];
 
     const canvas = chart.canvas;
     const st = {
@@ -653,8 +671,8 @@ const panZoomPlugin = {
       if (st.baseCaptured) return true;
       const area = chart.chartArea;
       if (!area || area.right - area.left <= 0 || area.bottom - area.top <= 0) return false;
-      const bx = readAxisBase(chart.scales?.x, chart.options?.scales?.x, Array.isArray(opts.xLabels));
-      const by = readAxisBase(chart.scales?.y, chart.options?.scales?.y, false);
+      const bx = readAxisBase(chart.scales?.x, getScaleCfg('x'), Array.isArray(opts.xLabels));
+      const by = readAxisBase(chart.scales?.y, getScaleCfg('y'), false);
       if (!bx && !by) return false;
       st.base.x = bx;
       st.base.y = by;
@@ -689,7 +707,7 @@ const panZoomPlugin = {
     };
 
     const applyAxisBounds = (axisKey, axisBase, pan) => {
-      const cfg = chart.options?.scales?.[axisKey];
+      const cfg = getScaleCfg(axisKey);
       if (!cfg || !axisBase?.canNav) return;
       const eps = Math.max(1e-9, axisBase.span * 1e-4);
       const isDefault = Math.abs(st.zoom - 1) <= ZOOM_EPS && Math.abs(pan) <= eps;
@@ -906,16 +924,32 @@ const panZoomPlugin = {
     };
 
     const onPointerDown = e => {
-      if (e.button !== 0 || e.isPrimary === false || opts.isDisabled?.() || chart.$isDraggingLine) return;
+      if (e.button !== 0 || e.isPrimary === false || opts.isDisabled?.()) return;
       const { x, y } = getPos(e);
       if (!inArea(x, y)) return;
+
+      const now = performance.now();
+      const prevDown = chart.$lastPointerDown;
+      const isDoubleDown = Boolean(
+        prevDown &&
+        (now - prevDown.t) <= PAN_DBLCLICK_MS &&
+        Math.hypot(x - prevDown.x, y - prevDown.y) <= PAN_DBLCLICK_PX
+      );
+      chart.$lastPointerDown = isDoubleDown ? null : { t: now, x, y };
+
+      if (chart.$isDraggingLine) return;
       if (!ensureBase() || !chart.$canPan) return;
 
       e.preventDefault();
       const area = chart.chartArea;
       st.panning = true;
-      st.moved = false;
+      st.moved = isDoubleDown;
       st.pointerId = e.pointerId;
+      if (isDoubleDown) {
+        chart.$suppressPointClick = true;
+        chart.setActiveElements?.([]);
+        chart.tooltip?.setActiveElements?.([], { x: 0, y: 0 });
+      }
       st.startX = x;
       st.startY = y;
       st.startPanX = st.panX;
@@ -1012,6 +1046,7 @@ const panZoomPlugin = {
     window.removeEventListener('keydown', h.onKeyDown);
     delete chart.$panZoom;
     panZoomStates.delete(chart);
+    rawPanZoomOpts.delete(c);
   }
 };
 
@@ -1062,10 +1097,14 @@ if (window.Chart?.register) {
  * 3 · Renderizadores Chart.js de bajo nivel (canvas puro)
  * ══════════════════════════════════════════════════════════════════════ */
 
-function mkChart(cv, cfg, size, onPointClick) {
+function mkChart(cv, cfg, size, onPointClick, rawOpts = {}) {
   const ChartCtor = window.Chart;
   if (!ChartCtor || !cv) return null;
   if (!size) ChartCtor.getChart?.(cv)?.destroy();
+  if (!size && rawOpts.dragLines) rawDragLinesOpts.set(cv, rawOpts.dragLines);
+  else rawDragLinesOpts.delete(cv);
+  if (!size && rawOpts.panZoom) rawPanZoomOpts.set(cv, rawOpts.panZoom);
+  else rawPanZoomOpts.delete(cv);
   const prevFontSize = ChartCtor.defaults.font.size;
   ChartCtor.defaults.font.size = size ? 10 : 12;
   if (size) { cv.width = size.w; cv.height = size.h; }
@@ -1165,8 +1204,6 @@ function renderLineOnCanvas(canvas, cfg = {}) {
           : {}),
         metricBands: { bands, actualY, actualLineColor },
         lastFail: { x: lastFailIndex, color: lastFailColor },
-        dragLines: size ? null : draggableLines,
-        panZoom: panZoomOpts,
         title: { display: Boolean(title), text: title, ...(titleColor ? { color: titleColor } : {}) },
         subtitle: {
           display: Boolean(subtitle),
@@ -1178,7 +1215,10 @@ function renderLineOnCanvas(canvas, cfg = {}) {
       },
       scales: { y: yScale, x: xScale }
     }
-  }, size, onPointClick);
+  }, size, onPointClick, {
+    dragLines: size ? null : draggableLines,
+    panZoom: panZoomOpts
+  });
 }
 
 function renderBarOnCanvas(canvas, cfg = {}) {
@@ -1215,12 +1255,13 @@ function renderBarOnCanvas(canvas, cfg = {}) {
       plugins: {
         bg: { color: bgColor },
         legend: { display: false },
-        panZoom: size ? null : panZoom,
         title: { display: Boolean(title), text: title, ...(titleColor ? { color: titleColor } : {}) }
       },
       scales: horizontal ? { x: valScale, y: catScale } : { y: valScale, x: catScale }
     }
-  }, size, onPointClick);
+  }, size, onPointClick, {
+    panZoom: size ? null : panZoom
+  });
 }
 
 /* ══════════════════════════════════════════════════════════════════════
