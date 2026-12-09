@@ -58,7 +58,7 @@
 /* Cuerpo y canvas */
 .ch-body { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
 .ch-chart-wrap { position: relative; height: var(--ch-height, var(--_height)); width: 100%; flex: 1 1 auto; }
-.ch-chart-wrap canvas { touch-action: none; }
+.ch-chart-wrap canvas { touch-action: none; user-select: none; -webkit-user-select: none; }
 
 /* Barra de zoom y navegación */
 .ch-nav-bar {

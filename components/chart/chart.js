@@ -281,12 +281,20 @@ const dragLinesPlugin = {
       st.lockedY = null;
     };
 
+    const fillDatasetValue = (ds, val) => {
+      const len = chart.data?.labels?.length || ds.data?.length || 0;
+      const usesXY = Array.isArray(ds.data) && ds.data.some(pt => pt != null && typeof pt === 'object');
+      ds.data = usesXY
+        ? Array.from({ length: len }, (_, i) => ({ x: i, y: val }))
+        : Array(len).fill(val);
+    };
+
     const applyLivePreview = (key, val) => {
       st.values[key] = val;
       const it = st.items.find(x => x.key === key);
       if (it?.datasetIndex != null) {
         const ds = chart.data?.datasets?.[it.datasetIndex];
-        if (ds) ds.data = Array(chart.data.labels.length).fill(val);
+        if (ds) fillDatasetValue(ds, val);
       }
       if (typeof opts.computeBands === 'function' && chart.options?.plugins?.metricBands) {
         chart.options.plugins.metricBands.bands = opts.computeBands({ ...st.values });
@@ -299,7 +307,7 @@ const dragLinesPlugin = {
       for (const it of st.items) {
         if (it.datasetIndex != null) {
           const ds = chart.data?.datasets?.[it.datasetIndex];
-          if (ds) ds.data = Array(chart.data.labels.length).fill(st.origValues[it.key]);
+          if (ds) fillDatasetValue(ds, st.origValues[it.key]);
         }
       }
       if (chart.options?.plugins?.metricBands) {
@@ -546,14 +554,18 @@ const MIN_ZOOM = 1;
 const MAX_ZOOM = 20;
 const ZOOM_EPS = 0.005;
 
-function formatAxisCoord(scale, val, fmtFn) {
+function formatAxisCoord(scale, val, fmtFn, indexLabels = null) {
   if (!scale || !Number.isFinite(val)) return '-';
-  if (scale.type === 'category') {
-    const labels = scale.getLabels?.() || [];
-    if (!labels.length) return '-';
-    const idx = clamp(Math.round(val), 0, labels.length - 1);
-    const raw = String(labels[idx] ?? idx);
-    return raw.length > 14 ? raw.slice(0, 13) + '…' : raw;
+  if (scale.type === 'category' || Array.isArray(indexLabels)) {
+    const labels = Array.isArray(indexLabels) ? indexLabels : (scale.getLabels?.() || []);
+    if (labels.length) {
+      const idx = Math.round(val);
+      if (idx >= 0 && idx < labels.length) {
+        const raw = String(labels[idx] ?? idx);
+        return raw.length > 14 ? raw.slice(0, 13) + '…' : raw;
+      }
+    }
+    if (scale.type === 'category') return '-';
   }
   return fmtDragVal(val, fmtFn);
 }
@@ -563,7 +575,7 @@ function formatAxisOffset(axisBase, pan, fmtFn) {
   const eps = Math.max(1e-9, axisBase.span * 1e-4);
   if (Math.abs(pan) <= eps) return '0';
   const sign = pan > 0 ? '+' : '-';
-  if (axisBase.type === 'category') {
+  if (axisBase.type === 'category' || axisBase.isIndexAxis) {
     const abs = Math.abs(pan);
     const num = Math.abs(abs - Math.round(abs)) < 0.05
       ? String(Math.round(abs))
@@ -613,16 +625,21 @@ const panZoomPlugin = {
       return Boolean(area && x >= area.left && x <= area.right && y >= area.top && y <= area.bottom);
     };
 
-    const readAxisBase = (scale, cfg) => {
+    const readAxisBase = (scale, cfg, isIndexAxis = false) => {
       if (!scale || !cfg) return null;
       const isCat = scale.type === 'category';
       const labels = isCat ? (scale.getLabels?.() || []) : null;
-      const min = isCat ? 0 : scale.min;
-      const max = isCat ? Math.max(0, labels.length - 1) : scale.max;
+      let min = isCat ? 0 : scale.min;
+      let max = isCat ? Math.max(0, labels.length - 1) : scale.max;
       if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
+      if (!isCat && max <= min) {
+        min -= 0.5;
+        max += 0.5;
+      }
       const span = max - min;
       return {
         type: scale.type,
+        isIndexAxis,
         min,
         max,
         center: (min + max) / 2,
@@ -634,8 +651,10 @@ const panZoomPlugin = {
 
     const ensureBase = () => {
       if (st.baseCaptured) return true;
-      const bx = readAxisBase(chart.scales?.x, chart.options?.scales?.x);
-      const by = readAxisBase(chart.scales?.y, chart.options?.scales?.y);
+      const area = chart.chartArea;
+      if (!area || area.right - area.left <= 0 || area.bottom - area.top <= 0) return false;
+      const bx = readAxisBase(chart.scales?.x, chart.options?.scales?.x, Array.isArray(opts.xLabels));
+      const by = readAxisBase(chart.scales?.y, chart.options?.scales?.y, false);
       if (!bx && !by) return false;
       st.base.x = bx;
       st.base.y = by;
@@ -688,12 +707,9 @@ const panZoomPlugin = {
       let nextMax = center + curSpan / 2;
 
       if (axisBase.type === 'category') {
-        nextMin = Math.max(axisBase.min, Math.round(nextMin));
-        nextMax = Math.min(axisBase.max, Math.round(nextMax));
-        if (nextMax <= nextMin) {
-          if (nextMin < axisBase.max) nextMax = nextMin + 1;
-          else nextMin = Math.max(axisBase.min, nextMax - 1);
-        }
+        const visSpan = Math.max(1, Math.min(axisBase.span, Math.round(curSpan)));
+        nextMin = clamp(Math.round(center - visSpan / 2), axisBase.min, Math.max(axisBase.min, axisBase.max - visSpan));
+        nextMax = Math.min(axisBase.max, nextMin + visSpan);
       }
 
       cfg.min = nextMin;
@@ -827,74 +843,28 @@ const panZoomPlugin = {
       zoomAt(st.zoom * factor, x, y);
     };
 
-    const onPointerDown = e => {
-      if (e.button !== 0 || opts.isDisabled?.() || chart.$isDraggingLine) return;
+    const onWindowPanMove = e => {
+      if (!st.panning || (st.pointerId != null && e.pointerId !== st.pointerId)) return;
       const { x, y } = getPos(e);
-      if (!inArea(x, y)) return;
-      if (!ensureBase() || !chart.$canPan) return;
-
-      const area = chart.chartArea;
-      st.panning = true;
-      st.moved = false;
-      st.pointerId = e.pointerId;
-      st.startX = x;
-      st.startY = y;
-      st.startPanX = st.panX;
-      st.startPanY = st.panY;
-      st.startSpanX = st.base.x?.canNav ? st.base.x.span / st.zoom : 0;
-      st.startSpanY = st.base.y?.canNav ? st.base.y.span / st.zoom : 0;
-      st.startAreaW = Math.max(1, area.right - area.left);
-      st.startAreaH = Math.max(1, area.bottom - area.top);
-      st.startXDir = getAxisDir('x', st.base.x);
-      st.startYDir = getAxisDir('y', st.base.y);
-      st.hover = null;
-      chart.$isPanning = true;
-
-      canvas.setPointerCapture?.(e.pointerId);
-      setCursor();
-      notify();
-    };
-
-    const onPointerMove = e => {
-      const { x, y } = getPos(e);
-
-      if (st.panning) {
-        const dx = x - st.startX;
-        const dy = y - st.startY;
-        if (!st.moved && Math.hypot(dx, dy) >= PAN_DRAG_THRESHOLD_PX) {
-          st.moved = true;
-          chart.$suppressPointClick = true;
-          chart.setActiveElements?.([]);
-          chart.tooltip?.setActiveElements?.([], { x: 0, y: 0 });
-        }
-        if (!st.moved) return;
-
-        if (st.base.x?.canNav) {
-          const deltaX = -st.startXDir * (dx / st.startAreaW) * st.startSpanX;
-          st.panX = clampPanForAxis(st.base.x, st.zoom, st.startPanX + deltaX);
-        }
-        if (st.base.y?.canNav) {
-          const deltaY = -st.startYDir * (dy / st.startAreaH) * st.startSpanY;
-          st.panY = clampPanForAxis(st.base.y, st.zoom, st.startPanY + deltaY);
-        }
-        applyViewport();
-        return;
+      const dx = x - st.startX;
+      const dy = y - st.startY;
+      if (!st.moved && Math.hypot(dx, dy) >= PAN_DRAG_THRESHOLD_PX) {
+        st.moved = true;
+        chart.$suppressPointClick = true;
+        chart.setActiveElements?.([]);
+        chart.tooltip?.setActiveElements?.([], { x: 0, y: 0 });
       }
+      if (!st.moved) return;
 
-      if (chart.$isDraggingLine || !ensureBase()) return;
-      if (inArea(x, y)) {
-        const xScale = chart.scales?.x;
-        const yScale = chart.scales?.y;
-        const xText = formatAxisCoord(xScale, xScale?.getValueForPixel(x), opts.formatValue);
-        const yText = formatAxisCoord(yScale, yScale?.getValueForPixel(y), opts.formatValue);
-        if (!st.hover || st.hover.xText !== xText || st.hover.yText !== yText) {
-          st.hover = { xText, yText };
-          notify();
-        }
-      } else if (st.hover) {
-        st.hover = null;
-        notify();
+      if (st.base.x?.canNav) {
+        const deltaX = -st.startXDir * (dx / st.startAreaW) * st.startSpanX;
+        st.panX = clampPanForAxis(st.base.x, st.zoom, st.startPanX + deltaX);
       }
+      if (st.base.y?.canNav) {
+        const deltaY = -st.startYDir * (dy / st.startAreaH) * st.startSpanY;
+        st.panY = clampPanForAxis(st.base.y, st.zoom, st.startPanY + deltaY);
+      }
+      applyViewport();
     };
 
     const finishPan = commit => {
@@ -905,6 +875,10 @@ const panZoomPlugin = {
       st.moved = false;
       st.pointerId = null;
       chart.$isPanning = false;
+
+      window.removeEventListener('pointermove', onWindowPanMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
 
       if (pid != null) {
         try { canvas.releasePointerCapture?.(pid); } catch (_) {}
@@ -922,8 +896,65 @@ const panZoomPlugin = {
       }
     };
 
-    const onPointerUp = () => finishPan(true);
-    const onPointerCancel = () => finishPan(false);
+    const onPointerUp = e => {
+      if (st.pointerId != null && e?.pointerId != null && e.pointerId !== st.pointerId) return;
+      finishPan(true);
+    };
+    const onPointerCancel = e => {
+      if (st.pointerId != null && e?.pointerId != null && e.pointerId !== st.pointerId) return;
+      finishPan(true);
+    };
+
+    const onPointerDown = e => {
+      if (e.button !== 0 || e.isPrimary === false || opts.isDisabled?.() || chart.$isDraggingLine) return;
+      const { x, y } = getPos(e);
+      if (!inArea(x, y)) return;
+      if (!ensureBase() || !chart.$canPan) return;
+
+      e.preventDefault();
+      const area = chart.chartArea;
+      st.panning = true;
+      st.moved = false;
+      st.pointerId = e.pointerId;
+      st.startX = x;
+      st.startY = y;
+      st.startPanX = st.panX;
+      st.startPanY = st.panY;
+      st.startSpanX = st.base.x?.canNav ? st.base.x.span / st.zoom : 0;
+      st.startSpanY = st.base.y?.canNav ? st.base.y.span / st.zoom : 0;
+      st.startAreaW = Math.max(1, area.right - area.left);
+      st.startAreaH = Math.max(1, area.bottom - area.top);
+      st.startXDir = getAxisDir('x', st.base.x);
+      st.startYDir = getAxisDir('y', st.base.y);
+      st.hover = null;
+      chart.$isPanning = true;
+
+      try { canvas.setPointerCapture?.(e.pointerId); } catch (_) {}
+      window.addEventListener('pointermove', onWindowPanMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerCancel);
+      setCursor();
+      notify();
+    };
+
+    const onPointerMove = e => {
+      if (st.panning || chart.$isDraggingLine || !ensureBase()) return;
+      const { x, y } = getPos(e);
+      if (inArea(x, y)) {
+        const xScale = chart.scales?.x;
+        const yScale = chart.scales?.y;
+        const xText = formatAxisCoord(xScale, xScale?.getValueForPixel(x), opts.formatValue, opts.xLabels);
+        const yText = formatAxisCoord(yScale, yScale?.getValueForPixel(y), opts.formatValue);
+        if (!st.hover || st.hover.xText !== xText || st.hover.yText !== yText) {
+          st.hover = { xText, yText };
+          notify();
+        }
+      } else if (st.hover) {
+        st.hover = null;
+        notify();
+      }
+    };
+
     const onPointerLeave = () => {
       if (st.panning) return;
       if (st.hover) {
@@ -941,12 +972,19 @@ const panZoomPlugin = {
     canvas.addEventListener('wheel', onWheel, { passive: false });
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
-    canvas.addEventListener('pointerup', onPointerUp);
-    canvas.addEventListener('pointercancel', onPointerCancel);
     canvas.addEventListener('pointerleave', onPointerLeave);
     window.addEventListener('keydown', onKeyDown);
 
-    st.handlers = { onWheel, onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onPointerLeave, onKeyDown };
+    st.handlers = {
+      onWheel,
+      onPointerDown,
+      onPointerMove,
+      onWindowPanMove,
+      onPointerUp,
+      onPointerCancel,
+      onPointerLeave,
+      onKeyDown
+    };
     st.ensureBase = ensureBase;
     st.notify = notify;
     chart.$panZoom = { zoomBy, resetZoom, resetPan, getViewInfo };
@@ -967,9 +1005,10 @@ const panZoomPlugin = {
     c.removeEventListener('wheel', h.onWheel);
     c.removeEventListener('pointerdown', h.onPointerDown);
     c.removeEventListener('pointermove', h.onPointerMove);
-    c.removeEventListener('pointerup', h.onPointerUp);
-    c.removeEventListener('pointercancel', h.onPointerCancel);
     c.removeEventListener('pointerleave', h.onPointerLeave);
+    window.removeEventListener('pointermove', h.onWindowPanMove);
+    window.removeEventListener('pointerup', h.onPointerUp);
+    window.removeEventListener('pointercancel', h.onPointerCancel);
     window.removeEventListener('keydown', h.onKeyDown);
     delete chart.$panZoom;
     panZoomStates.delete(chart);
@@ -1059,6 +1098,16 @@ function renderLineOnCanvas(canvas, cfg = {}) {
     bgColor = '#ffffff', subtitleColor = '#4b5563', titleColor, tickColor, gridColor
   } = cfg;
 
+  const useLinearX = Boolean(!size && panZoom && labels.length > 0);
+  const mappedDatasets = useLinearX
+    ? datasets.map(ds => ({
+        ...ds,
+        data: Array.isArray(ds.data)
+          ? ds.data.map((v, i) => (v != null && typeof v === 'object' ? v : { x: i, y: v }))
+          : ds.data
+      }))
+    : datasets;
+
   const yScale = {
     beginAtZero: yMin === 0,
     min: yMin || undefined,
@@ -1066,22 +1115,58 @@ function renderLineOnCanvas(canvas, cfg = {}) {
     ...(tickColor ? { ticks: { color: tickColor } } : {}),
     ...(gridColor ? { grid: { color: gridColor } } : {})
   };
-  const xScale = {
-    ticks: { maxTicksLimit: xTicksLimit, ...(tickColor ? { color: tickColor } : {}) },
-    ...(gridColor ? { grid: { color: gridColor } } : {})
-  };
+  const xScale = useLinearX
+    ? {
+        type: 'linear',
+        min: labels.length > 1 ? 0 : -0.5,
+        max: labels.length > 1 ? labels.length - 1 : 0.5,
+        ticks: {
+          maxTicksLimit: xTicksLimit,
+          precision: 0,
+          callback(val) {
+            if (!Number.isFinite(val)) return '';
+            const idx = Math.round(val);
+            if (Math.abs(val - idx) > 1e-6) return '';
+            return labels[idx] ?? '';
+          },
+          ...(tickColor ? { color: tickColor } : {})
+        },
+        ...(gridColor ? { grid: { color: gridColor } } : {})
+      }
+    : {
+        ticks: { maxTicksLimit: xTicksLimit, ...(tickColor ? { color: tickColor } : {}) },
+        ...(gridColor ? { grid: { color: gridColor } } : {})
+      };
+
+  const panZoomOpts = size || !panZoom
+    ? null
+    : (useLinearX ? { ...panZoom, xLabels: labels } : panZoom);
 
   return mkChart(canvas, {
     type: 'line',
-    data: { labels, datasets },
+    data: { labels, datasets: mappedDatasets },
     options: {
       plugins: {
         bg: { color: bgColor },
         legend: { display: legend, ...(tickColor ? { labels: { color: tickColor } } : {}) },
+        ...(useLinearX
+          ? {
+              tooltip: {
+                callbacks: {
+                  title(items) {
+                    const it = items?.[0];
+                    if (!it) return '';
+                    const idx = it.parsed?.x != null ? Math.round(it.parsed.x) : it.dataIndex;
+                    return labels[idx] ?? String(idx);
+                  }
+                }
+              }
+            }
+          : {}),
         metricBands: { bands, actualY, actualLineColor },
         lastFail: { x: lastFailIndex, color: lastFailColor },
         dragLines: size ? null : draggableLines,
-        panZoom: size ? null : panZoom,
+        panZoom: panZoomOpts,
         title: { display: Boolean(title), text: title, ...(titleColor ? { color: titleColor } : {}) },
         subtitle: {
           display: Boolean(subtitle),
