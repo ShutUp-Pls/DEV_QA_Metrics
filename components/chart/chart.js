@@ -3,6 +3,8 @@
 
 import {
   escapeHtml,
+  clamp,
+  fmt,
   createStyleManager,
   setupFactory,
   getThemeAttr,
@@ -99,11 +101,13 @@ const lastFailPlugin = {
   id: 'lastFail',
   afterDatasetsDraw(ch, _, o) {
     if (o?.x == null) return;
+    const area = ch.chartArea;
     const px = ch.scales.x.getPixelForValue(o.x), y = ch.scales.y, c = ch.ctx;
+    if (!area || !Number.isFinite(px) || px < area.left || px > area.right) return;
     c.save();
     c.beginPath();
-    c.moveTo(px, y.top);
-    c.lineTo(px, y.bottom);
+    c.moveTo(px, area.top);
+    c.lineTo(px, area.bottom);
     c.lineWidth = 1.5;
     c.strokeStyle = o.color || '#dc2626';
     c.setLineDash([5, 4]);
@@ -306,9 +310,13 @@ const dragLinesPlugin = {
     };
 
     const setIdleCursor = () => {
+      if (chart.$isPanning) {
+        canvas.style.cursor = 'grabbing';
+        return;
+      }
       canvas.style.cursor = st.hoveredKey
         ? 'ns-resize'
-        : (chart.$onPointClick ? 'pointer' : '');
+        : (chart.$canPan ? 'grab' : (chart.$onPointClick ? 'pointer' : ''));
     };
 
     const onPointerDown = e => {
@@ -323,6 +331,8 @@ const dragLinesPlugin = {
       st.pointerId = e.pointerId;
       st.startY = y;
       st.moved = false;
+      chart.$isDraggingLine = true;
+      chart.$isHoveringDragLine = true;
       chart.$suppressPointClick = true;
 
       lockYScale();
@@ -352,11 +362,12 @@ const dragLinesPlugin = {
         return;
       }
 
-      if (st.busy) return;
+      if (st.busy || chart.$isPanning) return;
       const hit = hitTest(x, y);
       const nextHover = hit ? hit.key : null;
       if (nextHover !== st.hoveredKey) {
         st.hoveredKey = nextHover;
+        chart.$isHoveringDragLine = Boolean(nextHover);
         setIdleCursor();
         chart.draw();
       }
@@ -373,6 +384,7 @@ const dragLinesPlugin = {
       st.draggingKey = null;
       st.pointerId = null;
       st.moved = false;
+      chart.$isDraggingLine = false;
       if (pid != null) {
         try { canvas.releasePointerCapture?.(pid); } catch (_) {}
       }
@@ -415,6 +427,7 @@ const dragLinesPlugin = {
       if (st.draggingKey) return;
       if (st.hoveredKey) {
         st.hoveredKey = null;
+        chart.$isHoveringDragLine = false;
         setIdleCursor();
         chart.draw();
       }
@@ -527,6 +540,442 @@ const dragLinesPlugin = {
   }
 };
 
+const panZoomStates = new WeakMap();
+const PAN_DRAG_THRESHOLD_PX = 3;
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 20;
+const ZOOM_EPS = 0.005;
+
+function formatAxisCoord(scale, val, fmtFn) {
+  if (!scale || !Number.isFinite(val)) return '-';
+  if (scale.type === 'category') {
+    const labels = scale.getLabels?.() || [];
+    if (!labels.length) return '-';
+    const idx = clamp(Math.round(val), 0, labels.length - 1);
+    const raw = String(labels[idx] ?? idx);
+    return raw.length > 14 ? raw.slice(0, 13) + '…' : raw;
+  }
+  return fmtDragVal(val, fmtFn);
+}
+
+function formatAxisOffset(axisBase, pan, fmtFn) {
+  if (!axisBase?.canNav) return '0';
+  const eps = Math.max(1e-9, axisBase.span * 1e-4);
+  if (Math.abs(pan) <= eps) return '0';
+  const sign = pan > 0 ? '+' : '-';
+  if (axisBase.type === 'category') {
+    const abs = Math.abs(pan);
+    const num = Math.abs(abs - Math.round(abs)) < 0.05
+      ? String(Math.round(abs))
+      : abs.toFixed(1);
+    return `${sign}${num}`;
+  }
+  return `${sign}${fmtDragVal(Math.abs(pan), fmtFn)}`;
+}
+
+const panZoomPlugin = {
+  id: 'panZoom',
+  afterInit(chart) {
+    const opts = chart.options?.plugins?.panZoom;
+    if (!opts) return;
+
+    const canvas = chart.canvas;
+    const st = {
+      baseCaptured: false,
+      base: { x: null, y: null },
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      panning: false,
+      moved: false,
+      pointerId: null,
+      startX: 0,
+      startY: 0,
+      startPanX: 0,
+      startPanY: 0,
+      startSpanX: 0,
+      startSpanY: 0,
+      startAreaW: 1,
+      startAreaH: 1,
+      startXDir: 1,
+      startYDir: -1,
+      hover: null,
+      handlers: null
+    };
+
+    const getPos = e => {
+      const rect = canvas.getBoundingClientRect();
+      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    };
+
+    const inArea = (x, y) => {
+      const area = chart.chartArea;
+      return Boolean(area && x >= area.left && x <= area.right && y >= area.top && y <= area.bottom);
+    };
+
+    const readAxisBase = (scale, cfg) => {
+      if (!scale || !cfg) return null;
+      const isCat = scale.type === 'category';
+      const labels = isCat ? (scale.getLabels?.() || []) : null;
+      const min = isCat ? 0 : scale.min;
+      const max = isCat ? Math.max(0, labels.length - 1) : scale.max;
+      if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
+      const span = max - min;
+      return {
+        type: scale.type,
+        min,
+        max,
+        center: (min + max) / 2,
+        span,
+        canNav: span > 0,
+        origCfg: { min: cfg.min, max: cfg.max, beginAtZero: cfg.beginAtZero }
+      };
+    };
+
+    const ensureBase = () => {
+      if (st.baseCaptured) return true;
+      const bx = readAxisBase(chart.scales?.x, chart.options?.scales?.x);
+      const by = readAxisBase(chart.scales?.y, chart.options?.scales?.y);
+      if (!bx && !by) return false;
+      st.base.x = bx;
+      st.base.y = by;
+      st.baseCaptured = true;
+      chart.$canPan = Boolean(bx?.canNav || by?.canNav);
+      if (!chart.$isDraggingLine && !chart.$isHoveringDragLine) {
+        canvas.style.cursor = chart.$canPan ? 'grab' : (chart.$onPointClick ? 'pointer' : '');
+      }
+      return true;
+    };
+
+    const getAxisDir = (axisKey, axisBase) => {
+      const scale = chart.scales?.[axisKey];
+      if (!scale || !axisBase?.canNav) return axisKey === 'y' ? -1 : 1;
+      const pMin = scale.getPixelForValue(axisBase.min);
+      const pMax = scale.getPixelForValue(axisBase.max);
+      if (!Number.isFinite(pMin) || !Number.isFinite(pMax) || pMin === pMax) {
+        return axisKey === 'y' ? -1 : 1;
+      }
+      return pMax > pMin ? 1 : -1;
+    };
+
+    const clampPanForAxis = (axisBase, zoom, pan) => {
+      if (!axisBase?.canNav) return 0;
+      if (axisBase.type === 'category') {
+        const curSpan = axisBase.span / zoom;
+        const maxPan = Math.max(0, (axisBase.span - curSpan) / 2);
+        return clamp(pan, -maxPan, maxPan);
+      }
+      const limit = axisBase.span * 50;
+      return clamp(pan, -limit, limit);
+    };
+
+    const applyAxisBounds = (axisKey, axisBase, pan) => {
+      const cfg = chart.options?.scales?.[axisKey];
+      if (!cfg || !axisBase?.canNav) return;
+      const eps = Math.max(1e-9, axisBase.span * 1e-4);
+      const isDefault = Math.abs(st.zoom - 1) <= ZOOM_EPS && Math.abs(pan) <= eps;
+
+      if (isDefault) {
+        cfg.min = axisBase.origCfg.min;
+        cfg.max = axisBase.origCfg.max;
+        cfg.beginAtZero = axisBase.origCfg.beginAtZero;
+        return;
+      }
+
+      const curSpan = axisBase.span / st.zoom;
+      const center = axisBase.center + pan;
+      let nextMin = center - curSpan / 2;
+      let nextMax = center + curSpan / 2;
+
+      if (axisBase.type === 'category') {
+        nextMin = Math.max(axisBase.min, Math.round(nextMin));
+        nextMax = Math.min(axisBase.max, Math.round(nextMax));
+        if (nextMax <= nextMin) {
+          if (nextMin < axisBase.max) nextMax = nextMin + 1;
+          else nextMin = Math.max(axisBase.min, nextMax - 1);
+        }
+      }
+
+      cfg.min = nextMin;
+      cfg.max = nextMax;
+      cfg.beginAtZero = false;
+    };
+
+    const getViewInfo = () => {
+      const bx = st.base.x;
+      const by = st.base.y;
+      const epsX = bx?.canNav ? Math.max(1e-9, bx.span * 1e-4) : 1;
+      const epsY = by?.canNav ? Math.max(1e-9, by.span * 1e-4) : 1;
+      const isZoomed = Math.abs(st.zoom - 1) > ZOOM_EPS;
+      const isPanned = Boolean(
+        (bx?.canNav && Math.abs(st.panX) > epsX) ||
+        (by?.canNav && Math.abs(st.panY) > epsY)
+      );
+      const canZoom = Boolean(bx?.canNav || by?.canNav);
+      return {
+        zoom: st.zoom,
+        zoomPct: Math.round(st.zoom * 100),
+        isZoomed,
+        isPanned,
+        canZoom,
+        canZoomIn: canZoom && st.zoom < MAX_ZOOM - ZOOM_EPS,
+        canZoomOut: canZoom && st.zoom > MIN_ZOOM + ZOOM_EPS,
+        panXText: formatAxisOffset(bx, st.panX, opts.formatValue),
+        panYText: formatAxisOffset(by, st.panY, opts.formatValue),
+        hover: st.hover,
+        isPanning: st.panning
+      };
+    };
+
+    const notify = () => opts.onChange?.(getViewInfo());
+
+    const applyViewport = () => {
+      if (!ensureBase()) return;
+      applyAxisBounds('x', st.base.x, st.panX);
+      applyAxisBounds('y', st.base.y, st.panY);
+      if (chart.ctx) chart.update('none');
+      notify();
+    };
+
+    const setCursor = () => {
+      if (chart.$isDraggingLine || chart.$isHoveringDragLine) {
+        canvas.style.cursor = 'ns-resize';
+      } else if (st.panning) {
+        canvas.style.cursor = 'grabbing';
+      } else {
+        canvas.style.cursor = chart.$canPan ? 'grab' : (chart.$onPointClick ? 'pointer' : '');
+      }
+    };
+
+    const zoomAt = (targetZoom, px = null, py = null) => {
+      if (!ensureBase()) return;
+      const bx = st.base.x;
+      const by = st.base.y;
+      if (!bx?.canNav && !by?.canNav) return;
+
+      let nextZoom = clamp(targetZoom, MIN_ZOOM, MAX_ZOOM);
+      if (Math.abs(nextZoom - 1) < 0.015) nextZoom = 1;
+      if (Math.abs(nextZoom - st.zoom) <= 1e-6) return;
+
+      const oldZoom = st.zoom;
+      const area = chart.chartArea;
+      const areaW = area ? Math.max(1, area.right - area.left) : 1;
+      const areaH = area ? Math.max(1, area.bottom - area.top) : 1;
+
+      if (bx?.canNav) {
+        const xDir = getAxisDir('x', bx);
+        const fx = (px != null && area)
+          ? clamp(xDir > 0 ? (px - area.left) / areaW : (area.right - px) / areaW, 0, 1)
+          : 0.5;
+        const curSpan = bx.span / oldZoom;
+        const curMin = (bx.center + st.panX) - curSpan / 2;
+        const uX = curMin + fx * curSpan;
+        const newSpan = bx.span / nextZoom;
+        const newCenter = (uX - fx * newSpan) + newSpan / 2;
+        st.panX = clampPanForAxis(bx, nextZoom, newCenter - bx.center);
+      }
+
+      if (by?.canNav) {
+        const yDir = getAxisDir('y', by);
+        const fy = (py != null && area)
+          ? clamp(yDir > 0 ? (py - area.top) / areaH : (area.bottom - py) / areaH, 0, 1)
+          : 0.5;
+        const curSpan = by.span / oldZoom;
+        const curMin = (by.center + st.panY) - curSpan / 2;
+        const uY = curMin + fy * curSpan;
+        const newSpan = by.span / nextZoom;
+        const newCenter = (uY - fy * newSpan) + newSpan / 2;
+        st.panY = clampPanForAxis(by, nextZoom, newCenter - by.center);
+      }
+
+      st.zoom = nextZoom;
+      applyViewport();
+    };
+
+    const zoomBy = factor => {
+      if (!ensureBase()) return;
+      zoomAt(st.zoom * factor);
+    };
+
+    const resetZoom = () => {
+      if (!ensureBase()) return;
+      st.zoom = 1;
+      st.panX = clampPanForAxis(st.base.x, 1, st.panX);
+      st.panY = clampPanForAxis(st.base.y, 1, st.panY);
+      applyViewport();
+    };
+
+    const resetPan = () => {
+      if (!ensureBase()) return;
+      st.panX = 0;
+      st.panY = 0;
+      applyViewport();
+    };
+
+    const onWheel = e => {
+      if (opts.isDisabled?.() || chart.$isDraggingLine) return;
+      const { x, y } = getPos(e);
+      if (!inArea(x, y)) return;
+      if (!ensureBase() || !chart.$canPan) return;
+
+      if (e.deltaY > 0 && st.zoom <= MIN_ZOOM + ZOOM_EPS && !e.ctrlKey) return;
+
+      e.preventDefault();
+      const normDelta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 120 : e.deltaY;
+      const clamped = clamp(normDelta, -180, 180);
+      const factor = Math.exp(-clamped * 0.0022);
+      zoomAt(st.zoom * factor, x, y);
+    };
+
+    const onPointerDown = e => {
+      if (e.button !== 0 || opts.isDisabled?.() || chart.$isDraggingLine) return;
+      const { x, y } = getPos(e);
+      if (!inArea(x, y)) return;
+      if (!ensureBase() || !chart.$canPan) return;
+
+      const area = chart.chartArea;
+      st.panning = true;
+      st.moved = false;
+      st.pointerId = e.pointerId;
+      st.startX = x;
+      st.startY = y;
+      st.startPanX = st.panX;
+      st.startPanY = st.panY;
+      st.startSpanX = st.base.x?.canNav ? st.base.x.span / st.zoom : 0;
+      st.startSpanY = st.base.y?.canNav ? st.base.y.span / st.zoom : 0;
+      st.startAreaW = Math.max(1, area.right - area.left);
+      st.startAreaH = Math.max(1, area.bottom - area.top);
+      st.startXDir = getAxisDir('x', st.base.x);
+      st.startYDir = getAxisDir('y', st.base.y);
+      st.hover = null;
+      chart.$isPanning = true;
+
+      canvas.setPointerCapture?.(e.pointerId);
+      setCursor();
+      notify();
+    };
+
+    const onPointerMove = e => {
+      const { x, y } = getPos(e);
+
+      if (st.panning) {
+        const dx = x - st.startX;
+        const dy = y - st.startY;
+        if (!st.moved && Math.hypot(dx, dy) >= PAN_DRAG_THRESHOLD_PX) {
+          st.moved = true;
+          chart.$suppressPointClick = true;
+          chart.setActiveElements?.([]);
+          chart.tooltip?.setActiveElements?.([], { x: 0, y: 0 });
+        }
+        if (!st.moved) return;
+
+        if (st.base.x?.canNav) {
+          const deltaX = -st.startXDir * (dx / st.startAreaW) * st.startSpanX;
+          st.panX = clampPanForAxis(st.base.x, st.zoom, st.startPanX + deltaX);
+        }
+        if (st.base.y?.canNav) {
+          const deltaY = -st.startYDir * (dy / st.startAreaH) * st.startSpanY;
+          st.panY = clampPanForAxis(st.base.y, st.zoom, st.startPanY + deltaY);
+        }
+        applyViewport();
+        return;
+      }
+
+      if (chart.$isDraggingLine || !ensureBase()) return;
+      if (inArea(x, y)) {
+        const xScale = chart.scales?.x;
+        const yScale = chart.scales?.y;
+        const xText = formatAxisCoord(xScale, xScale?.getValueForPixel(x), opts.formatValue);
+        const yText = formatAxisCoord(yScale, yScale?.getValueForPixel(y), opts.formatValue);
+        if (!st.hover || st.hover.xText !== xText || st.hover.yText !== yText) {
+          st.hover = { xText, yText };
+          notify();
+        }
+      } else if (st.hover) {
+        st.hover = null;
+        notify();
+      }
+    };
+
+    const finishPan = commit => {
+      if (!st.panning) return;
+      const moved = st.moved;
+      const pid = st.pointerId;
+      st.panning = false;
+      st.moved = false;
+      st.pointerId = null;
+      chart.$isPanning = false;
+
+      if (pid != null) {
+        try { canvas.releasePointerCapture?.(pid); } catch (_) {}
+      }
+      if (!commit && moved) {
+        st.panX = st.startPanX;
+        st.panY = st.startPanY;
+        applyViewport();
+      } else {
+        notify();
+      }
+      setCursor();
+      if (moved) {
+        setTimeout(() => { chart.$suppressPointClick = false; }, 0);
+      }
+    };
+
+    const onPointerUp = () => finishPan(true);
+    const onPointerCancel = () => finishPan(false);
+    const onPointerLeave = () => {
+      if (st.panning) return;
+      if (st.hover) {
+        st.hover = null;
+        notify();
+      }
+    };
+    const onKeyDown = e => {
+      if (e.key === 'Escape' && st.panning) {
+        e.preventDefault();
+        finishPan(false);
+      }
+    };
+
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('pointerup', onPointerUp);
+    canvas.addEventListener('pointercancel', onPointerCancel);
+    canvas.addEventListener('pointerleave', onPointerLeave);
+    window.addEventListener('keydown', onKeyDown);
+
+    st.handlers = { onWheel, onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onPointerLeave, onKeyDown };
+    st.ensureBase = ensureBase;
+    st.notify = notify;
+    chart.$panZoom = { zoomBy, resetZoom, resetPan, getViewInfo };
+    panZoomStates.set(chart, st);
+  },
+
+  afterLayout(chart) {
+    const st = panZoomStates.get(chart);
+    if (!st || st.baseCaptured) return;
+    if (st.ensureBase()) st.notify();
+  },
+
+  beforeDestroy(chart) {
+    const st = panZoomStates.get(chart);
+    if (!st?.handlers) return;
+    const c = chart.canvas;
+    const h = st.handlers;
+    c.removeEventListener('wheel', h.onWheel);
+    c.removeEventListener('pointerdown', h.onPointerDown);
+    c.removeEventListener('pointermove', h.onPointerMove);
+    c.removeEventListener('pointerup', h.onPointerUp);
+    c.removeEventListener('pointercancel', h.onPointerCancel);
+    c.removeEventListener('pointerleave', h.onPointerLeave);
+    window.removeEventListener('keydown', h.onKeyDown);
+    delete chart.$panZoom;
+    panZoomStates.delete(chart);
+  }
+};
+
 const pointClickListeners = new WeakMap();
 
 if (window.Chart?.register) {
@@ -581,7 +1030,7 @@ function mkChart(cv, cfg, size, onPointClick) {
   const prevFontSize = ChartCtor.defaults.font.size;
   ChartCtor.defaults.font.size = size ? 10 : 12;
   if (size) { cv.width = size.w; cv.height = size.h; }
-  cfg.plugins = [bgPlugin, metricBandsPlugin, lastFailPlugin, dragLinesPlugin];
+  cfg.plugins = [bgPlugin, metricBandsPlugin, lastFailPlugin, dragLinesPlugin, panZoomPlugin];
   cfg.options = {
     animation: false,
     responsive: !size,
@@ -596,7 +1045,7 @@ function mkChart(cv, cfg, size, onPointClick) {
     if (size) ChartCtor.defaults.font.size = prevFontSize;
   }
   ch.$onPointClick = onPointClick || null;
-  if (!size) cv.style.cursor = onPointClick ? 'pointer' : '';
+  if (!size) cv.style.cursor = ch.$canPan ? 'grab' : (onPointClick ? 'pointer' : '');
   return ch;
 }
 
@@ -604,7 +1053,7 @@ function renderLineOnCanvas(canvas, cfg = {}) {
   const {
     labels = [], datasets = [], bands = [], actualY = null,
     actualLineColor, lastFailIndex = null, lastFailColor,
-    draggableLines = null,
+    draggableLines = null, panZoom = null,
     title = '', subtitle = '', legend = false,
     yMin = 0, yMax = null, xTicksLimit = 7, size = null, onPointClick = null,
     bgColor = '#ffffff', subtitleColor = '#4b5563', titleColor, tickColor, gridColor
@@ -632,6 +1081,7 @@ function renderLineOnCanvas(canvas, cfg = {}) {
         metricBands: { bands, actualY, actualLineColor },
         lastFail: { x: lastFailIndex, color: lastFailColor },
         dragLines: size ? null : draggableLines,
+        panZoom: size ? null : panZoom,
         title: { display: Boolean(title), text: title, ...(titleColor ? { color: titleColor } : {}) },
         subtitle: {
           display: Boolean(subtitle),
@@ -650,6 +1100,7 @@ function renderBarOnCanvas(canvas, cfg = {}) {
   const {
     labels = [], values = [], colors = [], title = '',
     horizontal = false, min = 0, max = null, size = null, onPointClick = null,
+    panZoom = null,
     bgColor = '#ffffff', titleColor, tickColor, gridColor
   } = cfg;
 
@@ -679,6 +1130,7 @@ function renderBarOnCanvas(canvas, cfg = {}) {
       plugins: {
         bg: { color: bgColor },
         legend: { display: false },
+        panZoom: size ? null : panZoom,
         title: { display: Boolean(title), text: title, ...(titleColor ? { color: titleColor } : {}) }
       },
       scales: horizontal ? { x: valScale, y: catScale } : { y: valScale, x: catScale }
@@ -722,6 +1174,7 @@ export class QaChart extends HTMLElement {
     this._hasCustom = false;
     this._callbacks = { onModeChange: null, onApply: null, onReset: null, onPointClick: null };
     this._chartInst = null;
+    this._navInfo = null;
     this._busy = false;
     this._reflecting = false;
 
@@ -753,6 +1206,14 @@ export class QaChart extends HTMLElement {
       <div class="ch-chart-wrap" part="chart-wrap">
         <canvas part="canvas"></canvas>
       </div>
+      <div class="ch-nav-bar" part="nav-bar">
+        <div class="ch-nav-group">
+          <qa-button class="ch-nav-step" data-ref="zoomOut" size="xs" variant="ghost" title="Alejar (−)" aria-label="Alejar zoom">−</qa-button>
+          <button type="button" class="ch-nav-ind" data-ref="zoomInd" part="zoom-indicator" title="Zoom: 100%. Clic para restablecer el zoom al 100%">🔍 100%</button>
+          <qa-button class="ch-nav-step" data-ref="zoomIn" size="xs" variant="ghost" title="Acercar (+)" aria-label="Acercar zoom">+</qa-button>
+        </div>
+        <button type="button" class="ch-nav-ind ch-nav-coord" data-ref="coordInd" part="coord-indicator" title="Posición predeterminada (0, 0). Arrastra sobre el gráfico para navegar; clic para restablecer el arrastre">⌖ (0, 0)</button>
+      </div>
       <div class="ch-edit-wrap hidden" part="edit-wrap"></div>
     `;
 
@@ -765,7 +1226,17 @@ export class QaChart extends HTMLElement {
     this._modeWrap = head.querySelector('.ch-mode-wrap');
     this._chartWrap = body.querySelector('.ch-chart-wrap');
     this._canvas = body.querySelector('canvas');
+    this._navBar = body.querySelector('.ch-nav-bar');
+    this._zoomOutBtn = body.querySelector('[data-ref="zoomOut"]');
+    this._zoomInd = body.querySelector('[data-ref="zoomInd"]');
+    this._zoomInBtn = body.querySelector('[data-ref="zoomIn"]');
+    this._coordInd = body.querySelector('[data-ref="coordInd"]');
     this._editWrap = body.querySelector('.ch-edit-wrap');
+
+    this._zoomOutBtn.addEventListener('click', () => this.zoomBy(1 / 1.25));
+    this._zoomInBtn.addEventListener('click', () => this.zoomBy(1.25));
+    this._zoomInd.addEventListener('click', () => this.resetZoom());
+    this._coordInd.addEventListener('click', () => this.resetPan());
 
     // Herencia directa de <qa-switch> (Nivel 0)
     this._modeSwitch = createSegmentedSwitch(this._modeWrap, {
@@ -929,6 +1400,9 @@ export class QaChart extends HTMLElement {
 
   getChart() { return this._chartInst; }
   getCanvas() { return this._canvas; }
+  zoomBy(factor = 1.25) { if (!this.disabled) this._chartInst?.$panZoom?.zoomBy(factor); }
+  resetZoom() { if (!this.disabled) this._chartInst?.$panZoom?.resetZoom(); }
+  resetPan() { if (!this.disabled) this._chartInst?.$panZoom?.resetPan(); }
 
   /* ── Internos: tema y canvas ── */
 
@@ -956,6 +1430,8 @@ export class QaChart extends HTMLElement {
     if (this._modeSwitch) this._modeSwitch.theme = t;
     if (this._badgeEl) this._badgeEl.theme = t;
     if (this._customBadgeEl) this._customBadgeEl.theme = t;
+    if (this._zoomOutBtn) this._zoomOutBtn.theme = t;
+    if (this._zoomInBtn) this._zoomInBtn.theme = t;
     this._editWrap?.querySelectorAll('qa-button').forEach(b => { b.theme = t; });
   }
 
@@ -1003,9 +1479,11 @@ export class QaChart extends HTMLElement {
   }
 
   _syncModeControl(mode) {
-    if (!this._modeSwitch) return;
-    this._modeSwitch.setValue(mode, { silent: true });
-    this._modeSwitch.setDisabled(this.disabled);
+    if (this._modeSwitch) {
+      this._modeSwitch.setValue(mode, { silent: true });
+      this._modeSwitch.setDisabled(this.disabled);
+    }
+    this._syncNavIndicators(this._navInfo);
   }
 
   _reflectModeAttr() {
@@ -1033,12 +1511,47 @@ export class QaChart extends HTMLElement {
       this._chartInst.destroy();
       this._chartInst = null;
     }
+    this._navInfo = null;
+  }
+
+  _syncNavIndicators(info = null) {
+    this._navInfo = info;
+    if (!this._navBar) return;
+
+    const disabled = this.disabled;
+    const canZoom = Boolean(info?.canZoom);
+    const zoomPct = info?.zoomPct ?? 100;
+    const isZoomed = Boolean(info?.isZoomed);
+    const isPanned = Boolean(info?.isPanned);
+    const panXText = info?.panXText ?? '0';
+    const panYText = info?.panYText ?? '0';
+    const hover = info?.hover || null;
+
+    this._zoomOutBtn.disabled = disabled || !info?.canZoomOut;
+    this._zoomInBtn.disabled = disabled || !info?.canZoomIn;
+
+    this._zoomInd.disabled = disabled || !canZoom;
+    this._zoomInd.textContent = `🔍 ${zoomPct}%`;
+    this._zoomInd.classList.toggle('is-active', isZoomed);
+    this._zoomInd.title = isZoomed
+      ? `Zoom actual: ${zoomPct}%. Clic para restablecer el zoom al 100%`
+      : 'Zoom: 100% (predeterminado). Usa la rueda del ratón o +/− para hacer zoom';
+
+    this._coordInd.disabled = disabled || !canZoom;
+    this._coordInd.textContent = hover && !info?.isPanning
+      ? `⌖ ${hover.xText}, ${hover.yText}`
+      : `⌖ (${panXText}, ${panYText})`;
+    this._coordInd.classList.toggle('is-active', isPanned);
+    this._coordInd.title = isPanned
+      ? `Desplazamiento: (${panXText}, ${panYText}). Clic para restablecer el arrastre a (0, 0)`
+      : 'Posición predeterminada (0, 0). Arrastra sobre el gráfico para navegar';
   }
 
   _mountChart() {
     this._destroyChart();
     if (!this._canvas || !this._chartCfg) return;
 
+    this._syncNavIndicators(null);
     const themeCols = this._resolveCanvasColors();
     const userOnPointClick = this._chartCfg.onPointClick || this._callbacks.onPointClick;
     const onPointClick = index => {
@@ -1050,9 +1563,25 @@ export class QaChart extends HTMLElement {
       }));
     };
 
+    const userPanZoom = this._chartCfg.panZoom;
+    const panZoom = userPanZoom === false
+      ? null
+      : {
+          formatValue: fmt,
+          ...(typeof userPanZoom === 'object' && userPanZoom ? userPanZoom : {}),
+          isDisabled: () => this.disabled,
+          onChange: info => {
+            this._syncNavIndicators(info);
+            userPanZoom?.onChange?.(info);
+          }
+        };
+
+    this._navBar?.classList.toggle('hidden', !panZoom || (this._mode === 'edit' && this.editable));
+
     const merged = {
       ...themeCols,
       ...this._chartCfg,
+      panZoom,
       onPointClick: userOnPointClick ? onPointClick : null
     };
 
@@ -1209,6 +1738,7 @@ export class QaChart extends HTMLElement {
     this._mode = mode;
     const isEdit = mode === 'edit' && this.editable;
     this._chartWrap.classList.toggle('hidden', isEdit);
+    this._navBar?.classList.toggle('hidden', isEdit || this._chartCfg?.panZoom === false);
     this._editWrap.classList.toggle('hidden', !isEdit);
     this._syncModeControl(mode);
 

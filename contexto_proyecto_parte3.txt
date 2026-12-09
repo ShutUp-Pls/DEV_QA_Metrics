@@ -1,0 +1,2195 @@
+
+============================================================
+ARCHIVO: components/switch/switch.js
+============================================================
+// components/switch/switch.js — COMPONENTE NIVEL 0: switch segmentado (<qa-switch>).
+
+import {
+  createStyleManager,
+  setupFactory,
+  getThemeAttr,
+  setThemeAttr,
+  setElementVisible
+} from '../common.js';
+
+const TAG_NAME = 'qa-switch';
+const CSS_URL = new URL('./switch.css', import.meta.url).href;
+const controllers = new WeakMap();
+
+const normalizeOptions = (list = []) => (Array.isArray(list) ? list : []).map(o => ({
+  value: String(o?.value ?? ''),
+  label: String(o?.label ?? o?.value ?? ''),
+  title: String(o?.title ?? ''),
+  disabled: Boolean(o?.disabled)
+}));
+
+export class QaSwitch extends HTMLElement {
+  static get observedAttributes() {
+    return ['value', 'aria-label', 'disabled', 'theme'];
+  }
+
+  constructor() {
+    super();
+    this._options = [];
+    this._value = '';
+    this._usingJsOptions = false;
+    this._reflecting = false;
+
+    const root = this.attachShadow({ mode: 'open' });
+    this._styles = createStyleManager(root, CSS_URL);
+
+    const track = document.createElement('div');
+    track.className = 'seg';
+    track.setAttribute('part', 'track');
+    track.setAttribute('role', 'radiogroup');
+    root.append(track);
+    this._track = track;
+
+    track.addEventListener('click', e => this._onClick(e));
+    track.addEventListener('keydown', e => this._onKeyDown(e));
+  }
+
+  connectedCallback() {
+    this._styles.setTheme(this.theme);
+    this._syncAriaLabel();
+    if (!this._usingJsOptions) this._syncFromLightDom();
+    else this._render();
+  }
+
+  attributeChangedCallback(name, oldVal, newVal) {
+    if (oldVal === newVal) return;
+    if (name === 'theme') return void this._styles.setTheme(newVal);
+    if (name === 'aria-label') return void this._syncAriaLabel();
+    if (name === 'disabled') return void this._syncDom();
+    if (name === 'value' && !this._reflecting) {
+      const next = newVal ?? '';
+      if (!this._options.length) this._value = next;
+      else this.setValue(next, { silent: true });
+    }
+  }
+
+  get value() { return this._value; }
+  set value(v) { this.setValue(String(v ?? ''), { silent: true }); }
+
+  get disabled() { return this.hasAttribute('disabled'); }
+  set disabled(flag) { this.setDisabled(flag); }
+
+  get theme() { return getThemeAttr(this); }
+  set theme(val) { setThemeAttr(this, val); }
+
+  get size() { return this.getAttribute('size') || 'md'; }
+  set size(val) {
+    if (val && val !== 'md') this.setAttribute('size', val);
+    else this.removeAttribute('size');
+  }
+
+  get fullWidth() { return this.hasAttribute('full-width'); }
+  set fullWidth(flag) { this.toggleAttribute('full-width', Boolean(flag)); }
+
+  setOptions(list = []) {
+    this._usingJsOptions = true;
+    this._options = normalizeOptions(list);
+    this._resolveInitialValue();
+    this._render();
+  }
+
+  setValue(next, { silent = false } = {}) {
+    const val = String(next ?? '');
+    if (!this._options.length) {
+      this._value = val;
+      this._reflectValueAttr();
+      return false;
+    }
+    if (!this._options.some(o => o.value === val && (silent || (!this.disabled && !o.disabled)))) {
+      return false;
+    }
+    if (val === this._value) {
+      this._syncDom();
+      return false;
+    }
+    const prev = this._value;
+    this._value = val;
+    this._reflectValueAttr();
+    this._syncDom();
+    if (!silent) {
+      this.dispatchEvent(new CustomEvent('change', {
+        bubbles: true,
+        composed: true,
+        detail: { value: this._value, prev }
+      }));
+    }
+    return true;
+  }
+
+  setOptionDisabled(val, disabled) {
+    const opt = this._options.find(o => o.value === String(val));
+    if (!opt) return;
+    opt.disabled = Boolean(disabled);
+    const btn = this._track.querySelector(`.seg-btn[data-seg-value="${CSS.escape(opt.value)}"]`);
+    if (btn) btn.disabled = this.disabled || opt.disabled;
+  }
+
+  setDisabled(disabled) {
+    this.toggleAttribute('disabled', Boolean(disabled));
+    this._syncDom();
+  }
+
+  setVisible(visible) { setElementVisible(this, visible); }
+
+  _syncAriaLabel() {
+    const lbl = this.getAttribute('aria-label');
+    if (lbl) this._track.setAttribute('aria-label', lbl);
+    else this._track.removeAttribute('aria-label');
+  }
+
+  _syncFromLightDom() {
+    const optEls = [...this.querySelectorAll('option')];
+    let selectedVal = '';
+    this._options = optEls.map(o => {
+      const label = (o.textContent || '').trim();
+      const value = o.hasAttribute('value') ? o.getAttribute('value') : label;
+      if (o.hasAttribute('selected') && !selectedVal) selectedVal = value;
+      return { value, label: label || value, title: o.getAttribute('title') || '', disabled: o.hasAttribute('disabled') };
+    });
+    this._resolveInitialValue(selectedVal);
+    this._render();
+  }
+
+  _resolveInitialValue(selectedFromDom = '') {
+    if (!this._options.length) { this._value = ''; return; }
+    const candidate = this._value || this.getAttribute('value') || selectedFromDom;
+    this._value = candidate && this._options.some(o => o.value === candidate)
+      ? candidate
+      : this._options[0].value;
+    this._reflectValueAttr();
+  }
+
+  _reflectValueAttr() {
+    this._reflecting = true;
+    try {
+      if (this._value) {
+        if (this.getAttribute('value') !== this._value) this.setAttribute('value', this._value);
+      } else if (this.hasAttribute('value')) {
+        this.removeAttribute('value');
+      }
+    } finally {
+      this._reflecting = false;
+    }
+  }
+
+  _render() {
+    this._track.textContent = '';
+    for (const opt of this._options) {
+      const btn = document.createElement('button');
+      const active = opt.value === this._value;
+      btn.type = 'button';
+      btn.className = active ? 'seg-btn active' : 'seg-btn';
+      btn.setAttribute('part', active ? 'button active' : 'button');
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', String(active));
+      btn.tabIndex = active ? 0 : -1;
+      btn.dataset.segValue = opt.value;
+      btn.textContent = opt.label;
+      if (opt.title) btn.title = opt.title;
+      btn.disabled = this.disabled || opt.disabled;
+      this._track.appendChild(btn);
+    }
+  }
+
+  _syncDom() {
+    const allDisabled = this.disabled;
+    this._track.querySelectorAll('.seg-btn').forEach(btn => {
+      const opt = this._options.find(o => o.value === btn.dataset.segValue);
+      const active = btn.dataset.segValue === this._value;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('part', active ? 'button active' : 'button');
+      btn.setAttribute('aria-checked', String(active));
+      btn.tabIndex = active ? 0 : -1;
+      btn.disabled = allDisabled || Boolean(opt?.disabled);
+    });
+  }
+
+  _onClick(e) {
+    const btn = e.target.closest('.seg-btn');
+    if (!btn || btn.disabled || this.disabled) return;
+    const clickedVal = btn.dataset.segValue;
+    if (clickedVal !== this._value) return void this.setValue(clickedVal);
+
+    const enabled = this._options.filter(o => !o.disabled);
+    if (enabled.length < 2) return;
+    const nextOpt = enabled[(enabled.findIndex(o => o.value === this._value) + 1) % enabled.length];
+    if (nextOpt) this.setValue(nextOpt.value);
+  }
+
+  _onKeyDown(e) {
+    if (this.disabled) return;
+    const enabled = [...this._track.querySelectorAll('.seg-btn:not(:disabled)')];
+    if (!enabled.length) return;
+    const idx = enabled.findIndex(b => b.dataset.segValue === this._value);
+    let nextIdx = -1;
+
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (idx + 1) % enabled.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIdx = (idx - 1 + enabled.length) % enabled.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = enabled.length - 1;
+    else return;
+
+    e.preventDefault();
+    this.setValue(enabled[nextIdx].dataset.segValue);
+    enabled[nextIdx].focus();
+  }
+}
+
+if (!customElements.get(TAG_NAME)) {
+  customElements.define(TAG_NAME, QaSwitch);
+}
+
+export function createSegmentedSwitch(target = null, {
+  options, value, ariaLabel, fullWidth, theme, size, disabled, onChange = null
+} = {}) {
+  const sw = setupFactory(target, TAG_NAME, {
+    change: onChange ? e => onChange(e.detail.value, e.detail.prev) : null
+  }, controllers);
+  if (!sw) return null;
+
+  if (Array.isArray(options) && options.length) sw.setOptions(options);
+  if (ariaLabel) sw.setAttribute('aria-label', ariaLabel);
+  if (fullWidth !== undefined) sw.fullWidth = Boolean(fullWidth);
+  if (theme !== undefined) sw.theme = theme;
+  if (size) sw.size = size;
+  if (disabled !== undefined) sw.disabled = Boolean(disabled);
+  if (value !== undefined) sw.setValue(value, { silent: true });
+  return sw;
+}
+
+============================================================
+ARCHIVO: components/table/table.css
+============================================================
+/* components/table/table.css — <qa-table> (default / light / dark) */
+
+:host {
+  display: block; width: 100%;
+  --_font-size: 0.8rem; --_cell-pad: 0.45rem 0.6rem; --_sec-pad: 0.42rem 0.55rem; --_subsec-pad: 0.3rem 0.55rem 0.3rem 1.25rem;
+  --_tbl-bg: #fff; --_tbl-color: #111; --_tbl-muted: #666; --_tbl-sec: #555;
+  --_tbl-border: #ccc; --_tbl-border-strong: #bbb; --_tbl-radius: 4px; --_tbl-ed-r: 3px;
+  --_tbl-accent: #555; --_tbl-accent-dark: #333;
+  --_tbl-header-bg: #f5f5f5; --_tbl-header-color: inherit;
+  --_tbl-hover-bg: #efefef; --_tbl-stripe-bg: #fafafa;
+  --_tbl-inactive-bg: #f3f3f3; --_tbl-inactive-hover-bg: #f3f3f3;
+  --_tbl-section-bg: #ececec; --_tbl-section-hover-bg: #ececec; --_tbl-section-color: inherit; --_tbl-section-inactive-bg: #f5f5f5;
+  --_tbl-subsec-bg: #fafafa; --_tbl-subsec-hover-bg: #fafafa; --_tbl-subsec-color: #555; --_tbl-subsec-hcolor: #555;
+  --_tbl-chev-col: inherit; --_tbl-ed-bd: #999; --_tbl-ed-focus: #999;
+}
+:host([hidden]), :host(.hidden) { display: none !important; }
+:host([density="compact"]) { --_font-size: 0.74rem; --_cell-pad: 0.34rem 0.45rem; }
+:host([density="comfortable"]) { --_font-size: 0.86rem; --_cell-pad: 0.6rem 0.8rem; }
+
+:host([theme]:not([theme="default"])) {
+  --_tbl-radius: var(--rad, 0.5rem); --_tbl-ed-r: 0.35rem;
+  --_tbl-chev-col: var(--tbl-accent, var(--_tbl-accent));
+  --_tbl-ed-bd: var(--tbl-border-strong, var(--_tbl-border-strong)); --_tbl-ed-focus: var(--tbl-accent, var(--_tbl-accent));
+}
+:host([theme="light"]) {
+  --_tbl-bg: #fff; --_tbl-color: var(--txt, #1f2937); --_tbl-muted: var(--mut, #6b7280); --_tbl-sec: var(--sec, #4b5563);
+  --_tbl-border: var(--bd, #e5e7eb); --_tbl-border-strong: #cbd5e1; --_tbl-accent: var(--pri, #2563eb); --_tbl-accent-dark: var(--pri-d, #1d4ed8);
+  --_tbl-header-bg: #f9fafb; --_tbl-header-color: var(--mut, #6b7280);
+  --_tbl-hover-bg: #eff6ff; --_tbl-stripe-bg: #f8fafc; --_tbl-inactive-bg: #f3f4f6; --_tbl-inactive-hover-bg: var(--n-200, #e5e7eb);
+  --_tbl-section-bg: #f1f5f9; --_tbl-section-hover-bg: #e2e8f0; --_tbl-section-color: #1e293b; --_tbl-section-inactive-bg: #f8fafc;
+  --_tbl-subsec-bg: #fafafa; --_tbl-subsec-hover-bg: #f3f4f6; --_tbl-subsec-color: var(--mut, #6b7280); --_tbl-subsec-hcolor: var(--txt, #1f2937);
+}
+:host([theme="dark"]) {
+  --_tbl-bg: #1e1e1e; --_tbl-color: #e5e7eb; --_tbl-muted: #9ca3af; --_tbl-sec: #cbd5e1;
+  --_tbl-border: #334155; --_tbl-border-strong: #475569; --_tbl-accent: #3b82f6; --_tbl-accent-dark: var(--pri, #2563eb);
+  --_tbl-header-bg: #252526; --_tbl-header-color: #cbd5e1;
+  --_tbl-hover-bg: rgba(37, 99, 235, .18); --_tbl-stripe-bg: #232326; --_tbl-inactive-bg: #27272a; --_tbl-inactive-hover-bg: #323236;
+  --_tbl-section-bg: #27272a; --_tbl-section-hover-bg: #334155; --_tbl-section-color: #f3f4f6; --_tbl-section-inactive-bg: #1f1f23;
+  --_tbl-subsec-bg: #202024; --_tbl-subsec-hover-bg: #2d2d33; --_tbl-subsec-color: #9ca3af; --_tbl-subsec-hcolor: #e5e7eb;
+}
+
+* { box-sizing: border-box; }
+.tbl-wrap { width: 100%; overflow-x: auto; background: var(--tbl-bg, var(--_tbl-bg)); color: var(--tbl-color, var(--_tbl-color)); border-radius: var(--tbl-radius, var(--_tbl-radius)); }
+table.tbl { border-collapse: collapse; width: 100%; font-family: inherit; font-size: var(--tbl-font-size, var(--_font-size)); color: inherit; }
+
+.tbl th, .tbl td { padding: var(--tbl-cell-pad, var(--_cell-pad)); border-bottom: 1px solid var(--tbl-border, var(--_tbl-border)); text-align: center; white-space: nowrap; }
+.tbl th { background: var(--tbl-header-bg, var(--_tbl-header-bg)); color: var(--tbl-header-color, var(--_tbl-header-color)); font-weight: 700; }
+:host([sticky-header]) .tbl thead th { position: sticky; top: 0; z-index: 2; }
+.tbl td:first-child, .tbl th:first-child, .tbl .align-left { text-align: left; }
+.tbl .align-center { text-align: center; }
+.tbl .align-right { text-align: right; }
+.tbl .cell-wrap { white-space: normal; word-break: break-word; }
+.tbl-empty { text-align: center !important; color: var(--tbl-muted, var(--_tbl-muted)); font-style: italic; padding: 1rem !important; }
+
+/* Filas de datos */
+:host([striped]) .tbl tbody tr.tbl-data-row:nth-child(even) { background: var(--tbl-stripe-bg, var(--_tbl-stripe-bg)); }
+.tbl tbody tr.tbl-data-row.is-clickable { cursor: pointer; }
+.tbl tbody tr.tbl-data-row.is-clickable:hover, .tbl td.row-name.toggleable:hover { background: var(--tbl-hover-bg, var(--_tbl-hover-bg)); }
+.tbl tbody tr.tbl-data-row.is-selected { outline: 1px solid var(--tbl-accent, var(--_tbl-accent)); background: var(--tbl-hover-bg, var(--_tbl-hover-bg)); }
+.tbl tbody tr.tbl-data-row.is-inactive td { background: var(--tbl-inactive-bg, var(--_tbl-inactive-bg)); color: var(--tbl-muted, var(--_tbl-muted)); }
+.tbl tbody tr.tbl-data-row.is-inactive:hover td { background: var(--tbl-inactive-hover-bg, var(--_tbl-inactive-hover-bg)); }
+.cell-text-wrap { display: block; white-space: pre-wrap; word-break: break-word; }
+
+/* Secciones de filas */
+.tbl tbody tr.tbl-sec-row, .tbl tbody tr.tbl-subsec-row { cursor: pointer; user-select: none; }
+.tbl tbody tr.tbl-sec-row td { background: var(--tbl-section-bg, var(--_tbl-section-bg)); color: var(--tbl-section-color, var(--_tbl-section-color)); padding: var(--tbl-sec-pad, var(--_sec-pad)); border-top: 1px solid var(--tbl-border-strong, var(--_tbl-border-strong)); border-bottom: 1px solid var(--tbl-border-strong, var(--_tbl-border-strong)); text-align: left; }
+.tbl tbody tr.tbl-sec-row:hover td { background: var(--tbl-section-hover-bg, var(--_tbl-section-hover-bg)); }
+.tbl tbody tr.tbl-sec-row.is-all-inactive td { background: var(--tbl-section-inactive-bg, var(--_tbl-section-inactive-bg)); color: var(--tbl-muted, var(--_tbl-muted)); }
+.tbl tbody tr.tbl-sec-row.is-all-inactive:hover td { background: var(--tbl-section-bg, var(--_tbl-section-bg)); }
+
+:host([theme]:not([theme="default"])) .tbl tbody tr.tbl-sec-row:focus-visible,
+:host([theme]:not([theme="default"])) .tbl tbody tr.tbl-subsec-row:focus-visible,
+:host([theme]:not([theme="default"])) .tbl th.tbl-colgrp:focus-visible { outline: 2px solid var(--tbl-accent, var(--_tbl-accent)); outline-offset: -2px; }
+
+.tbl-sec-inner { display: flex; align-items: center; gap: 0.45rem; width: 100%; }
+.tbl-chevron { display: inline-block; width: 0.9em; font-size: 0.7rem; flex-shrink: 0; color: var(--_tbl-chev-col); }
+.tbl-sec-row.is-all-inactive .tbl-chevron, .tbl-colgrp.is-all-inactive .tbl-chevron { color: var(--tbl-muted, var(--_tbl-muted)); }
+.tbl-sec-title { font-weight: 700; font-size: 0.76rem; }
+.tbl-sec-badges { display: inline-flex; align-items: center; gap: 0.3rem; margin-left: auto; }
+
+.tbl tbody tr.tbl-subsec-row td { background: var(--tbl-subsec-bg, var(--_tbl-subsec-bg)); color: var(--_tbl-subsec-color); padding: var(--tbl-subsec-pad, var(--_subsec-pad)); border-bottom: 1px dashed var(--tbl-border-strong, var(--_tbl-border-strong)); font-size: 0.72rem; font-weight: 600; text-align: left; }
+.tbl tbody tr.tbl-subsec-row:hover td { background: var(--tbl-subsec-hover-bg, var(--_tbl-subsec-hover-bg)); color: var(--_tbl-subsec-hcolor); }
+.tbl-subsec-inner { display: flex; align-items: center; gap: 0.35rem; }
+
+/* Secciones de columnas desplegables */
+.tbl th.tbl-grp-start, .tbl td.tbl-grp-start { border-left: 2px solid var(--tbl-border-strong, var(--_tbl-border-strong)); }
+.tbl th.tbl-colgrp { cursor: pointer; user-select: none; background: var(--tbl-section-bg, var(--_tbl-section-bg)); color: var(--tbl-section-color, var(--_tbl-section-color)); font-size: 0.76rem; font-weight: 700; padding: 0.4rem 0.6rem; transition: background-color 0.12s; }
+.tbl th.tbl-colgrp:hover { background: var(--tbl-section-hover-bg, var(--_tbl-section-hover-bg)); }
+.tbl th.tbl-colgrp.is-all-inactive { background: var(--tbl-section-inactive-bg, var(--_tbl-section-inactive-bg)); color: var(--tbl-muted, var(--_tbl-muted)); }
+.tbl-colgrp-inner { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; white-space: nowrap; }
+.tbl-colgrp-subbtn { --btn-pad: 0.08rem 0.45rem; --btn-font-size: 0.66rem; --btn-font-weight: 700; }
+:host([theme]:not([theme="default"])) .tbl-colgrp-subbtn { --btn-border: var(--tbl-border-strong, var(--_tbl-border-strong)); --btn-bg: var(--tbl-bg, var(--_tbl-bg)); --btn-color: var(--tbl-sec, var(--_tbl-sec)); --btn-hover-bg: var(--tbl-hover-bg, var(--_tbl-hover-bg)); --btn-hover-color: var(--tbl-accent-dark, var(--_tbl-accent-dark)); }
+.tbl th.tbl-col-inactive { color: var(--tbl-muted, var(--_tbl-muted)); font-style: italic; }
+.tbl td.tbl-cell-collapsed { background: var(--tbl-inactive-bg, var(--_tbl-inactive-bg)); color: var(--tbl-muted, var(--_tbl-muted)); font-weight: 600; }
+
+/* Filas con detalle expandible */
+.tbl td.row-name.toggleable { cursor: pointer; user-select: none; }
+.toggle-icon { display: inline-block; width: 1em; margin-right: 0.3rem; font-weight: 700; color: var(--_tbl-chev-col); }
+tr.desc-row.hidden { display: none !important; }
+tr.desc-row td { padding: 0.55rem 0.8rem; font-style: italic; white-space: pre-wrap; font-size: 0.73rem; line-height: 1.4; word-break: break-word; text-align: left; background: #f5f5f5; border-top: 2px solid #999; }
+:host([theme]:not([theme="default"])) tr.desc-row.pass td, :host([theme]:not([theme="default"])) tr.desc-row.info td { background: #dbeafe; color: #1e3a8a; border-top-color: #3b82f6; }
+:host([theme]:not([theme="default"])) tr.desc-row.fail td { background: #fee2e2; color: #7f1d1d; border-top-color: #dc2626; }
+:host([theme]:not([theme="default"])) tr.desc-row.skip td { background: #fef3c7; color: #78350f; border-top-color: #f59e0b; }
+:host([theme]:not([theme="default"])) tr.desc-row.neutral td { background: var(--tbl-section-bg, var(--_tbl-section-bg)); color: var(--tbl-color, var(--_tbl-color)); border-top-color: var(--tbl-border-strong, var(--_tbl-border-strong)); }
+
+/* Badges y botones de acción */
+.tbl-badge { margin-left: 0.4rem; vertical-align: middle; --badge-pad: 0.15rem 0.4rem; --badge-font-size: 0.65rem; }
+.tbl-row-action { margin-left: 0.4rem; --btn-pad: 0.14rem 0.42rem; --btn-font-size: 0.7rem; }
+
+/* Editor inline */
+.tbl-editor { display: flex; flex-direction: column; gap: 0.35rem; text-align: left; }
+.tbl-editor-lbl { font-size: 0.7rem; font-weight: 700; color: var(--tbl-muted, var(--_tbl-muted)); }
+.tbl-editor-area { width: 100%; min-height: 64px; padding: 0.45rem 0.55rem; font-family: inherit; font-size: 0.78rem; line-height: 1.45; color: var(--tbl-color, var(--_tbl-color)); background: var(--tbl-bg, var(--_tbl-bg)); border: 1px solid var(--_tbl-ed-bd); border-radius: var(--_tbl-ed-r); resize: vertical; }
+.tbl-editor-area:focus { outline: 0; border-color: var(--_tbl-ed-focus); }
+.tbl-editor-actions { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+.tbl-editor-cancel { --btn-border-width: 0; --btn-border: transparent; }
+
+============================================================
+ARCHIVO: components/table/table.js
+============================================================
+// components/table/table.js — COMPONENTE NIVEL 1: tabla configurable (<qa-table>).
+// Hereda <qa-button> y <qa-badge> (Nivel 0).
+
+import {
+  escapeHtml,
+  createStyleManager,
+  setupFactory,
+  getThemeAttr,
+  setThemeAttr,
+  setElementVisible
+} from '../common.js';
+import { renderButton } from '../button/button.js';
+import { renderBadge } from '../badge/badge.js';
+
+const TAG_NAME = 'qa-table';
+const CSS_URL = new URL('./table.css', import.meta.url).href;
+const controllers = new WeakMap();
+
+export const TABLE_DEFAULTS = Object.freeze({
+  variant: 'plain',
+  density: 'md',
+  theme: 'default',
+  emptyText: 'Sin datos.',
+  labels: Object.freeze({
+    activeCount: n => `${n} ${n === 1 ? 'activa' : 'activas'}`,
+    inactiveCount: n => `${n} sin uso`,
+    showInactive: n => `Mostrar ${n} ${n === 1 ? 'fila sin uso' : 'filas sin uso'}`,
+    hideInactive: n => `Ocultar ${n} ${n === 1 ? 'fila sin uso' : 'filas sin uso'}`,
+    collapsedSectionTitle: title => `Sección ${title} contraída`,
+    expandSectionTitle: title => `Desplegar sección ${title}`,
+    collapseSectionTitle: title => `Contraer sección ${title}`,
+    showInactiveColsTitle: 'Mostrar columnas sin uso',
+    hideInactiveColsTitle: 'Ocultar columnas sin uso',
+    saveEditor: '💾 Guardar',
+    cancelEditor: 'Cancelar'
+  })
+});
+
+function renderBadgesHtml(badges = [], theme = 'default') {
+  if (!Array.isArray(badges) || !badges.length) return '';
+  return badges.map(b => {
+    if (!b || !b.text) return '';
+    return renderBadge({
+      label: b.text,
+      tone: b.tone || 'neutral',
+      size: 'xs',
+      theme,
+      title: b.title || '',
+      className: 'tbl-badge'
+    });
+  }).join('');
+}
+
+function renderActionButtonHtml(btn = null, theme = 'default') {
+  if (!btn || !btn.label) return '';
+  return renderButton({
+    ...btn,
+    theme,
+    size: btn.size || 'xs',
+    className: ['tbl-row-action', btn.className || ''].filter(Boolean).join(' ')
+  });
+}
+
+function renderCellHtml(
+  cell = {},
+  { col = null, rowId = '', colKey = '', labels = TABLE_DEFAULTS.labels, theme = 'default' } = {}
+) {
+  const classes = [];
+  if (cell.className) classes.push(cell.className);
+  const align = cell.align || col?.align;
+  if (align) classes.push(`align-${align}`);
+  const wrap = cell.wrap ?? col?.wrap;
+  if (wrap) classes.push('cell-wrap');
+
+  const styles = [];
+  if (cell.bg) styles.push(`background:${cell.bg}`);
+  if (cell.color) styles.push(`color:${cell.color}`);
+  const minW = cell.minWidth || col?.minWidth;
+  if (minW) styles.push(`min-width:${minW}`);
+
+  const attrs = [];
+  if (classes.length) attrs.push(`class="${escapeHtml(classes.join(' '))}"`);
+  if (styles.length) attrs.push(`style="${escapeHtml(styles.join(';'))}"`);
+  if (cell.title) attrs.push(`title="${escapeHtml(cell.title)}"`);
+
+  let content;
+  if (cell.editor?.active) {
+    const ed = cell.editor;
+    const lblHtml = ed.label ? `<div class="tbl-editor-lbl">${escapeHtml(ed.label)}</div>` : '';
+    const saveLbl = ed.saveLabel || labels.saveEditor;
+    const cancelLbl = ed.cancelLabel || labels.cancelEditor;
+    content =
+      `<div class="tbl-editor" data-tbl-editor-row="${escapeHtml(rowId)}" data-tbl-editor-col="${escapeHtml(colKey)}">` +
+        lblHtml +
+        `<textarea class="tbl-editor-area" placeholder="${escapeHtml(ed.placeholder || '')}">${escapeHtml(ed.value ?? '')}</textarea>` +
+        `<div class="tbl-editor-actions">` +
+          renderButton({ label: saveLbl, variant: 'primary', size: 'xs', theme, dataset: { tblEditorAction: 'save' } }) +
+          renderButton({ label: cancelLbl, variant: 'default', size: 'xs', theme, className: 'tbl-editor-cancel', dataset: { tblEditorAction: 'cancel' } }) +
+        `</div>` +
+      `</div>`;
+  } else if (cell.html !== undefined) {
+    content = cell.html;
+  } else if (wrap) {
+    const inner = cell.bold ? `<b>${escapeHtml(cell.text ?? '')}</b>` : escapeHtml(cell.text ?? '');
+    content = `<span class="cell-text-wrap">${inner}</span>`;
+  } else {
+    content = cell.bold ? `<b>${escapeHtml(cell.text ?? '')}</b>` : escapeHtml(cell.text ?? '');
+  }
+
+  return `<td${attrs.length ? ' ' + attrs.join(' ') : ''}>${content}</td>`;
+}
+
+export class QaTable extends HTMLElement {
+  static get observedAttributes() {
+    return ['variant', 'density', 'theme', 'empty-text', 'aria-label', 'striped', 'sticky-header'];
+  }
+
+  constructor() {
+    super();
+    this._selectedRowId = null;
+    this._expandedRows = new Set();
+    this._config = {
+      variant: TABLE_DEFAULTS.variant,
+      columns: [],
+      rows: [],
+      sections: [],
+      fixedColumns: [],
+      columnGroups: [],
+      collapseState: { sections: {}, inactive: {} },
+      labels: { ...TABLE_DEFAULTS.labels },
+      emptyText: TABLE_DEFAULTS.emptyText,
+      interactiveRows: false,
+      preventContextMenu: false
+    };
+
+    const root = this.attachShadow({ mode: 'open' });
+    this._styles = createStyleManager(root, CSS_URL);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'tbl-wrap';
+    wrap.setAttribute('part', 'wrapper');
+
+    const table = document.createElement('table');
+    table.className = 'tbl';
+    table.setAttribute('part', 'table');
+
+    wrap.appendChild(table);
+    root.append(wrap);
+
+    this._wrap = wrap;
+    this._table = table;
+
+    table.addEventListener('click', e => this._onClick(e));
+    table.addEventListener('contextmenu', e => this._onContextMenu(e));
+    table.addEventListener('keydown', e => this._onKeyDown(e));
+  }
+
+  connectedCallback() {
+    this._styles.setTheme(this.theme);
+    this._syncAriaLabel();
+    if (this.hasAttribute('variant')) {
+      this._config.variant = this.getAttribute('variant') || TABLE_DEFAULTS.variant;
+    }
+    if (this.hasAttribute('empty-text')) {
+      this._config.emptyText = this.getAttribute('empty-text') || TABLE_DEFAULTS.emptyText;
+    }
+    this._render();
+  }
+
+  attributeChangedCallback(name, oldVal, newVal) {
+    if (oldVal === newVal) return;
+    if (name === 'theme') {
+      this._styles.setTheme(newVal);
+      this._syncButtonsTheme();
+      return;
+    }
+    if (name === 'aria-label') return void this._syncAriaLabel();
+    if (name === 'variant') {
+      this._config.variant = newVal || TABLE_DEFAULTS.variant;
+      if (this.isConnected) this._render();
+      return;
+    }
+    if (name === 'empty-text') {
+      this._config.emptyText = newVal || TABLE_DEFAULTS.emptyText;
+      if (this.isConnected) this._render();
+    }
+  }
+
+  /* ── Propiedades reflejadas ── */
+
+  get variant() {
+    return this._config.variant || this.getAttribute('variant') || TABLE_DEFAULTS.variant;
+  }
+
+  set variant(val) {
+    const next = val || TABLE_DEFAULTS.variant;
+    this._config.variant = next;
+    this.setAttribute('variant', next);
+  }
+
+  get density() {
+    return this.getAttribute('density') || TABLE_DEFAULTS.density;
+  }
+
+  set density(val) {
+    if (val) this.setAttribute('density', val);
+    else this.removeAttribute('density');
+  }
+
+  get theme() { return getThemeAttr(this, TABLE_DEFAULTS.theme); }
+  set theme(val) { setThemeAttr(this, val); }
+
+  get striped() {
+    return this.hasAttribute('striped');
+  }
+
+  set striped(flag) {
+    this.toggleAttribute('striped', Boolean(flag));
+  }
+
+  get stickyHeader() {
+    return this.hasAttribute('sticky-header');
+  }
+
+  set stickyHeader(flag) {
+    this.toggleAttribute('sticky-header', Boolean(flag));
+  }
+
+  /* ── API pública del elemento ── */
+
+  configure(cfg = {}) {
+    const variant = cfg.variant || this.getAttribute('variant') || this._config.variant || TABLE_DEFAULTS.variant;
+    const collapseState = cfg.collapseState || this._config.collapseState || { sections: {}, inactive: {} };
+    collapseState.sections ||= {};
+    collapseState.inactive ||= {};
+
+    this._config = {
+      variant,
+      columns: Array.isArray(cfg.columns) ? cfg.columns : [],
+      rows: Array.isArray(cfg.rows) ? cfg.rows : [],
+      sections: Array.isArray(cfg.sections) ? cfg.sections : [],
+      fixedColumns: Array.isArray(cfg.fixedColumns) ? cfg.fixedColumns : [],
+      columnGroups: Array.isArray(cfg.columnGroups) ? cfg.columnGroups : [],
+      collapseState,
+      labels: { ...TABLE_DEFAULTS.labels, ...(cfg.labels || {}) },
+      emptyText: cfg.emptyText ?? this.getAttribute('empty-text') ?? TABLE_DEFAULTS.emptyText,
+      interactiveRows: Boolean(cfg.interactiveRows),
+      preventContextMenu: Boolean(cfg.preventContextMenu)
+    };
+
+    if (cfg.variant) this.setAttribute('variant', variant);
+    if (cfg.density !== undefined) this.density = cfg.density;
+    if (cfg.theme !== undefined) this.theme = cfg.theme;
+    if (cfg.striped !== undefined) this.striped = cfg.striped;
+    if (cfg.stickyHeader !== undefined) this.stickyHeader = cfg.stickyHeader;
+    if (cfg.ariaLabel !== undefined) {
+      if (cfg.ariaLabel) this.setAttribute('aria-label', cfg.ariaLabel);
+      else this.removeAttribute('aria-label');
+    }
+
+    const allRows = variant === 'sectioned'
+      ? this._config.sections.flatMap(s => s.rows || [])
+      : this._config.rows;
+    const preSelected = allRows.find(r => r?.selected);
+    this._selectedRowId = preSelected ? String(preSelected.id) : null;
+
+    this._render();
+  }
+
+  setSelectedRow(rowId) {
+    this._selectedRowId = rowId == null ? null : String(rowId);
+    this._table.querySelectorAll('tr.tbl-data-row.is-selected').forEach(tr => tr.classList.remove('is-selected'));
+    if (this._selectedRowId != null) {
+      this._table
+        .querySelector(`tr.tbl-data-row[data-tbl-row="${CSS.escape(this._selectedRowId)}"]`)
+        ?.classList.add('is-selected');
+    }
+  }
+
+  hasActiveEditor() {
+    return Boolean(this.shadowRoot.querySelector('.tbl-editor-area'));
+  }
+
+  getActiveEditorValue() {
+    return this.shadowRoot.querySelector('.tbl-editor-area')?.value ?? '';
+  }
+
+  focusActiveEditor() {
+    const ta = this.shadowRoot.querySelector('.tbl-editor-area');
+    if (!ta) return;
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+
+  setEditorBusy(busy) {
+    const btn = this.shadowRoot.querySelector('[data-tbl-editor-action="save"]');
+    if (btn) btn.disabled = Boolean(busy);
+  }
+
+  setVisible(visible) { setElementVisible(this, visible); }
+
+  resetCollapseState() {
+    this._config.collapseState = { sections: {}, inactive: {} };
+  }
+
+  getExpandedRows() {
+    return new Set(this._expandedRows);
+  }
+
+  setExpandedRows(ids = []) {
+    this._expandedRows = new Set([...ids].map(String));
+  }
+
+  pruneExpandedRows(validIds) {
+    const valid = validIds instanceof Set ? validIds : new Set(validIds);
+    for (const id of [...this._expandedRows]) {
+      if (!valid.has(id)) this._expandedRows.delete(id);
+    }
+  }
+
+  deleteExpandedRow(rowId) {
+    if (rowId != null) this._expandedRows.delete(String(rowId));
+  }
+
+  resetViewState() {
+    this.resetCollapseState();
+    this._expandedRows.clear();
+  }
+
+  _syncButtonsTheme() {
+    const t = this.theme;
+    this._table.querySelectorAll('qa-button, qa-badge').forEach(el => { el.theme = t; });
+  }
+
+  /* ── Internos: atributos ── */
+
+  _syncAriaLabel() {
+    const lbl = this.getAttribute('aria-label');
+    if (lbl) this._table.setAttribute('aria-label', lbl);
+    else this._table.removeAttribute('aria-label');
+  }
+
+  /* ── Renderizado por variante ── */
+
+  _render() {
+    if (this._config.variant === 'grouped-columns') this._renderGroupedColumns();
+    else if (this._config.variant === 'sectioned' || this._config.sections.length) this._renderSectioned();
+    else this._renderPlain();
+  }
+
+  _renderPlain() {
+    const { columns, rows, emptyText } = this._config;
+    const theadHtml = this._renderTheadSimple(columns);
+    const colCount = Math.max(1, columns.length);
+    const bodyHtml = rows.length
+      ? rows.map(r => this._renderDataRow(r, columns)).join('')
+      : `<tr><td colspan="${colCount}" class="tbl-empty">${escapeHtml(emptyText)}</td></tr>`;
+    this._table.innerHTML = `${theadHtml}<tbody part="tbody">${bodyHtml}</tbody>`;
+  }
+
+  _renderTheadSimple(columns) {
+    if (!columns.length) return '';
+    return `<thead part="thead"><tr>${columns.map(col => {
+      const classes = [];
+      if (col.className) classes.push(col.className);
+      if (col.align) classes.push(`align-${col.align}`);
+      const attrs = [];
+      if (col.title) attrs.push(`title="${escapeHtml(col.title)}"`);
+      if (classes.length) attrs.push(`class="${escapeHtml(classes.join(' '))}"`);
+      return `<th${attrs.length ? ' ' + attrs.join(' ') : ''}>${escapeHtml(col.label ?? '')}</th>`;
+    }).join('')}</tr></thead>`;
+  }
+
+  _renderDataRow(row, columns) {
+    const rowId = String(row.id ?? '');
+    const cls = [
+      'tbl-data-row',
+      this._config.interactiveRows ? 'is-clickable' : '',
+      row.inactive ? 'is-inactive' : '',
+      rowId && rowId === this._selectedRowId ? 'is-selected' : '',
+      row.className || ''
+    ].filter(Boolean).join(' ');
+
+    const cellsHtml = (row.cells || []).map((cell, ci) => {
+      const col = columns[ci] || null;
+      return renderCellHtml(cell, {
+        col,
+        rowId,
+        colKey: col?.key ?? String(ci),
+        labels: this._config.labels,
+        theme: this.theme
+      });
+    }).join('');
+
+    return `<tr class="${escapeHtml(cls)}" data-tbl-row="${escapeHtml(rowId)}">${cellsHtml}</tr>`;
+  }
+
+  _renderSectioned() {
+    const { columns, sections, collapseState, labels, emptyText } = this._config;
+    const theadHtml = this._renderTheadSimple(columns);
+    const colCount = Math.max(1, columns.length);
+    const bodyParts = [];
+
+    for (const sec of sections) {
+      const rows = sec.rows || [];
+      if (!rows.length) continue;
+
+      const activeRows = rows.filter(r => !r.inactive);
+      const inactiveRows = rows.filter(r => r.inactive);
+      const activeCount = activeRows.length;
+      const inactiveCount = inactiveRows.length;
+      const allInactive = activeCount === 0 && inactiveCount > 0;
+      const hasMixed = activeCount > 0 && inactiveCount > 0;
+      const hasForcedAny = rows.some(r => r.forceVisible);
+      const hasForcedInactive = inactiveRows.some(r => r.forceVisible);
+
+      const storedSec = collapseState.sections[sec.id];
+      const defaultOpen = typeof sec.defaultOpen === 'boolean' ? sec.defaultOpen : !allInactive;
+      const isSectionOpen = hasForcedAny
+        ? true
+        : (typeof storedSec === 'boolean' ? storedSec : defaultOpen);
+
+      const storedInact = collapseState.inactive[sec.id];
+      const isInactiveOpen = hasForcedInactive
+        ? true
+        : (typeof storedInact === 'boolean' ? storedInact : false);
+
+      const badges = [];
+      if (activeCount > 0) {
+        badges.push(renderBadge({
+          label: labels.activeCount(activeCount),
+          tone: 'info',
+          size: 'xs',
+          pill: true,
+          theme: this.theme
+        }));
+      }
+      if (inactiveCount > 0) {
+        badges.push(renderBadge({
+          label: labels.inactiveCount(inactiveCount),
+          tone: 'neutral',
+          size: 'xs',
+          pill: true,
+          theme: this.theme
+        }));
+      }
+
+      const secCls = [
+        'tbl-sec-row',
+        isSectionOpen ? 'is-open' : 'is-collapsed',
+        allInactive ? 'is-all-inactive' : ''
+      ].filter(Boolean).join(' ');
+
+      bodyParts.push(
+        `<tr class="${secCls}" data-tbl-sec="${escapeHtml(sec.id)}" tabindex="0" role="button" aria-expanded="${isSectionOpen}">` +
+          `<td colspan="${colCount}">` +
+            `<div class="tbl-sec-inner">` +
+              `<span class="tbl-chevron">${isSectionOpen ? '▼' : '▶'}</span>` +
+              `<span class="tbl-sec-title">${escapeHtml(sec.title)}</span>` +
+              `<span class="tbl-sec-badges">${badges.join('')}</span>` +
+            `</div>` +
+          `</td>` +
+        `</tr>`
+      );
+
+      if (!isSectionOpen) continue;
+
+      if (allInactive) {
+        for (const r of inactiveRows) bodyParts.push(this._renderDataRow(r, columns));
+        continue;
+      }
+
+      for (const r of activeRows) bodyParts.push(this._renderDataRow(r, columns));
+
+      if (hasMixed) {
+        const subText = isInactiveOpen
+          ? labels.hideInactive(inactiveCount)
+          : labels.showInactive(inactiveCount);
+        bodyParts.push(
+          `<tr class="tbl-subsec-row${isInactiveOpen ? ' is-open' : ''}" data-tbl-subsec="${escapeHtml(sec.id)}" tabindex="0" role="button" aria-expanded="${isInactiveOpen}">` +
+            `<td colspan="${colCount}">` +
+              `<div class="tbl-subsec-inner">` +
+                `<span class="tbl-chevron">${isInactiveOpen ? '▼' : '▶'}</span>` +
+                `<span>${escapeHtml(subText)}</span>` +
+              `</div>` +
+            `</td>` +
+          `</tr>`
+        );
+
+        if (isInactiveOpen) {
+          for (const r of inactiveRows) bodyParts.push(this._renderDataRow(r, columns));
+        }
+      }
+    }
+
+    if (!bodyParts.length) {
+      bodyParts.push(`<tr><td colspan="${colCount}" class="tbl-empty">${escapeHtml(emptyText)}</td></tr>`);
+    }
+
+    this._table.innerHTML = `${theadHtml}<tbody part="tbody">${bodyParts.join('')}</tbody>`;
+  }
+
+  _resolveColumnGroups() {
+    const { columnGroups, collapseState } = this._config;
+    return columnGroups
+      .filter(g => (g.columns || []).length > 0)
+      .map(g => {
+        const cols = g.columns;
+        const activeCols = cols.filter(c => !c.allInactive);
+        const inactiveCols = cols.filter(c => c.allInactive);
+        const allInactive = activeCols.length === 0 && inactiveCols.length > 0;
+        const hasMixed = activeCols.length > 0 && inactiveCols.length > 0;
+
+        const storedOpen = collapseState.sections[g.id];
+        const defaultOpen = typeof g.defaultOpen === 'boolean' ? g.defaultOpen : !allInactive;
+        const isOpen = typeof storedOpen === 'boolean' ? storedOpen : defaultOpen;
+        const showInactive = Boolean(collapseState.inactive[g.id]);
+
+        let visibleCols = [];
+        if (isOpen) {
+          visibleCols = allInactive
+            ? inactiveCols
+            : (showInactive ? [...activeCols, ...inactiveCols] : activeCols);
+        }
+
+        return {
+          ...g,
+          allInactive,
+          hasMixed,
+          activeCount: activeCols.length,
+          inactiveCount: inactiveCols.length,
+          isOpen,
+          showInactive,
+          visibleCols
+        };
+      });
+  }
+
+  _renderGroupedColumns() {
+    const { fixedColumns, rows, labels, emptyText } = this._config;
+    const theme = this.theme;
+    const resolved = this._resolveColumnGroups();
+    const hasOpenGroup = resolved.some(g => g.isOpen);
+    const headerRowSpan = hasOpenGroup ? 2 : 1;
+
+    const totalVisibleMetricCols = resolved.reduce(
+      (sum, g) => sum + (g.isOpen ? g.visibleCols.length : 1),
+      0
+    );
+    const totalDataCols = Math.max(1, fixedColumns.length + totalVisibleMetricCols);
+
+    const topFixedHtml = fixedColumns.map(col =>
+      `<th rowspan="${headerRowSpan}"${col.title ? ` title="${escapeHtml(col.title)}"` : ''}>${escapeHtml(col.label)}</th>`
+    ).join('');
+
+    const topGroupsHtml = resolved.map(g => {
+      if (!g.isOpen) {
+        const totalN = g.columns.length;
+        const meta = g.allInactive ? labels.inactiveCount(totalN) : String(totalN);
+        return `<th rowspan="${headerRowSpan}" class="tbl-colgrp tbl-grp-start tbl-colgrp-collapsed${g.allInactive ? ' is-all-inactive' : ''}" data-tbl-colgrp="${escapeHtml(g.id)}" tabindex="0" role="button" aria-expanded="false" title="${escapeHtml(labels.expandSectionTitle(g.title))}">` +
+          `<div class="tbl-colgrp-inner">` +
+            `<span class="tbl-chevron">▶</span>` +
+            `<span>${escapeHtml(g.title)}</span>` +
+            renderBadge({ label: meta, tone: 'neutral', size: 'xs', pill: true, theme }) +
+          `</div>` +
+        `</th>`;
+      }
+
+      const subTitle = g.showInactive ? labels.hideInactiveColsTitle : labels.showInactiveColsTitle;
+      const subBtn = g.hasMixed
+        ? renderButton({
+            label: `${g.showInactive ? '−' : '+'}${g.inactiveCount} sin uso`,
+            size: 'xs',
+            pill: true,
+            theme,
+            className: 'tbl-colgrp-subbtn',
+            title: subTitle,
+            ariaExpanded: String(g.showInactive),
+            dataset: { tblColgrpSub: g.id }
+          })
+        : '';
+
+      return `<th colspan="${g.visibleCols.length}" class="tbl-colgrp tbl-grp-start is-open" data-tbl-colgrp="${escapeHtml(g.id)}" tabindex="0" role="button" aria-expanded="true" title="${escapeHtml(labels.collapseSectionTitle(g.title))}">` +
+        `<div class="tbl-colgrp-inner">` +
+          `<span class="tbl-chevron">▼</span>` +
+          `<span>${escapeHtml(g.title)}</span>` +
+          subBtn +
+        `</div>` +
+      `</th>`;
+    }).join('');
+
+    const subHeadersHtml = hasOpenGroup
+      ? `<tr>${resolved.flatMap(g =>
+          g.isOpen
+            ? g.visibleCols.map((col, idx) =>
+                `<th class="${idx === 0 ? 'tbl-grp-start' : ''}${col.allInactive ? ' tbl-col-inactive' : ''}">${escapeHtml(col.label)}</th>`
+              )
+            : []
+        ).join('')}</tr>`
+      : '';
+
+    const tbodyHtml = rows.length
+      ? rows.map((row, idx) => {
+          const rowKey = String(row.id ?? '');
+          const isExp = Boolean(
+            row.expandable && (row.expanded !== undefined ? row.expanded : (rowKey && this._expandedRows.has(rowKey)))
+          );
+          if (row.expandable && rowKey && row.expanded !== undefined) {
+            if (row.expanded) this._expandedRows.add(rowKey);
+            else this._expandedRows.delete(rowKey);
+          }
+
+          const toggleIcon = row.expandable
+            ? `<span class="toggle-icon">${isExp ? '▼' : '▶'}</span>`
+            : '';
+          const nameContent = row.nameHtml !== undefined
+            ? row.nameHtml
+            : `${escapeHtml(row.name ?? '')}${renderBadgesHtml(row.badges, theme)}`;
+          const actionBtn = renderActionButtonHtml(row.actionButton, theme);
+
+          const nameCell =
+            `<td class="${row.expandable ? 'row-name toggleable' : 'row-name'}"${isExp ? ' rowspan="2"' : ''} data-row-idx="${idx}" data-row-id="${escapeHtml(rowKey)}" title="${escapeHtml(row.nameTitle || '')}">` +
+              `${toggleIcon}${nameContent}${actionBtn}` +
+            `</td>`;
+
+          const fixedCellsHtml = (row.fixedCells || []).map(c => renderCellHtml(c, { labels, theme })).join('');
+
+          const groupCellsHtml = resolved.map(g => {
+            if (!g.isOpen) {
+              return `<td class="tbl-grp-start tbl-cell-collapsed" title="${escapeHtml(labels.collapsedSectionTitle(g.title))}">—</td>`;
+            }
+            return g.visibleCols.map((col, ci) => {
+              const cell = row.cells?.[col.key] || { text: '—' };
+              return renderCellHtml(
+                {
+                  ...cell,
+                  className: [ci === 0 ? 'tbl-grp-start' : '', cell.className || ''].filter(Boolean).join(' ')
+                },
+                { col, rowId: rowKey, colKey: col.key, labels, theme }
+              );
+            }).join('');
+          }).join('');
+
+          let html = `<tr>${nameCell}${fixedCellsHtml}${groupCellsHtml}</tr>`;
+
+          if (row.expandable) {
+            const tone = row.detailTone || row.detailClass || 'pass';
+            const detailInner = row.detailHtml !== undefined
+              ? row.detailHtml
+              : `${row.detailPrefix ? `<b>${escapeHtml(row.detailPrefix)}</b> ` : ''}${escapeHtml(row.detailText ?? '')}`;
+            html += `<tr class="desc-row ${escapeHtml(tone)}${isExp ? '' : ' hidden'}" data-desc-idx="${idx}">` +
+              `<td colspan="${Math.max(1, totalDataCols - 1)}">${detailInner}</td>` +
+            `</tr>`;
+          }
+          return html;
+        }).join('')
+      : `<tr><td colspan="${totalDataCols}" class="tbl-empty">${escapeHtml(emptyText)}</td></tr>`;
+
+    this._table.innerHTML =
+      `<thead part="thead"><tr>${topFixedHtml}${topGroupsHtml}</tr>${subHeadersHtml}</thead>` +
+      `<tbody part="tbody">${tbodyHtml}</tbody>`;
+  }
+
+  /* ── Acciones y eventos ── */
+
+  _toggleSection(id, isColGroup = false) {
+    const item = isColGroup
+      ? this._config.columnGroups.find(x => x.id === id)
+      : this._config.sections.find(s => s.id === id);
+    if (!item) return;
+    const list = isColGroup ? (item.columns || []) : (item.rows || []);
+    const allInactive = list.length > 0 && list.every(x => (isColGroup ? x.allInactive : x.inactive));
+    const defaultOpen = typeof item.defaultOpen === 'boolean' ? item.defaultOpen : !allInactive;
+    const cur = typeof this._config.collapseState.sections[id] === 'boolean'
+      ? this._config.collapseState.sections[id]
+      : defaultOpen;
+    const next = !cur;
+    this._config.collapseState.sections[id] = next;
+    this._render();
+    this._emit('section-toggle', { sectionId: id, open: next });
+  }
+
+  _toggleInactive(id) {
+    const next = !Boolean(this._config.collapseState.inactive[id]);
+    this._config.collapseState.inactive[id] = next;
+    this._render();
+    this._emit('inactive-toggle', { sectionId: id, open: next });
+  }
+
+  _emitEditorAction(editorEl, action) {
+    const rowId = editorEl.dataset.tblEditorRow || '';
+    const colKey = editorEl.dataset.tblEditorCol || '';
+    if (action === 'save') {
+      const value = editorEl.querySelector('.tbl-editor-area')?.value ?? '';
+      this._emit('cell-edit-save', { rowId, colKey, value });
+    } else {
+      this._emit('cell-edit-cancel', { rowId, colKey });
+    }
+  }
+
+  _emit(name, detail) {
+    this.dispatchEvent(new CustomEvent(name, { bubbles: true, composed: true, detail }));
+  }
+
+  _hasTextSelection() {
+    try {
+      const sel = (this.shadowRoot.getSelection?.() || window.getSelection?.())?.toString().trim();
+      return Boolean(sel);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  _onClick(e) {
+    const edBtn = e.target.closest('[data-tbl-editor-action]');
+    if (edBtn && this._table.contains(edBtn)) {
+      e.stopPropagation();
+      const editorEl = edBtn.closest('.tbl-editor');
+      if (editorEl) this._emitEditorAction(editorEl, edBtn.dataset.tblEditorAction);
+      return;
+    }
+
+    const secRow = e.target.closest('tr.tbl-sec-row[data-tbl-sec]');
+    if (secRow && this._table.contains(secRow)) {
+      e.stopPropagation();
+      this._toggleSection(secRow.dataset.tblSec, false);
+      return;
+    }
+
+    const subRow = e.target.closest('tr.tbl-subsec-row[data-tbl-subsec]');
+    if (subRow && this._table.contains(subRow)) {
+      e.stopPropagation();
+      this._toggleInactive(subRow.dataset.tblSubsec);
+      return;
+    }
+
+    const colSubBtn = e.target.closest('[data-tbl-colgrp-sub]');
+    if (colSubBtn && this._table.contains(colSubBtn)) {
+      e.stopPropagation();
+      this._toggleInactive(colSubBtn.dataset.tblColgrpSub);
+      return;
+    }
+
+    const grpTh = e.target.closest('th[data-tbl-colgrp]');
+    if (grpTh && this._table.contains(grpTh)) {
+      e.stopPropagation();
+      this._toggleSection(grpTh.dataset.tblColgrp, true);
+      return;
+    }
+
+    const actionEl = e.target.closest('[data-action]');
+    if (actionEl && this._table.contains(actionEl)) {
+      e.stopPropagation();
+      this._emit('row-action', {
+        action: actionEl.dataset.action,
+        dataset: { ...actionEl.dataset },
+        originalEvent: e
+      });
+      return;
+    }
+
+    const nameCell = e.target.closest('td.row-name.toggleable');
+    if (nameCell && this._table.contains(nameCell)) {
+      const idx = Number(nameCell.dataset.rowIdx);
+      const rowId = nameCell.dataset.rowId;
+      const descRow = this._table.querySelector(`tr.desc-row[data-desc-idx="${idx}"]`);
+      if (!descRow) return;
+      const hidden = descRow.classList.toggle('hidden');
+      nameCell.rowSpan = hidden ? 1 : 2;
+      const icon = nameCell.querySelector('.toggle-icon');
+      if (icon) icon.textContent = hidden ? '▶' : '▼';
+      if (this._config.rows[idx]) this._config.rows[idx].expanded = !hidden;
+      if (rowId) {
+        if (!hidden) this._expandedRows.add(rowId);
+        else this._expandedRows.delete(rowId);
+      }
+      this._emit('row-toggle', { rowId, expanded: !hidden });
+      return;
+    }
+
+    if (e.target.closest('.tbl-editor, button, qa-button, textarea, input, a')) return;
+    if (this._hasTextSelection()) return;
+
+    const dataRow = e.target.closest('tr.tbl-data-row[data-tbl-row]');
+    if (!dataRow || !this._table.contains(dataRow)) return;
+    this._emit('row-click', {
+      rowId: dataRow.dataset.tblRow,
+      originalEvent: e,
+      rowEl: dataRow
+    });
+  }
+
+  _onContextMenu(e) {
+    if (e.target.closest('.tbl-editor, textarea, input')) return;
+    const dataRow = e.target.closest('tr.tbl-data-row[data-tbl-row]');
+    if (!dataRow || !this._table.contains(dataRow)) return;
+    if (this._config.preventContextMenu) e.preventDefault();
+    this._emit('row-contextmenu', {
+      rowId: dataRow.dataset.tblRow,
+      originalEvent: e,
+      rowEl: dataRow
+    });
+  }
+
+  _onKeyDown(e) {
+    if (e.target.classList?.contains('tbl-editor-area')) {
+      const editorEl = e.target.closest('.tbl-editor');
+      if (!editorEl) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        this._emitEditorAction(editorEl, 'cancel');
+      } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        this._emitEditorAction(editorEl, 'save');
+      }
+      return;
+    }
+
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+
+    const secRow = e.target.closest('tr.tbl-sec-row[data-tbl-sec]');
+    if (secRow && this._table.contains(secRow)) {
+      e.preventDefault();
+      const id = secRow.dataset.tblSec;
+      this._toggleSection(id, false);
+      this._table.querySelector(`tr.tbl-sec-row[data-tbl-sec="${CSS.escape(id)}"]`)?.focus();
+      return;
+    }
+
+    const subRow = e.target.closest('tr.tbl-subsec-row[data-tbl-subsec]');
+    if (subRow && this._table.contains(subRow)) {
+      e.preventDefault();
+      const id = subRow.dataset.tblSubsec;
+      this._toggleInactive(id);
+      this._table.querySelector(`tr.tbl-subsec-row[data-tbl-subsec="${CSS.escape(id)}"]`)?.focus();
+      return;
+    }
+
+    const grpTh = e.target.closest('th[data-tbl-colgrp]');
+    if (grpTh && this._table.contains(grpTh) && !e.target.closest('[data-tbl-colgrp-sub]')) {
+      e.preventDefault();
+      const id = grpTh.dataset.tblColgrp;
+      this._toggleSection(id, true);
+      this._table.querySelector(`th[data-tbl-colgrp="${CSS.escape(id)}"]`)?.focus();
+    }
+  }
+}
+
+if (!customElements.get(TAG_NAME)) {
+  customElements.define(TAG_NAME, QaTable);
+}
+
+export function createTable(target = null, cfg = {}) {
+  const {
+    onRowClick = null,
+    onRowContextMenu = null,
+    onToggleSection = null,
+    onToggleInactive = null,
+    onToggleRow = null,
+    onAction = null,
+    onCellEditSave = null,
+    onCellEditCancel = null,
+    ...restCfg
+  } = cfg;
+
+  const tableEl = setupFactory(target, TAG_NAME, {
+    'row-click': onRowClick ? e => onRowClick(e.detail.rowId, e.detail.originalEvent, e.detail.rowEl) : null,
+    'row-contextmenu': onRowContextMenu ? e => onRowContextMenu(e.detail.rowId, e.detail.originalEvent, e.detail.rowEl) : null,
+    'section-toggle': onToggleSection ? e => onToggleSection(e.detail.sectionId, e.detail.open) : null,
+    'inactive-toggle': onToggleInactive ? e => onToggleInactive(e.detail.sectionId, e.detail.open) : null,
+    'row-toggle': onToggleRow ? e => onToggleRow(e.detail.rowId, e.detail.expanded) : null,
+    'row-action': onAction ? e => onAction(e.detail.action, e.detail.dataset, e.detail.originalEvent) : null,
+    'cell-edit-save': onCellEditSave ? e => onCellEditSave(e.detail.rowId, e.detail.colKey, e.detail.value) : null,
+    'cell-edit-cancel': onCellEditCancel ? e => onCellEditCancel(e.detail.rowId, e.detail.colKey) : null
+  }, controllers);
+  if (!tableEl) return null;
+
+  tableEl.configure({
+    ...restCfg,
+    interactiveRows: restCfg.interactiveRows ?? Boolean(onRowClick || onRowContextMenu),
+    preventContextMenu: restCfg.preventContextMenu ?? Boolean(onRowContextMenu)
+  });
+  return tableEl;
+}
+
+export function createSectionedTable(target = null, cfg = {}) {
+  return createTable(target, {
+    density: 'compact',
+    ...cfg,
+    variant: 'sectioned'
+  });
+}
+
+export function createGroupedColumnsTable(target = null, cfg = {}) {
+  return createTable(target, {
+    ...cfg,
+    variant: 'grouped-columns'
+  });
+}
+
+============================================================
+ARCHIVO: features/common.js
+============================================================
+// features/common.js — NEXO COMÚN de features/.
+// Conserva intactas las secciones 2 (rutas), 3 (ServerHandles), 4 (permisos) y 5 (config.json).
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 2 · Utilidades y constantes genéricas de rutas
+ * ══════════════════════════════════════════════════════════════════════ */
+
+export const SKIP_DIRS = new Set([
+  '.git', 'node_modules', '.venv', 'venv', '__pycache__',
+  '.pytest_cache', 'dist', 'build', '.mypy_cache', '.tox', 'migrations'
+]);
+
+export const normalizeRelPath = p =>
+  String(p || '').replace(/\\/g, '/').replace(/^\/+|^\.\//g, '').trim();
+
+export function cleanInputPath(raw) {
+  const s = String(raw ?? '').trim();
+  if (s.length >= 2 && s[0] === s[s.length - 1] && (s[0] === '"' || s[0] === "'")) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+export function joinFsPath(base, name) {
+  if (!base) return name;
+  const sep = base.includes('\\') && !base.includes('/') ? '\\' : '/';
+  return base.replace(/[\\/]+$/, '') + sep + name;
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 3 · Adaptadores de handles locales vía server.py
+ * ══════════════════════════════════════════════════════════════════════ */
+
+export class ServerFileHandle {
+  constructor(fullPath, name) {
+    this.kind = 'file';
+    this.fullPath = fullPath;
+    this.name = name || fullPath.split(/[\\/]/).filter(Boolean).pop() || fullPath;
+    this.isServerHandle = true;
+  }
+
+  async queryPermission() { return 'granted'; }
+  async requestPermission() { return 'granted'; }
+
+  async getFile() {
+    const resp = await fetch(`/api/fs/read?path=${encodeURIComponent(this.fullPath)}`, { cache: 'no-store' });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || `No se pudo leer ${this.name}`);
+    const content = data.content ?? '';
+    return { name: this.name, text: async () => content };
+  }
+
+  async createWritable() {
+    let buffer = '';
+    const targetPath = this.fullPath;
+    return {
+      async write(chunk) {
+        buffer += typeof chunk === 'string' ? chunk : String(chunk ?? '');
+      },
+      async close() {
+        const resp = await fetch('/api/fs/write', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: targetPath, content: buffer })
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || 'No se pudo escribir el archivo');
+      }
+    };
+  }
+}
+
+export class ServerDirHandle {
+  constructor(fullPath, name) {
+    this.kind = 'directory';
+    this.fullPath = fullPath;
+    this.name = name || fullPath.split(/[\\/]/).filter(Boolean).pop() || fullPath;
+    this.isServerHandle = true;
+  }
+
+  async queryPermission() { return 'granted'; }
+  async requestPermission() { return 'granted'; }
+
+  async *entries() {
+    const resp = await fetch(`/api/fs/list?path=${encodeURIComponent(this.fullPath)}`, { cache: 'no-store' });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || 'No se pudo listar la carpeta');
+    for (const item of data.entries || []) {
+      const h = item.kind === 'directory'
+        ? new ServerDirHandle(item.path, item.name)
+        : new ServerFileHandle(item.path, item.name);
+      yield [item.name, h];
+    }
+  }
+
+  async getDirectoryHandle(name, opts = {}) {
+    const target = joinFsPath(this.fullPath, name);
+    if (opts?.create) {
+      return new ServerDirHandle(target, name);
+    }
+    const resp = await fetch(`/api/fs/stat?path=${encodeURIComponent(target)}&kind=directory`, { cache: 'no-store' });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok || !data.exists) throw new Error(`No existe el directorio: ${name}`);
+    return new ServerDirHandle(data.path, data.name);
+  }
+
+  async getFileHandle(name, opts = {}) {
+    const target = joinFsPath(this.fullPath, name);
+    if (opts?.create) {
+      return new ServerFileHandle(target, name);
+    }
+    const resp = await fetch(`/api/fs/stat?path=${encodeURIComponent(target)}&kind=file`, { cache: 'no-store' });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok || !data.exists) throw new Error(`No existe el archivo: ${name}`);
+    return new ServerFileHandle(data.path, data.name);
+  }
+
+  async removeEntry(name) {
+    const target = joinFsPath(this.fullPath, name);
+    const resp = await fetch('/api/fs/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: target })
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || `No se pudo eliminar: ${name}`);
+  }
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 4 · Permisos sobre handles
+ * ══════════════════════════════════════════════════════════════════════ */
+
+/** Verifica (y opcionalmente solicita) permiso de lectura/escritura sobre un handle. */
+export async function ensurePermission(handle, ask = false) {
+  if (!handle) return false;
+  try {
+    const opts = { mode: 'readwrite' };
+    if (await handle.queryPermission(opts) === 'granted') return true;
+    if (ask && await handle.requestPermission(opts) === 'granted') return true;
+  } catch (_) {
+    return false;
+  }
+  return false;
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 5 · Configuración del proyecto (config.json): defaults, lectura y escritura
+ * ══════════════════════════════════════════════════════════════════════ */
+
+export const FALLBACK_CFG = {
+  EXCLUDED_COLS: [],
+  SHORT: {},
+  DUP_OK: 2,
+  DUP_RISK: 10,
+  REF_MODE: 'mediana',
+  PISO: {},
+  AUTO_NO_APLICA: [
+    {
+      id: 'sin_db',
+      cuando_cero: ['consultas_db', 'tiempo_db_total_s'],
+      metricas: [
+        'consultas_db',
+        'consultas_lectura',
+        'consultas_escritura',
+        'tiempo_db_total_s',
+        'tiempo_db_promedio_s',
+        'consulta_mas_lenta_s',
+        'consultas_duplicadas'
+      ],
+      motivo: 'Sin acceso a la BD'
+    }
+  ],
+  METRIC_SECTIONS: [
+    {
+      id: 'tiempos',
+      title: 'Métricas de tiempo',
+      default: true,
+      metricas: [
+        'duracion_setup',
+        'duracion_call',
+        'duracion_teardown'
+      ]
+    },
+    {
+      id: 'memoria',
+      title: 'Métricas de memoria',
+      metricas: [
+        'memoria_peak_mb',
+        'memoria_final_mb'
+      ]
+    },
+    {
+      id: 'base_datos',
+      title: 'Métricas de base de datos',
+      metricas: [
+        'consultas_db',
+        'consultas_lectura',
+        'consultas_escritura',
+        'tiempo_db_total_s',
+        'tiempo_db_promedio_s',
+        'consulta_mas_lenta_s',
+        'consultas_duplicadas'
+      ]
+    }
+  ],
+  COLOR: {
+    Ideal: [187, 247, 208],
+    'No aceptable': [254, 202, 202],
+    Saludable: [187, 247, 208],
+    Aceptable: [236, 252, 203],
+    'En riesgo': [254, 215, 170],
+    'Crítica': [254, 202, 202],
+    'Test fallando': [254, 202, 202],
+    'Test omitido': [229, 231, 235],
+    'Sin ejecuciones': [229, 231, 235]
+  },
+  SOLID: {
+    Saludable: '#16a34a',
+    Aceptable: '#84cc16',
+    'En riesgo': '#f59e0b',
+    'Crítica': '#dc2626',
+    'Test fallando': '#7f1d1d',
+    'Test omitido': '#9ca3af',
+    'Sin ejecuciones': '#9ca3af'
+  },
+  METODOLOGIA: [],
+  PDF_MAP: { '•': '-', '→': '->', '≥': '>=', '≤': '<=', '≠': '!=', '—': '-', '–': '-', '…': '...', '\u00a0': ' ' }
+};
+
+export let CFG = structuredClone(FALLBACK_CFG);
+
+export function setCFG(cfg = {}) {
+  const { RUTAS_DEFECTO: _ignoredRoutes, ...restCfg } = cfg || {};
+  CFG = {
+    ...FALLBACK_CFG,
+    ...restCfg,
+    REF_MODE: restCfg.REF_MODE === 'promedio' ? 'promedio' : FALLBACK_CFG.REF_MODE,
+    EXCLUDED_COLS: Array.isArray(restCfg.EXCLUDED_COLS) ? restCfg.EXCLUDED_COLS : FALLBACK_CFG.EXCLUDED_COLS,
+    SHORT: { ...FALLBACK_CFG.SHORT, ...(restCfg.SHORT || {}) },
+    PISO: { ...FALLBACK_CFG.PISO, ...(restCfg.PISO || {}) },
+    AUTO_NO_APLICA: Array.isArray(restCfg.AUTO_NO_APLICA) ? restCfg.AUTO_NO_APLICA : FALLBACK_CFG.AUTO_NO_APLICA,
+    METRIC_SECTIONS: Array.isArray(restCfg.METRIC_SECTIONS) && restCfg.METRIC_SECTIONS.length
+      ? restCfg.METRIC_SECTIONS
+      : FALLBACK_CFG.METRIC_SECTIONS,
+    COLOR: { ...FALLBACK_CFG.COLOR, ...(restCfg.COLOR || {}) },
+    SOLID: { ...FALLBACK_CFG.SOLID, ...(restCfg.SOLID || {}) },
+    PDF_MAP: { ...FALLBACK_CFG.PDF_MAP, ...(restCfg.PDF_MAP || {}) },
+    METODOLOGIA: Array.isArray(restCfg.METODOLOGIA) ? restCfg.METODOLOGIA : FALLBACK_CFG.METODOLOGIA
+  };
+}
+
+let lastConfigSnapshot = null;
+
+/** Lee config.json desde la raíz del proyecto sin depender de src/. */
+export async function readConfigJson() {
+  const url = new URL('../config.json', import.meta.url).href;
+  try {
+    const resp = await fetch(url, { cache: 'no-store' });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status} al cargar ${url}`);
+    const data = await resp.json();
+    lastConfigSnapshot = structuredClone(data);
+    return { ok: true, data, url };
+  } catch (e) {
+    return {
+      ok: false,
+      data: lastConfigSnapshot ? structuredClone(lastConfigSnapshot) : null,
+      error: e
+    };
+  }
+}
+
+/** Carga config.json e hidrata `CFG` en memoria. */
+export async function loadConfig() {
+  const res = await readConfigJson();
+  if (res.ok && res.data) {
+    setCFG(res.data);
+    return { ok: true, url: res.url, data: CFG };
+  }
+  console.warn('[config] No se pudo cargar config.json, usando valores por defecto:', res.error);
+  return { ok: false, error: res.error, data: CFG };
+}
+
+/** Escribe un objeto completo en config.json vía server.py. */
+export async function writeConfigJson(cfgData) {
+  const jsonText = JSON.stringify(cfgData, null, 2) + '\n';
+  try {
+    const resp = await fetch('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: jsonText
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+      return { ok: false, mode: 'error', error: data.error || `HTTP ${resp.status} al guardar config.json` };
+    }
+    lastConfigSnapshot = structuredClone(cfgData);
+    return { ok: true, mode: 'direct' };
+  } catch (e) {
+    return { ok: false, mode: 'error', error: e?.message || 'No se pudo conectar con server.py para guardar config.json.' };
+  }
+}
+
+/**
+ * Lee el config.json actual, aplica una transformación parcial sin perder el resto
+ * de las secciones, persiste el resultado y sincroniza `CFG`.
+ */
+export async function updateConfigJson(updater) {
+  const readRes = await readConfigJson();
+  const base = readRes.data || structuredClone(CFG);
+  const next = typeof updater === 'function' ? updater(structuredClone(base)) : { ...base, ...updater };
+  const writeRes = await writeConfigJson(next);
+  if (writeRes.ok) setCFG(next);
+  return { ...writeRes, config: next };
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 6 · Constantes y utilidades puras propias del proyecto QA
+ * ══════════════════════════════════════════════════════════════════════ */
+
+export const DUP = 'consultas_duplicadas';
+export const ABSOLUTE = new Set([DUP]);
+
+export const label = c => CFG.SHORT[c] || c.replace(/_/g, ' ');
+export const piso = c => CFG.PISO[c] || 0;
+export const estadoDe = s => (s >= 80 ? 'Saludable' : s >= 60 ? 'Aceptable' : s >= 40 ? 'En riesgo' : 'Crítica');
+
+export const isSkip = r => String(r?.resultado_final || '').trim().toUpperCase() === 'SKIPPED';
+export const isPass = r => String(r?.resultado_final || '').trim().toUpperCase() === 'PASSED';
+export const isFail = r => !isSkip(r) && !isPass(r);
+
+============================================================
+ARCHIVO: features/index.js
+============================================================
+// features/index.js — ÚNICO punto de salida de features/ hacia src/.
+
+export {
+  SKIP_DIRS,
+  normalizeRelPath,
+  cleanInputPath,
+  joinFsPath,
+  ServerDirHandle,
+  ServerFileHandle,
+  ensurePermission,
+  FALLBACK_CFG,
+  CFG,
+  setCFG,
+  loadConfig,
+  DUP,
+  ABSOLUTE,
+  label,
+  piso,
+  estadoDe,
+  isSkip,
+  isPass,
+  isFail
+} from './common.js';
+export {
+  PROJECT_ROUTE_INITIAL_STATE,
+  RUNNER_INITIAL_STATE,
+  WORKSPACE_INITIAL_STATE,
+  registerFeatureState,
+  getFeatureState,
+  setFeatureState,
+  defineInteraction,
+  isProjectRouteConnected,
+  getProjectRoutePath,
+  getProjectRouteFsPath,
+  getProjectRouteDirHandle,
+  getProjectRouteCsvFiles,
+  getProjectRouteMdFiles,
+  getProjectRoutePyFiles,
+  getProjectRoutePairs,
+  getProjectRouteActiveStory,
+  getProjectRouteActiveCsv,
+  getProjectRouteActiveMd,
+  getProjectRouteActivePy,
+  getProjectRouteCommits,
+  getProjectRouteGitBranch,
+  getProjectRouteGitBranches,
+  getProjectRouteFormats,
+  onProjectRouteAvailability
+} from './interactions.js';
+export {
+  CSV_FORMAT,
+  MD_FORMAT,
+  PY_FORMAT,
+  PROJECT_FORMATS,
+  ensureCsvIntegrity,
+  createProjectRoute,
+  getProjectRouteState,
+  getProjectPath,
+  getProjectDirHandle,
+  getProjectCsvFiles,
+  getProjectMdFiles,
+  getProjectPyFiles,
+  getProjectPairs,
+  getProjectActiveCsv,
+  getProjectActiveMd,
+  getProjectActivePy,
+  getProjectCommits,
+  getProjectGitBranch,
+  getProjectGitBranches,
+  getProjectFormats,
+  reloadProjectCommits,
+  syncActiveProjectStory,
+  resolveProjectRoute
+} from './project-route/project-route.js';
+export { createRunner } from './runner/runner.js';
+export {
+  createWorkspace,
+  getWorkspaceState,
+  locatePythonTest,
+  locateMdTestCase,
+  locateMdStoryHeader,
+  ensurePythonTestsIntegrity
+} from './workspace/workspace.js';
+
+============================================================
+ARCHIVO: features/interactions.js
+============================================================
+// features/interactions.js — Estado global e interacciones entre features (0 imports).
+
+export const PROJECT_ROUTE_INITIAL_STATE = Object.freeze({
+  connected: false,
+  path: '',
+  name: '',
+  dirHandle: null,
+  isServerHandle: false,
+  locked: false,
+  refreshing: false,
+  status: 'idle',
+  csvFiles: [],
+  mdFiles: [],
+  pyFiles: [],
+  pairs: [],
+  activeStoryKey: '',
+  activeCsvRoute: null,
+  activeMdRoute: null,
+  activePyRoute: null,
+  commits: [],
+  gitBranch: '',
+  gitBranches: [],
+  isGitRepo: false,
+  formats: null
+});
+
+export const RUNNER_INITIAL_STATE = Object.freeze({
+  open: false,
+  running: false,
+  serverAvailable: false,
+  recoverAvailable: false,
+  repo: '',
+  csvPath: '',
+  pyPath: '',
+  branch: '',
+  commitCount: 0,
+  status: 'idle'
+});
+
+export const WORKSPACE_INITIAL_STATE = Object.freeze({
+  docViewMode: 'vista',
+  codeMode: 'full',
+  mdMode: 'full',
+  projectConnected: false,
+  activeCodePath: '',
+  activeMdFile: '',
+  codeDirty: false,
+  mdDirty: false,
+  splitPct: 46,
+  status: 'idle'
+});
+
+const states = new Map([
+  ['projectRoute', { ...PROJECT_ROUTE_INITIAL_STATE }],
+  ['runner', { ...RUNNER_INITIAL_STATE }],
+  ['workspace', { ...WORKSPACE_INITIAL_STATE }]
+]);
+const controllers = new Map();
+const interactions = new Map();
+
+export const registerFeatureState = (name, init = {}) => {
+  if (name && !states.has(name)) states.set(name, { ...init });
+};
+
+export const getFeatureState = name => (states.has(name) ? { ...states.get(name) } : null);
+
+function runRule(rule, next, prev) {
+  if (rule.when && !rule.when(next, prev)) return;
+  const target = rule.target || null;
+  rule.effect({
+    sourceState: { ...next },
+    prevSourceState: { ...prev },
+    targetController: target ? controllers.get(target) || null : null,
+    setTargetState: patch => (target ? setFeatureState(target, patch) : null)
+  });
+}
+
+export function setFeatureState(name, patch = {}) {
+  const prev = states.get(name) || {};
+  const next = { ...prev, ...(typeof patch === 'function' ? patch(prev) : patch) };
+  if (Object.keys(next).every(k => Object.is(prev[k], next[k]))) return { ...next };
+
+  states.set(name, next);
+  for (const rule of interactions.values()) {
+    if (rule.source === name) runRule(rule, next, prev);
+  }
+  return { ...next };
+}
+
+export function bindFeatureController(name, controller) {
+  if (!name || !controller) return;
+  controllers.set(name, controller);
+  for (const rule of interactions.values()) {
+    if (rule.target === name && rule.runOnBind && states.has(rule.source)) {
+      const cur = states.get(rule.source);
+      runRule(rule, cur, cur);
+    }
+  }
+}
+
+export function unbindFeatureController(name, controller) {
+  if (controllers.get(name) === controller) controllers.delete(name);
+}
+
+export function defineInteraction({ id, source, target = null, when = null, effect, runOnBind = true }) {
+  const ruleId = id || `${source}->${target || 'any'}#${interactions.size + 1}`;
+  const rule = { id: ruleId, source, target, when, effect, runOnBind };
+  interactions.set(ruleId, rule);
+  if (runOnBind && states.has(source) && (!target || controllers.has(target))) {
+    const cur = states.get(source);
+    runRule(rule, cur, cur);
+  }
+  return () => interactions.delete(ruleId);
+}
+
+export const isProjectRouteConnected = (st = getFeatureState('projectRoute')) =>
+  Boolean(st?.connected && st?.dirHandle);
+
+export const getProjectRoutePath = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) ? String(st.path || '').trim() : '');
+
+export const getProjectRouteFsPath = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) && st?.isServerHandle ? String(st.path || '').trim() : '');
+
+export const getProjectRouteDirHandle = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) ? (st.dirHandle || null) : null);
+
+export const getProjectRouteCsvFiles = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) && Array.isArray(st.csvFiles) ? st.csvFiles : []);
+
+export const getProjectRouteMdFiles = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) && Array.isArray(st.mdFiles) ? st.mdFiles : []);
+
+export const getProjectRoutePyFiles = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) && Array.isArray(st.pyFiles) ? st.pyFiles : []);
+
+export const getProjectRoutePairs = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) && Array.isArray(st.pairs) ? st.pairs : []);
+
+export const getProjectRouteActiveStory = (st = getFeatureState('projectRoute')) => {
+  if (!isProjectRouteConnected(st) || !Array.isArray(st.pairs) || !st.pairs.length) return null;
+  return st.pairs.find(p => p.key === st.activeStoryKey) || null;
+};
+
+function resolveStoryFileRoute(st, ext, cachedKey) {
+  if (!isProjectRouteConnected(st)) return null;
+  if (st[cachedKey]) return st[cachedKey];
+  const story = getProjectRouteActiveStory(st);
+  if (!story) return null;
+  const raw = String(story[`${ext}Path`] || '').replace(/\\/g, '/').replace(/^\/+|^\.\//g, '').trim();
+  const ok = story[`${ext}Status`] === 'ok' && Boolean(raw);
+  return {
+    storyKey: story.key || '',
+    ext,
+    path: ok ? raw : '',
+    rawPath: raw,
+    name: ok ? (story[`${ext}Name`] || '') : '',
+    handle: ok ? (story[`${ext}Handle`] || null) : null,
+    status: story[`${ext}Status`] || 'missing',
+    reason: story[`${ext}Reason`] || `Sin archivo .${ext}`
+  };
+}
+
+export const getProjectRouteActiveCsv = (st = getFeatureState('projectRoute')) =>
+  resolveStoryFileRoute(st, 'csv', 'activeCsvRoute');
+
+export const getProjectRouteActiveMd = (st = getFeatureState('projectRoute')) =>
+  resolveStoryFileRoute(st, 'md', 'activeMdRoute');
+
+export const getProjectRouteActivePy = (st = getFeatureState('projectRoute')) =>
+  resolveStoryFileRoute(st, 'py', 'activePyRoute');
+
+export const getProjectRouteCommits = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) && Array.isArray(st.commits) ? st.commits : []);
+
+export const getProjectRouteGitBranch = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) ? String(st.gitBranch || '').trim() : '');
+
+export const getProjectRouteGitBranches = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) && Array.isArray(st.gitBranches) ? st.gitBranches : []);
+
+export const getProjectRouteFormats = (st = getFeatureState('projectRoute')) =>
+  (st?.formats || null);
+
+export function onProjectRouteAvailability(targetFeature, { id = '', onLoaded, onUnloaded, runOnBind = true } = {}) {
+  return defineInteraction({
+    id: id || `projectRoute:availability->${targetFeature}`,
+    source: 'projectRoute',
+    target: targetFeature,
+    runOnBind,
+    when: (next, prev) => {
+      const a = isProjectRouteConnected(next), b = isProjectRouteConnected(prev);
+      return a !== b || (a && next.path !== prev.path);
+    },
+    effect: ctx => (isProjectRouteConnected(ctx.sourceState) ? onLoaded?.(ctx) : onUnloaded?.(ctx))
+  });
+}
+
+function syncRunnerFromProjectRoute({ sourceState, setTargetState, targetController }) {
+  const connected = isProjectRouteConnected(sourceState);
+  const repo = connected ? getProjectRouteFsPath(sourceState) : '';
+  const csvRoute = connected ? getProjectRouteActiveCsv(sourceState) : null;
+  const pyRoute = connected ? getProjectRouteActivePy(sourceState) : null;
+  const commits = connected ? getProjectRouteCommits(sourceState) : [];
+  const gitBranch = connected ? getProjectRouteGitBranch(sourceState) : '';
+
+  setTargetState({
+    repo,
+    csvPath: csvRoute?.status === 'ok' ? csvRoute.path : '',
+    pyPath: pyRoute?.status === 'ok' ? pyRoute.path : '',
+    branch: gitBranch,
+    commitCount: commits.length
+  });
+  targetController?.setProjectContext?.({ repo, csvRoute, pyRoute, commits, gitBranch });
+}
+
+function sameFileRoute(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.storyKey === b.storyKey
+    && a.path === b.path
+    && a.rawPath === b.rawPath
+    && a.status === b.status
+    && a.handle === b.handle
+    && a.reason === b.reason;
+}
+
+defineInteraction({
+  id: 'projectRoute:syncContext->runner',
+  source: 'projectRoute',
+  target: 'runner',
+  when: (next, prev) => {
+    if (next === prev) return true;
+    const connA = isProjectRouteConnected(next);
+    const connB = isProjectRouteConnected(prev);
+    if (connA !== connB) return true;
+    if (!connA) return false;
+    return getProjectRouteFsPath(next) !== getProjectRouteFsPath(prev)
+      || !sameFileRoute(getProjectRouteActiveCsv(next), getProjectRouteActiveCsv(prev))
+      || !sameFileRoute(getProjectRouteActivePy(next), getProjectRouteActivePy(prev))
+      || next.commits !== prev.commits
+      || next.gitBranch !== prev.gitBranch;
+  },
+  effect: syncRunnerFromProjectRoute
+});
+
+defineInteraction({
+  id: 'runner:syncBranch->projectRoute',
+  source: 'runner',
+  target: 'projectRoute',
+  runOnBind: false,
+  when: (next, prev) => {
+    const b = String(next?.branch || '').trim();
+    const pb = String(prev?.branch || '').trim();
+    return Boolean(b && b !== pb && b !== getProjectRouteGitBranch());
+  },
+  effect: ({ sourceState, targetController }) => {
+    targetController?.loadGitCommits?.(sourceState.branch);
+  }
+});
+
+onProjectRouteAvailability('workspace', {
+  id: 'projectRoute:syncDir->workspace',
+  onLoaded: ({ sourceState, setTargetState, targetController }) => {
+    setTargetState({ projectConnected: true });
+    targetController?.setProjectDir?.(sourceState.dirHandle, sourceState.path);
+    targetController?.setActivePyRoute?.(getProjectRouteActivePy(sourceState));
+  },
+  onUnloaded: ({ setTargetState, targetController }) => {
+    setTargetState({
+      projectConnected: false,
+      activeCodePath: '',
+      activeMdFile: '',
+      codeDirty: false,
+      mdDirty: false,
+      status: 'idle'
+    });
+    targetController?.setProjectDir?.(null, '');
+  }
+});
+
+defineInteraction({
+  id: 'projectRoute:syncActivePy->workspace',
+  source: 'projectRoute',
+  target: 'workspace',
+  when: (next, prev) => {
+    const a = getProjectRouteActivePy(next);
+    if (next === prev) return Boolean(a);
+    const b = getProjectRouteActivePy(prev);
+    if (!a && !b) return false;
+    if (!a || !b) return true;
+    return a.storyKey !== b.storyKey
+      || a.path !== b.path
+      || a.rawPath !== b.rawPath
+      || a.status !== b.status
+      || a.handle !== b.handle
+      || a.reason !== b.reason;
+  },
+  effect: ({ sourceState, targetController }) => {
+    targetController?.setActivePyRoute?.(getProjectRouteActivePy(sourceState));
+  }
+});
+
+============================================================
+ARCHIVO: features/project-route/project-route.css
+============================================================
+/* features/project-route/project-route.css — <qa-project-route> (default / light / dark) */
+
+:host {
+  display: block; width: 100%;
+  --_mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --_pr-pri: #555; --_pr-sec: inherit; --_pr-txt: inherit; --_pr-mut: #666;
+  --_pr-card-bg: #fff; --_pr-bd: #999; --_pr-box-bd: #ccc; --_pr-n300: #999;
+  --_pr-rad: 4px; --_pr-box-r: 4px; --_pr-bar-r: 3px;
+  --_pr-box-bg: #fafafa; --_pr-box-connected-bg: #fafafa; --_pr-box-connected-bd: #ccc;
+  --_pr-input-bg: #fff; --_pr-focus-bd: #999; --_pr-focus-ring: transparent;
+  --_pr-select-bg: #e5e5e5; --_pr-select-hover-bg: #e5e5e5;
+  --_pr-tr: none;
+}
+:host([hidden]), :host(.hidden) { display: none !important; }
+
+:host([theme]:not([theme="default"])) {
+  --_pr-rad: var(--rad, 0.5rem); --_pr-box-r: 0.45rem; --_pr-bar-r: 0.375rem;
+  --_pr-box-bd: var(--pr-border, var(--_pr-bd)); --_pr-focus-bd: var(--pr-pri, var(--_pr-pri));
+  --_pr-tr: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+:host([theme="light"]) {
+  --_pr-pri: var(--pri, #2563eb); --_pr-sec: var(--sec, #4b5563); --_pr-txt: var(--txt, #1f2937); --_pr-mut: var(--mut, #6b7280);
+  --_pr-card-bg: var(--card, #fff); --_pr-bd: var(--bd, #e5e7eb); --_pr-n300: var(--n-300, #d1d5db);
+  --_pr-box-bg: #f9fafb; --_pr-box-connected-bg: #f9fafb; --_pr-box-connected-bd: var(--bd, #e5e7eb);
+  --_pr-input-bg: #fff; --_pr-focus-ring: rgba(37, 99, 235, .16);
+  --_pr-select-bg: #f3f4f6; --_pr-select-hover-bg: var(--n-200, #e5e7eb);
+}
+:host([theme="dark"]) {
+  --_pr-pri: #3b82f6; --_pr-sec: #cbd5e1; --_pr-txt: #f3f4f6; --_pr-mut: #9ca3af;
+  --_pr-card-bg: #1e1e1e; --_pr-bd: #334155; --_pr-n300: #475569;
+  --_pr-box-bg: #252526; --_pr-box-connected-bg: #252526; --_pr-box-connected-bd: #334155;
+  --_pr-input-bg: #18181b; --_pr-focus-ring: rgba(59, 130, 246, .24);
+  --_pr-select-bg: #2d2d30; --_pr-select-hover-bg: #3c3c3c;
+}
+
+* { box-sizing: border-box; }
+.hidden { display: none !important; }
+.pr-panel { background: var(--pr-bg, var(--_pr-card-bg)); color: var(--pr-color, var(--_pr-txt)); border: 1px solid var(--pr-border, var(--_pr-bd)); border-radius: var(--pr-radius, var(--_pr-rad)); padding: 0.85rem 1rem; margin-bottom: 1rem; }
+.pr-box { border: 1px solid var(--_pr-box-bd); border-radius: var(--_pr-box-r); padding: 0.75rem 0.85rem; background: var(--pr-box-bg, var(--_pr-box-bg)); display: flex; flex-direction: column; gap: 0.65rem; transition: var(--_pr-tr); }
+.pr-box.connected { border-color: var(--pr-connected-border, var(--_pr-box-connected-bd)); background: var(--pr-connected-bg, var(--_pr-box-connected-bg)); }
+
+.pr-bar-row { display: flex; align-items: stretch; gap: 0.5rem; flex-wrap: wrap; }
+
+.pr-git-meta {
+  display: inline-flex;
+  align-items: center;
+  background: var(--pr-input-bg, var(--_pr-input-bg));
+  border: 1px solid var(--_pr-n300);
+  border-radius: var(--_pr-bar-r);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.pr-git-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0 0.55rem;
+  height: 100%;
+  font-size: 0.78rem;
+  color: var(--_pr-sec);
+  white-space: nowrap;
+}
+.pr-git-seg + .pr-git-seg {
+  border-left: 1px solid var(--pr-border, var(--_pr-bd));
+}
+.pr-git-seg b {
+  font-size: 0.82rem;
+  color: var(--pr-color, var(--_pr-txt));
+}
+.pr-git-lbl {
+  font-size: 0.72rem;
+  color: var(--_pr-mut);
+}
+.pr-git-hash {
+  font-family: var(--pr-mono, var(--_mono));
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--pr-color, var(--_pr-txt));
+}
+.pr-copy-btn {
+  --btn-pad: 0.16rem 0.34rem;
+  --btn-font-size: 0.78rem;
+}
+
+.pr-path-bar { flex: 1 1 360px; min-width: 240px; display: flex; align-items: stretch; background: var(--pr-input-bg, var(--_pr-input-bg)); border: 1px solid var(--_pr-n300); border-radius: var(--_pr-bar-r); overflow: hidden; transition: var(--_pr-tr); }
+.pr-path-bar:focus-within:not(.locked) { border-color: var(--_pr-focus-bd); box-shadow: 0 0 0 2px var(--_pr-focus-ring); }
+
+.pr-path-input { flex: 1 1 auto; min-width: 0; border: 0; outline: 0; background: transparent; padding: 0.44rem 0.7rem; font-family: var(--pr-mono, var(--_mono)); font-size: 0.82rem; color: var(--pr-color, var(--_pr-txt)); }
+:host([theme]:not([theme="default"])) .pr-path-input::placeholder { color: var(--_pr-mut); font-family: system-ui, sans-serif; }
+.pr-path-bar.locked .pr-path-input { color: var(--_pr-sec); cursor: default; }
+
+.pr-select-btn {
+  --btn-bg: var(--_pr-select-bg); --btn-hover-bg: var(--_pr-select-hover-bg); --btn-color: var(--pr-color, var(--_pr-txt));
+  --btn-radius: 0; --btn-border: transparent; --btn-pad: 0.44rem 0.82rem;
+  border-left: 1px solid var(--_pr-n300);
+}
+.pr-path-bar.locked .pr-select-btn { border-left-color: var(--pr-border, var(--_pr-bd)); }
+
+/* === SELECTOR DE HISTORIAS + RUTAS INDIVIDUALES (.csv / .md / .py) === */
+.pr-story-bar {
+  display: grid;
+  grid-template-columns: minmax(290px, 380px) minmax(0, 1fr);
+  gap: 0.55rem;
+  align-items: center;
+  padding-top: 0.6rem;
+  border-top: 1px dashed var(--_pr-n300);
+}
+.pr-story-col {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+.pr-story-lbl {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--_pr-sec);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+.pr-story-selector {
+  flex: 1 1 auto;
+  min-width: 0;
+  --sel-gap: 0.32rem;
+}
+
+.pr-files-col {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem;
+  align-items: center;
+  min-width: 0;
+}
+.pr-file-row {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+}
+.pr-ext-tag {
+  flex: 0 0 auto;
+  text-align: center;
+  font-family: var(--pr-mono, var(--_mono));
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--_pr-sec);
+  background: var(--_pr-select-bg);
+  border: 1px solid var(--_pr-n300);
+  border-radius: var(--_pr-bar-r);
+  padding: 0.28rem 0.38rem;
+  user-select: none;
+}
+.pr-file-selector {
+  flex: 1 1 0;
+  min-width: 0;
+  --sel-font-family: var(--pr-mono, var(--_mono));
+  --sel-font-size: 0.76rem;
+  --sel-font-weight: 400;
+}
+.pr-file-ind {
+  flex: 0 0 auto;
+  user-select: none;
+  --badge-pad: 0.18rem 0.45rem;
+  --badge-font-size: 0.7rem;
+}
+
+@media (max-width: 1050px) {
+  .pr-story-bar {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 740px) {
+  .pr-files-col {
+    grid-template-columns: 1fr;
+  }
+}
