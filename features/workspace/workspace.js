@@ -1360,6 +1360,7 @@ const TEST_STEP_FIELD_PHASES = Object.freeze({
 const STEP_LINE_RE = /^[ \t]*(?:•|[-*])[ \t]+(.*)$/;
 const NON_CODE_PLACEHOLDER_RE = /^(?:pass|\.\.\.|pytest\.skip\(\s*(?:reason\s*=\s*)?["']pendiente[^"']*["']\s*\))$/i;
 const SIBLING_CLAUSE_RE = /^(?:except\b|else\s*:|elif\b|finally\s*:)/;
+const CLOSING_ONLY_RE = /^[)\]},;]+$/;
 
 function isSingleCharDivider(text) {
   const compact = String(text || '').replace(/\s+/g, '');
@@ -1416,13 +1417,14 @@ function collectTestFunctionLines(pyContent, range) {
   for (let k = bodyStart; k <= endLine; k++) {
     const line = lines[k];
     const inTripleBefore = Boolean(lex.tripleQuote);
+    const inStringBefore = Boolean(lex.tripleQuote || lex.singleQuote);
     const inContBefore = Boolean(
-      lex.tripleQuote || lex.singleQuote || lex.bracketDepth > 0 || lex.lineContinuation
+      inStringBefore || lex.bracketDepth > 0 || lex.lineContinuation
     );
     const trimmed = line.trim();
     const ind = indentLen(line);
 
-    if (!inContBefore && trimmed) {
+    if (!inStringBefore && trimmed) {
       if (trimmed.startsWith('#')) {
         let phase = 'other';
         for (let s = phaseStack.length - 1; s >= 0; s--) {
@@ -1430,6 +1432,9 @@ function collectTestFunctionLines(pyContent, range) {
             phase = phaseStack[s].phase;
             break;
           }
+        }
+        if (phase === 'other' && inContBefore && phaseStack.length) {
+          phase = phaseStack[phaseStack.length - 1].phase;
         }
         const rawComment = trimmed.replace(/^#+\s*/, '');
         comments.push({
@@ -1441,7 +1446,7 @@ function collectTestFunctionLines(pyContent, range) {
           used: false
         });
         lineMeta.set(k, { kind: 'comment', indent: ind, code: '' });
-      } else {
+      } else if (!inContBefore) {
         while (phaseStack.length && ind <= phaseStack[phaseStack.length - 1].indent) {
           phaseStack.pop();
         }
@@ -1450,9 +1455,10 @@ function collectTestFunctionLines(pyContent, range) {
         else if (PHASE_CALL_RE.test(code)) phaseStack.push({ phase: 'call', indent: ind });
         else if (PHASE_TEARDOWN_RE.test(code)) phaseStack.push({ phase: 'teardown', indent: ind });
         lineMeta.set(k, { kind: 'code', indent: ind, code });
+      } else {
+        const { code } = splitTrailingPyComment(trimmed);
+        lineMeta.set(k, { kind: 'continuation', indent: ind, code });
       }
-    } else if (inContBefore && !inTripleBefore && trimmed) {
-      lineMeta.set(k, { kind: 'continuation', indent: ind, code: trimmed });
     } else if (inTripleBefore) {
       lineMeta.set(k, { kind: 'string', indent: ind, code: trimmed });
     }
@@ -1477,17 +1483,18 @@ function commentHasCodeBelow(info, comment, stepCommentLines) {
       continue;
     }
 
-    if (meta.kind !== 'code') continue;
+    if (meta.kind !== 'code' && meta.kind !== 'continuation') continue;
 
     if (meta.indent < comment.indent) break;
     if (enteredWrapperIndent !== null && meta.indent <= enteredWrapperIndent) break;
 
     const code = meta.code;
     if (!code) continue;
+    if (meta.kind === 'continuation' && CLOSING_ONLY_RE.test(code)) break;
     if (meta.indent === comment.indent && SIBLING_CLAUSE_RE.test(code)) break;
     if (NON_CODE_PLACEHOLDER_RE.test(code)) continue;
 
-    if (isPhaseWrapperHeader(code)) {
+    if (meta.kind === 'code' && isPhaseWrapperHeader(code)) {
       if (enteredWrapperIndent !== null && meta.indent <= enteredWrapperIndent) break;
       if (enteredWrapperIndent === null) enteredWrapperIndent = meta.indent;
       continue;
