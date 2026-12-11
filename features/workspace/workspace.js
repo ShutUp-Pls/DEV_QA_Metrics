@@ -1361,6 +1361,12 @@ const STEP_LINE_RE = /^[ \t]*(?:•|[-*])[ \t]+(.*)$/;
 const NON_CODE_PLACEHOLDER_RE = /^(?:pass|\.\.\.|pytest\.skip\(\s*(?:reason\s*=\s*)?["']pendiente[^"']*["']\s*\))$/i;
 const SIBLING_CLAUSE_RE = /^(?:except\b|else\s*:|elif\b|finally\s*:)/;
 
+function isSingleCharDivider(text) {
+  const compact = String(text || '').replace(/\s+/g, '');
+  if (!compact) return true;
+  return new Set([...compact]).size === 1;
+}
+
 function normalizeStepText(raw) {
   return String(raw || '')
     .replace(/\r\n/g, '\n')
@@ -1526,6 +1532,10 @@ export function verifyTestStepsInPython(fields = [], pyContent = '', range = nul
       }
       const text = m[1].trim();
       if (!text) continue;
+      if (isSingleCharDivider(text)) {
+        entries.push({ isStep: false, text });
+        continue;
+      }
       const step = {
         isStep: true,
         fieldId: f.id,
