@@ -2711,7 +2711,13 @@ export function asegurarIntegridadMd(rawMd, registry = state.registry) {
   const ensureAcInMap = acNum => {
     if (!Number.isInteger(acNum) || acNum < 1) return null;
     if (!acMap.has(acNum)) {
-      acMap.set(acNum, { num: acNum, name: '', description: '', tests: [] });
+      const regAc = registry?.acs?.get(acNum);
+      acMap.set(acNum, {
+        num: acNum,
+        name: regAc?.name || '',
+        description: regAc?.description || '',
+        tests: []
+      });
     }
     return acMap.get(acNum);
   };
@@ -3177,7 +3183,7 @@ export function buildNewStorySpec({
   const cleanName = sanitizeStoryName(storyName);
   const mdSlug = slugifyStoryName(cleanName, '-');
   const pySlug = slugifyStoryName(cleanName, '_');
-  const csvFileName = mdSlug ? `us-${usNumPad}-${mdSlug}.csv` : '';
+  const csvFileName = validNum ? `1-us-${usNumPad}.csv` : '';
   const mdFileName = mdSlug ? `us-${usNumPad}-${mdSlug}.md` : '';
   const pyFileName = pySlug ? `test_${pySlug}.py` : '';
 

@@ -379,12 +379,14 @@ function inspectDefHeader(lines, defLine, endLine) {
 }
 
 const PHASE_SETUP_RE = /^(?:async\s+)?with\b[^\n#]*\bfases\.setup\s*\(/;
-const PHASE_CALL_RE = /^(?:async\s+)?with\b[^\n#]*\bfases\.call\s*\(/;
+const PHASE_EJECUCION_RE = /^(?:async\s+)?with\b[^\n#]*\bfases\.ejecucion\s*\(/;
+const PHASE_VERIFICACION_RE = /^(?:async\s+)?with\b[^\n#]*\bfases\.verificacion\s*\(/;
+const PHASE_CALL_LEGACY_RE = /^(?:async\s+)?with\b[^\n#]*\bfases\.call\s*\(/;
 const PHASE_TEARDOWN_RE = /^(?:async\s+)?with\b[^\n#]*\bfases\.teardown\s*\(/;
 const TRY_STMT_RE = /^try\s*:/;
 const TRY_CLAUSE_RE = /^(?:except\b|else\s*:)/;
 const FINALLY_STMT_RE = /^finally\s*:/;
-const DEFAULT_CALL_SKIP = 'pytest.skip("Pendiente de implementación")';
+const DEFAULT_EJECUCION_SKIP = 'pytest.skip("Pendiente de implementación")';
 
 function buildDefaultTestPhasesLines(ind1Len) {
   const ind1 = ' '.repeat(ind1Len);
@@ -395,12 +397,22 @@ function buildDefaultTestPhasesLines(ind1Len) {
     `${ind2}pass`,
     '',
     `${ind1}try:`,
-    `${ind2}with fases.call():`,
-    `${ind3}${DEFAULT_CALL_SKIP}`,
+    `${ind2}with fases.ejecucion():`,
+    `${ind3}${DEFAULT_EJECUCION_SKIP}`,
+    '',
+    `${ind2}with fases.verificacion():`,
+    `${ind3}pass`,
     `${ind1}finally:`,
     `${ind2}with fases.teardown():`,
     `${ind3}pass`
   ];
+}
+
+function migrateLegacyCallBlockLines(rawBlockLines) {
+  if (!rawBlockLines.length) return rawBlockLines;
+  const copy = [...rawBlockLines];
+  copy[0] = copy[0].replace(/\bfases\.call(\s*\()/, 'fases.ejecucion$1');
+  return copy;
 }
 
 function findDefParamBounds(lines, defLine, headerEnd) {
@@ -765,7 +777,9 @@ function scanTopLevelBlocks(lines, startIdx, endIdx, baseIndent) {
     else if (TRY_STMT_RE.test(code)) kind = 'try';
     else if (TRY_CLAUSE_RE.test(code)) kind = 'try-clause';
     else if (FINALLY_STMT_RE.test(code)) kind = 'finally';
-    else if (PHASE_CALL_RE.test(code)) kind = 'call';
+    else if (PHASE_EJECUCION_RE.test(code)) kind = 'ejecucion';
+    else if (PHASE_VERIFICACION_RE.test(code)) kind = 'verificacion';
+    else if (PHASE_CALL_LEGACY_RE.test(code)) kind = 'call-legacy';
     else if (PHASE_TEARDOWN_RE.test(code)) kind = 'teardown';
 
     if (kind !== 'other') {
@@ -879,7 +893,23 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
     if (j < blocks.length && blocks[j].kind === 'finally') {
       finallyBlock = blocks[j];
     }
-    const callBlock = findChildPhaseBlock(lines, tryBlock.headerEnd + 1, tryBlock.end, tryBlock.indent, PHASE_CALL_RE);
+    const ejecucionBlock = findChildPhaseBlock(
+      lines,
+      tryBlock.headerEnd + 1,
+      tryBlock.end,
+      tryBlock.indent,
+      PHASE_EJECUCION_RE
+    );
+    const verificacionBlock = findChildPhaseBlock(
+      lines,
+      tryBlock.headerEnd + 1,
+      tryBlock.end,
+      tryBlock.indent,
+      PHASE_VERIFICACION_RE
+    );
+    const legacyCallBlock = !ejecucionBlock
+      ? findChildPhaseBlock(lines, tryBlock.headerEnd + 1, tryBlock.end, tryBlock.indent, PHASE_CALL_LEGACY_RE)
+      : null;
     const teardownBlock = finallyBlock
       ? findChildPhaseBlock(lines, finallyBlock.headerEnd + 1, finallyBlock.end, finallyBlock.indent, PHASE_TEARDOWN_RE)
       : null;
@@ -888,20 +918,24 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
       clausesEnd,
       finallyBlock,
       groupEnd: finallyBlock ? finallyBlock.end : clausesEnd,
-      callBlock,
+      ejecucionBlock,
+      verificacionBlock,
+      legacyCallBlock,
       teardownBlock
     });
   }
 
   const setupBlock = blocks.find(b => b.kind === 'setup') || null;
-  const primaryTry = tryGroups.find(g => g.callBlock && g.teardownBlock)
-    || tryGroups.find(g => g.callBlock || g.finallyBlock)
+  const primaryTry = tryGroups.find(g => g.ejecucionBlock && g.verificacionBlock && g.teardownBlock)
+    || tryGroups.find(g => (g.ejecucionBlock || g.verificacionBlock || g.legacyCallBlock) && g.teardownBlock)
+    || tryGroups.find(g => g.ejecucionBlock || g.verificacionBlock || g.legacyCallBlock || g.finallyBlock)
     || tryGroups[0]
     || null;
 
   const isAlreadyValid = Boolean(
     setupBlock?.hasColon && setupBlock.hasStmt &&
-    primaryTry?.callBlock?.hasColon && primaryTry.callBlock.hasStmt &&
+    primaryTry?.ejecucionBlock?.hasColon && primaryTry.ejecucionBlock.hasStmt &&
+    primaryTry?.verificacionBlock?.hasColon && primaryTry.verificacionBlock.hasStmt &&
     primaryTry.finallyBlock &&
     primaryTry.teardownBlock?.hasColon && primaryTry.teardownBlock.hasStmt
   );
@@ -913,11 +947,21 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
   const newSection = [];
 
   if (primaryTry) {
-    const { tryBlock, clausesEnd, finallyBlock, groupEnd, callBlock, teardownBlock } = primaryTry;
+    const {
+      tryBlock,
+      clausesEnd,
+      finallyBlock,
+      groupEnd,
+      ejecucionBlock,
+      verificacionBlock,
+      legacyCallBlock,
+      teardownBlock
+    } = primaryTry;
     const tryIndLen = tryBlock.indent;
     const tryInd = ' '.repeat(tryIndLen);
     const tryInd2 = ' '.repeat(tryIndLen + 4);
     const tryInd3 = ' '.repeat(tryIndLen + 8);
+    const consumedTrailing = [];
 
     // 2a) Región previa al try (setup obligatorio)
     if (setupBlock && setupBlock.end < tryBlock.start) {
@@ -969,28 +1013,120 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
     }
 
     newSection.push(...lines.slice(tryBlock.start, tryBlock.headerEnd + 1));
-    const innerTryLines = tryEndEff > tryBlock.headerEnd
-      ? lines.slice(tryBlock.headerEnd + 1, tryEndEff + 1)
-      : [];
+    const ejInTry = ejecucionBlock && ejecucionBlock.end <= tryEndEff ? ejecucionBlock : null;
+    const legInTry = !ejInTry && legacyCallBlock && legacyCallBlock.end <= tryEndEff ? legacyCallBlock : null;
+    const effEj = ejInTry || legInTry;
+    const verInTry = verificacionBlock && verificacionBlock.end <= tryEndEff ? verificacionBlock : null;
 
-    if (callBlock && callBlock.end <= tryEndEff) {
-      if (callBlock.start > tryBlock.headerEnd + 1) {
-        newSection.push(...lines.slice(tryBlock.headerEnd + 1, callBlock.start));
+    const standaloneEj = !effEj
+      ? (blocks.find(b => (b.kind === 'ejecucion' || b.kind === 'call-legacy') && b.start > groupEnd) || null)
+      : null;
+    const standaloneVer = !verInTry
+      ? (blocks.find(b => b.kind === 'verificacion' && b.start > groupEnd) || null)
+      : null;
+
+    const formatEj = (blk, targetIndent, isLegacy) => {
+      if (!blk.hasStmt) needsPytestImport = true;
+      const raw = lines.slice(blk.start, blk.end + 1);
+      return fixPhaseBlockLines(isLegacy ? migrateLegacyCallBlockLines(raw) : raw, targetIndent, DEFAULT_EJECUCION_SKIP);
+    };
+
+    if (effEj && verInTry) {
+      const ordered = effEj.start <= verInTry.start
+        ? [{ blk: effEj, role: 'ej' }, { blk: verInTry, role: 'ver' }]
+        : [{ blk: verInTry, role: 'ver' }, { blk: effEj, role: 'ej' }];
+      if (ordered[0].blk.start > tryBlock.headerEnd + 1) {
+        newSection.push(...lines.slice(tryBlock.headerEnd + 1, ordered[0].blk.start));
       }
-      const callRaw = lines.slice(callBlock.start, callBlock.end + 1);
-      if (!callBlock.hasStmt) needsPytestImport = true;
-      newSection.push(...fixPhaseBlockLines(callRaw, callBlock.indent, DEFAULT_CALL_SKIP));
-      if (callBlock.end < tryEndEff) {
-        newSection.push(...lines.slice(callBlock.end + 1, tryEndEff + 1));
+      newSection.push(
+        ...(ordered[0].role === 'ej'
+          ? formatEj(effEj, effEj.indent, effEj === legInTry)
+          : fixPhaseBlockLines(lines.slice(verInTry.start, verInTry.end + 1), verInTry.indent, 'pass'))
+      );
+      if (ordered[1].blk.start > ordered[0].blk.end + 1) {
+        newSection.push(...lines.slice(ordered[0].blk.end + 1, ordered[1].blk.start));
+      } else {
+        newSection.push('');
+      }
+      newSection.push(
+        ...(ordered[1].role === 'ej'
+          ? formatEj(effEj, effEj.indent, effEj === legInTry)
+          : fixPhaseBlockLines(lines.slice(verInTry.start, verInTry.end + 1), verInTry.indent, 'pass'))
+      );
+      if (ordered[1].blk.end < tryEndEff) {
+        newSection.push(...lines.slice(ordered[1].blk.end + 1, tryEndEff + 1));
+      }
+    } else if (effEj) {
+      if (effEj.start > tryBlock.headerEnd + 1) {
+        newSection.push(...lines.slice(tryBlock.headerEnd + 1, effEj.start));
+      }
+      newSection.push(...formatEj(effEj, effEj.indent, effEj === legInTry));
+      const afterEj = effEj.end < tryEndEff ? lines.slice(effEj.end + 1, tryEndEff + 1) : [];
+      const trimmedAfterEj = trimBlankEdgeLines(afterEj);
+      if (standaloneVer) {
+        consumedTrailing.push(standaloneVer);
+        if (trimmedAfterEj.length) newSection.push(...afterEj);
+        else newSection.push('');
+        newSection.push(...fixPhaseBlockLines(
+          lines.slice(standaloneVer.start, standaloneVer.end + 1),
+          tryIndLen + 4,
+          'pass'
+        ));
+      } else if (hasExecutableCode(trimmedAfterEj)) {
+        newSection.push('', `${tryInd2}with fases.verificacion():`, ...reindentBlock(trimmedAfterEj, tryIndLen + 8));
+      } else {
+        newSection.push('', `${tryInd2}with fases.verificacion():`);
+        if (trimmedAfterEj.length) newSection.push(...reindentBlock(trimmedAfterEj, tryIndLen + 8));
+        newSection.push(`${tryInd3}pass`);
+      }
+    } else if (verInTry) {
+      const beforeVer = verInTry.start > tryBlock.headerEnd + 1
+        ? lines.slice(tryBlock.headerEnd + 1, verInTry.start)
+        : [];
+      const trimmedBeforeVer = trimBlankEdgeLines(beforeVer);
+      if (standaloneEj) {
+        consumedTrailing.push(standaloneEj);
+        if (trimmedBeforeVer.length) newSection.push(...beforeVer);
+        newSection.push(...formatEj(standaloneEj, tryIndLen + 4, standaloneEj.kind === 'call-legacy'), '');
+      } else if (hasExecutableCode(trimmedBeforeVer)) {
+        newSection.push(`${tryInd2}with fases.ejecucion():`, ...reindentBlock(trimmedBeforeVer, tryIndLen + 8), '');
+      } else {
+        newSection.push(`${tryInd2}with fases.ejecucion():`);
+        if (trimmedBeforeVer.length) newSection.push(...reindentBlock(trimmedBeforeVer, tryIndLen + 8));
+        newSection.push(`${tryInd3}${DEFAULT_EJECUCION_SKIP}`, '');
+        needsPytestImport = true;
+      }
+      newSection.push(...fixPhaseBlockLines(
+        lines.slice(verInTry.start, verInTry.end + 1),
+        verInTry.indent,
+        'pass'
+      ));
+      if (verInTry.end < tryEndEff) {
+        newSection.push(...lines.slice(verInTry.end + 1, tryEndEff + 1));
       }
     } else {
+      const innerTryLines = tryEndEff > tryBlock.headerEnd
+        ? lines.slice(tryBlock.headerEnd + 1, tryEndEff + 1)
+        : [];
       const trimmedTry = trimBlankEdgeLines(innerTryLines);
-      if (hasExecutableCode(trimmedTry)) {
-        newSection.push(`${tryInd2}with fases.call():`);
-        newSection.push(...reindentBlock(trimmedTry, tryIndLen + 8));
+      if (standaloneEj) {
+        consumedTrailing.push(standaloneEj);
+        newSection.push(...formatEj(standaloneEj, tryIndLen + 4, standaloneEj.kind === 'call-legacy'));
+      } else if (hasExecutableCode(trimmedTry)) {
+        newSection.push(`${tryInd2}with fases.ejecucion():`, ...reindentBlock(trimmedTry, tryIndLen + 8));
       } else {
-        newSection.push(`${tryInd2}with fases.call():`, `${tryInd3}${DEFAULT_CALL_SKIP}`);
+        newSection.push(`${tryInd2}with fases.ejecucion():`, `${tryInd3}${DEFAULT_EJECUCION_SKIP}`);
         needsPytestImport = true;
+      }
+      if (standaloneVer) {
+        consumedTrailing.push(standaloneVer);
+        newSection.push('', ...fixPhaseBlockLines(
+          lines.slice(standaloneVer.start, standaloneVer.end + 1),
+          tryIndLen + 4,
+          'pass'
+        ));
+      } else {
+        newSection.push('', `${tryInd2}with fases.verificacion():`, `${tryInd3}pass`);
       }
     }
 
@@ -1000,7 +1136,6 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
     }
 
     // 2d) Bloque finally + with fases.teardown()
-    let consumedTrailing = null;
     if (finallyBlock) {
       newSection.push(...lines.slice(finallyBlock.start, finallyBlock.headerEnd + 1));
       if (teardownBlock) {
@@ -1029,7 +1164,7 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
       if (extractedTeardownLines) {
         newSection.push(`${tryInd}finally:`, ...extractedTeardownLines);
       } else if (standaloneTeardown) {
-        consumedTrailing = standaloneTeardown;
+        consumedTrailing.push(standaloneTeardown);
         newSection.push(
           `${tryInd}finally:`,
           ...fixPhaseBlockLines(
@@ -1047,7 +1182,7 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
     if (groupEnd < bodyEnd) {
       const trailing = [];
       for (let k = groupEnd + 1; k <= bodyEnd; k++) {
-        if (consumedTrailing && k >= consumedTrailing.start && k <= consumedTrailing.end) continue;
+        if (consumedTrailing.some(b => k >= b.start && k <= b.end)) continue;
         trailing.push(lines[k]);
       }
       if (trailing.some(l => l.trim())) {
@@ -1055,25 +1190,44 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
       }
     }
   } else {
-    // 3) No existe bloque try: reconstruir setup + try/call + finally/teardown preservando código
+    // 3) No existe bloque try: reconstruir setup + try/(ejecucion + verificacion) + finally/teardown
     const consumedRanges = [];
     let setupOut = [`${ind1}with fases.setup():`, `${ind2}pass`];
-    let extractedCall = null;
+    let extractedEj = null;
+    let extractedVer = null;
 
     if (setupBlock) {
       let setupEndEff = setupBlock.end;
-      const nestedCall = findChildPhaseBlock(
+      const nestedEj = findChildPhaseBlock(
         lines,
         setupBlock.headerEnd + 1,
         setupBlock.end,
         setupBlock.indent,
-        PHASE_CALL_RE
+        PHASE_EJECUCION_RE
+      ) || findChildPhaseBlock(
+        lines,
+        setupBlock.headerEnd + 1,
+        setupBlock.end,
+        setupBlock.indent,
+        PHASE_CALL_LEGACY_RE
       );
-      if (nestedCall) {
-        extractedCall = lines.slice(nestedCall.start, nestedCall.end + 1);
-        setupEndEff = nestedCall.start - 1;
-        while (setupEndEff > setupBlock.headerEnd && !lines[setupEndEff].trim()) setupEndEff--;
+      const nestedVer = findChildPhaseBlock(
+        lines,
+        setupBlock.headerEnd + 1,
+        setupBlock.end,
+        setupBlock.indent,
+        PHASE_VERIFICACION_RE
+      );
+      if (nestedEj) {
+        const rawEj = lines.slice(nestedEj.start, nestedEj.end + 1);
+        extractedEj = PHASE_CALL_LEGACY_RE.test(rawEj[0].trim()) ? migrateLegacyCallBlockLines(rawEj) : rawEj;
+        setupEndEff = Math.min(setupEndEff, nestedEj.start - 1);
       }
+      if (nestedVer) {
+        extractedVer = lines.slice(nestedVer.start, nestedVer.end + 1);
+        setupEndEff = Math.min(setupEndEff, nestedVer.start - 1);
+      }
+      while (setupEndEff > setupBlock.headerEnd && !lines[setupEndEff].trim()) setupEndEff--;
       setupOut = fixPhaseBlockLines(
         lines.slice(setupBlock.start, setupEndEff + 1),
         ind1Len,
@@ -1113,10 +1267,13 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
       consumedRanges.push([standaloneTeardown.start, standaloneTeardown.end]);
     }
 
-    const standaloneCall = blocks.find(b => b.kind === 'call') || null;
-    if (standaloneCall) {
-      consumedRanges.push([standaloneCall.start, standaloneCall.end]);
-    }
+    const standaloneEj = blocks.find(b => b.kind === 'ejecucion')
+      || blocks.find(b => b.kind === 'call-legacy')
+      || null;
+    if (standaloneEj) consumedRanges.push([standaloneEj.start, standaloneEj.end]);
+
+    const standaloneVer = blocks.find(b => b.kind === 'verificacion') || null;
+    if (standaloneVer) consumedRanges.push([standaloneVer.start, standaloneVer.end]);
 
     const remainingLines = [];
     for (let k = afterDoc; k <= bodyEnd; k++) {
@@ -1124,29 +1281,47 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
       remainingLines.push(lines[k]);
     }
     const trimmedRemaining = trimBlankEdgeLines(remainingLines);
+    let remainingConsumed = false;
 
-    const tryOut = [`${ind1}try:`];
-    if (extractedCall) {
-      if (!hasExecutableCode(extractedCall.slice(1))) needsPytestImport = true;
-      tryOut.push(...fixPhaseBlockLines(extractedCall, ind1Len + 4, DEFAULT_CALL_SKIP));
-      if (hasExecutableCode(trimmedRemaining)) {
-        tryOut.push(...reindentBlock(trimmedRemaining, ind1Len + 4));
-      }
-    } else if (standaloneCall) {
-      if (!standaloneCall.hasStmt) needsPytestImport = true;
-      tryOut.push(...fixPhaseBlockLines(
-        lines.slice(standaloneCall.start, standaloneCall.end + 1),
+    let ejecucionOut;
+    if (extractedEj) {
+      if (!hasExecutableCode(extractedEj.slice(1))) needsPytestImport = true;
+      ejecucionOut = fixPhaseBlockLines(extractedEj, ind1Len + 4, DEFAULT_EJECUCION_SKIP);
+    } else if (standaloneEj) {
+      if (!standaloneEj.hasStmt) needsPytestImport = true;
+      const rawEj = lines.slice(standaloneEj.start, standaloneEj.end + 1);
+      ejecucionOut = fixPhaseBlockLines(
+        standaloneEj.kind === 'call-legacy' ? migrateLegacyCallBlockLines(rawEj) : rawEj,
         ind1Len + 4,
-        DEFAULT_CALL_SKIP
-      ));
-      if (hasExecutableCode(trimmedRemaining)) {
-        tryOut.push(...reindentBlock(trimmedRemaining, ind1Len + 4));
-      }
+        DEFAULT_EJECUCION_SKIP
+      );
     } else if (hasExecutableCode(trimmedRemaining)) {
-      tryOut.push(`${ind2}with fases.call():`, ...reindentBlock(trimmedRemaining, ind1Len + 8));
+      ejecucionOut = [`${ind2}with fases.ejecucion():`, ...reindentBlock(trimmedRemaining, ind1Len + 8)];
+      remainingConsumed = true;
     } else {
-      tryOut.push(`${ind2}with fases.call():`, `${ind3}${DEFAULT_CALL_SKIP}`);
+      ejecucionOut = [`${ind2}with fases.ejecucion():`, `${ind3}${DEFAULT_EJECUCION_SKIP}`];
       needsPytestImport = true;
+    }
+
+    let verificacionOut;
+    if (extractedVer) {
+      verificacionOut = fixPhaseBlockLines(extractedVer, ind1Len + 4, 'pass');
+    } else if (standaloneVer) {
+      verificacionOut = fixPhaseBlockLines(
+        lines.slice(standaloneVer.start, standaloneVer.end + 1),
+        ind1Len + 4,
+        'pass'
+      );
+    } else if (!remainingConsumed && hasExecutableCode(trimmedRemaining)) {
+      verificacionOut = [`${ind2}with fases.verificacion():`, ...reindentBlock(trimmedRemaining, ind1Len + 8)];
+      remainingConsumed = true;
+    } else {
+      verificacionOut = [`${ind2}with fases.verificacion():`, `${ind3}pass`];
+    }
+
+    const tryOut = [`${ind1}try:`, ...ejecucionOut, '', ...verificacionOut];
+    if (!remainingConsumed && hasExecutableCode(trimmedRemaining)) {
+      tryOut.push(...reindentBlock(trimmedRemaining, ind1Len + 4));
     }
 
     newSection.push(...setupOut, '', ...tryOut, ...finallyOut);
@@ -1181,16 +1356,35 @@ export function ensurePytestImport(content) {
 
 function fileHasModuleMarker(content, marker) {
   if (!marker) return false;
-  const re = new RegExp(`pytestmark\\s*=[^\\n]*pytest\\.mark\\.${escapeRegExp(marker)}\\b`, 'i');
-  return re.test(String(content || ''));
+  const text = String(content || '');
+  const singleRe = new RegExp(`pytestmark\\s*=[^\\n]*pytest\\.mark\\.${escapeRegExp(marker)}\\b`, 'i');
+  if (singleRe.test(text)) return true;
+  const multiRe = new RegExp(`pytestmark\\s*=\\s*\\[[\\s\\S]*?pytest\\.mark\\.${escapeRegExp(marker)}\\b[\\s\\S]*?\\]`, 'i');
+  return multiRe.test(text);
 }
 
 function insertModulePytestMark(content, marker) {
-  const markLine = `pytestmark = pytest.mark.${marker}`;
+  const markLine = `pytestmark = [pytest.mark.django_db, pytest.mark.${marker}]`;
   const text = String(content || '').replace(/\r\n/g, '\n');
-  const brokenMarkRe = /^[ \t]*pytestmark[ \t]*=[ \t]*(?:pytest\.mark\.?[ \t]*|[ \t]*)$/m;
+  const brokenMarkRe = /^[ \t]*pytestmark[ \t]*=[ \t]*(?:\[[ \t]*\]|pytest\.mark\.?[ \t]*|[ \t]*)$/m;
   if (brokenMarkRe.test(text)) {
     return text.replace(brokenMarkRe, markLine);
+  }
+  const existingListRe = /^([ \t]*pytestmark[ \t]*=[ \t]*\[)([^\]\n]*)(\][ \t]*)$/m;
+  if (existingListRe.test(text)) {
+    return text.replace(existingListRe, (_, open, inner, close) => {
+      const cleanInner = inner.trim().replace(/,\s*$/, '');
+      const nextInner = cleanInner
+        ? `${cleanInner}, pytest.mark.${marker}`
+        : `pytest.mark.django_db, pytest.mark.${marker}`;
+      return `${open}${nextInner}${close}`;
+    });
+  }
+  const existingSingleRe = /^([ \t]*pytestmark[ \t]*=[ \t]*)(pytest\.mark\.[a-zA-Z_][a-zA-Z0-9_]*)([ \t]*)$/m;
+  if (existingSingleRe.test(text)) {
+    return text.replace(existingSingleRe, (_, prefix, existingMark, suffix) =>
+      `${prefix}[${existingMark}, pytest.mark.${marker}]${suffix}`
+    );
   }
 
   const lines = text.split('\n');
@@ -1236,7 +1430,7 @@ export function ensurePythonTestsIntegrity(
   if (!out.trim() && (enforceStory || validStoryMarker || cleanTitle)) {
     const defaultHdr = typeof buildDefaultHeader === 'function'
       ? buildDefaultHeader({ usTitle: cleanTitle, usMarker: validStoryMarker })
-      : `import pytest\n${validStoryMarker ? `\npytestmark = pytest.mark.${validStoryMarker}\n` : ''}`;
+      : `import pytest\n\npytestmark = ${validStoryMarker ? `[pytest.mark.django_db, pytest.mark.${validStoryMarker}]` : '[pytest.mark.django_db]'}\n`;
     out = defaultHdr;
     restored = true;
     reasons.push('cabecera del módulo');
@@ -1268,7 +1462,7 @@ export function ensurePythonTestsIntegrity(
 
     if (validStoryMarker) {
       const hasModMark = fileHasModuleMarker(out, validStoryMarker);
-      const hasBrokenMark = /^[ \t]*pytestmark[ \t]*=[ \t]*(?:pytest\.mark\.?[ \t]*|[ \t]*)$/m.test(out);
+      const hasBrokenMark = /^[ \t]*pytestmark[ \t]*=[ \t]*(?:\[[ \t]*\]|pytest\.mark\.?[ \t]*|[ \t]*)$/m.test(out);
       if (hasBrokenMark || !hasModMark) {
         out = insertModulePytestMark(out, validStoryMarker);
         restored = true;
@@ -1288,8 +1482,13 @@ export function ensurePythonTestsIntegrity(
     const range = locatePythonTest(out, [spec.testName]);
 
     if (!range) {
+      const labelId = spec.labelId || '';
+      const titulo = String(spec.titulo || spec.testName).replace(/"""/g, "'''").trim();
+      const docRaw = labelId ? `[${labelId}] ${titulo}` : titulo;
+      const doc = docRaw.endsWith('.') ? docRaw : `${docRaw}.`;
       const fallbackBlock = [
         `def ${spec.testName}(fases):`,
+        `    """${doc}"""`,
         ...buildDefaultTestPhasesLines(4)
       ].join('\n');
       const block = typeof buildDefaultBlock === 'function'
@@ -1353,8 +1552,8 @@ export function ensurePythonTestsIntegrity(
 
 const TEST_STEP_FIELD_PHASES = Object.freeze({
   setup: 'setup',
-  pasos: 'call',
-  oraculo: 'call',
+  pasos: 'ejecucion',
+  oraculo: 'verificacion',
   teardown: 'teardown'
 });
 const STEP_LINE_RE = /^[ \t]*(?:•|[-*])[ \t]+(.*)$/;
@@ -1388,7 +1587,9 @@ function normalizeStepTextLoose(raw) {
 
 function isPhaseWrapperHeader(code) {
   return PHASE_SETUP_RE.test(code)
-    || PHASE_CALL_RE.test(code)
+    || PHASE_EJECUCION_RE.test(code)
+    || PHASE_VERIFICACION_RE.test(code)
+    || PHASE_CALL_LEGACY_RE.test(code)
     || PHASE_TEARDOWN_RE.test(code)
     || TRY_STMT_RE.test(code);
 }
@@ -1452,7 +1653,9 @@ function collectTestFunctionLines(pyContent, range) {
         }
         const { code } = splitTrailingPyComment(trimmed);
         if (PHASE_SETUP_RE.test(code)) phaseStack.push({ phase: 'setup', indent: ind });
-        else if (PHASE_CALL_RE.test(code)) phaseStack.push({ phase: 'call', indent: ind });
+        else if (PHASE_EJECUCION_RE.test(code)) phaseStack.push({ phase: 'ejecucion', indent: ind });
+        else if (PHASE_VERIFICACION_RE.test(code)) phaseStack.push({ phase: 'verificacion', indent: ind });
+        else if (PHASE_CALL_LEGACY_RE.test(code)) phaseStack.push({ phase: 'call', indent: ind });
         else if (PHASE_TEARDOWN_RE.test(code)) phaseStack.push({ phase: 'teardown', indent: ind });
         lineMeta.set(k, { kind: 'code', indent: ind, code });
       } else {

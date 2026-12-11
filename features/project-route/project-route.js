@@ -51,11 +51,13 @@ const SCAN_MAX_DEPTH = 6;
 
 export const CSV_FORMAT = Object.freeze({
   requiredColumns: Object.freeze(['git_version', 'nombre_caso_prueba']),
-  indicatorColumns: Object.freeze(['resultado_final', 'fecha_ejecucion', 'duracion_call', 'ruta_completa']),
+  indicatorColumns: Object.freeze([
+    'resultado_final', 'fecha_ejecucion', 'duracion_ejecucion', 'duracion_verificacion', 'duracion_call', 'ruta_completa'
+  ]),
   columns: Object.freeze([
     'fecha_ejecucion', 'modulo_archivo', 'nombre_caso_prueba',
     'resultado_final', 'mensaje_error',
-    'duracion_setup', 'duracion_call', 'duracion_teardown',
+    'duracion_setup', 'duracion_ejecucion', 'duracion_verificacion', 'duracion_teardown',
     'consultas_db', 'consultas_lectura', 'consultas_escritura',
     'tiempo_db_total_s', 'tiempo_db_promedio_s', 'consulta_mas_lenta_s',
     'consultas_duplicadas', 'memoria_peak_mb', 'memoria_final_mb',
@@ -213,7 +215,7 @@ export const MD_FORMAT = Object.freeze({
 export const PY_FORMAT = Object.freeze({
   testDefRe: /^[ \t]*(?:async\s+)?def\s+(test_[a-zA-Z0-9_]*)\s*\(/gm,
   pytestImportRe: /^\s*(?:import\s+pytest\b|from\s+pytest\s+import\b)/m,
-  pytestMarkRe: /@pytest\.mark\.([a-zA-Z_][a-zA-Z0-9_]*)|pytestmark\s*=[^\n]*pytest\.mark\.([a-zA-Z_][a-zA-Z0-9_]*)/gi,
+  pytestMarkRe: /(?:@|\b)pytest\.mark\.([a-zA-Z_][a-zA-Z0-9_]*)/gi,
   requiredFixture: 'fases',
   buildDefaultHeader({ usTitle = '', usMarker = '' } = {}) {
     const lines = [];
@@ -224,7 +226,9 @@ export const PY_FORMAT = Object.freeze({
     lines.push('import pytest');
     const marker = String(usMarker || '').trim().replace(/^@pytest\.mark\./i, '');
     if (marker && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(marker)) {
-      lines.push('', `pytestmark = pytest.mark.${marker}`);
+      lines.push('', `pytestmark = [pytest.mark.django_db, pytest.mark.${marker}]`);
+    } else {
+      lines.push('', 'pytestmark = [pytest.mark.django_db]');
     }
     return lines.join('\n') + '\n';
   },
@@ -242,8 +246,11 @@ export const PY_FORMAT = Object.freeze({
       `        pass`,
       ``,
       `    try:`,
-      `        with fases.call():`,
+      `        with fases.ejecucion():`,
       `            pytest.skip("Pendiente de implementación")`,
+      ``,
+      `        with fases.verificacion():`,
+      `            pass`,
       `    finally:`,
       `        with fases.teardown():`,
       `            pass`

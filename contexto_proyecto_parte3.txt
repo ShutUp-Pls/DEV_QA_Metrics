@@ -20,6 +20,7 @@ import {
   unbindFeatureController
 } from '../interactions.js';
 import {
+  escapeHtml,
   escapeRegExp,
   createStyleManager,
   setupFactory,
@@ -29,6 +30,7 @@ import {
   createSheet,
   createEditor,
   createSegmentedSwitch,
+  renderBadge,
   showToast
 } from '../../components/index.js';
 
@@ -1353,6 +1355,278 @@ export function ensurePythonTestsIntegrity(
   return { content: out, restored, reasons };
 }
 
+const TEST_STEP_FIELD_PHASES = Object.freeze({
+  setup: 'setup',
+  pasos: 'call',
+  oraculo: 'call',
+  teardown: 'teardown'
+});
+const STEP_LINE_RE = /^[ \t]*(?:•|[-*])[ \t]+(.*)$/;
+const NON_CODE_PLACEHOLDER_RE = /^(?:pass|\.\.\.|pytest\.skip\(\s*(?:reason\s*=\s*)?["']pendiente[^"']*["']\s*\))$/i;
+const SIBLING_CLAUSE_RE = /^(?:except\b|else\s*:|elif\b|finally\s*:)/;
+const CLOSING_ONLY_RE = /^[)\]},;]+$/;
+
+function isSingleCharDivider(text) {
+  const compact = String(text || '').replace(/\s+/g, '');
+  if (!compact) return true;
+  return new Set([...compact]).size === 1;
+}
+
+function normalizeStepText(raw) {
+  return String(raw || '')
+    .replace(/\r\n/g, '\n')
+    .trim()
+    .replace(/^(?:[-*•]\s+)+/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function normalizeStepTextLoose(raw) {
+  return normalizeStepText(raw)
+    .replace(/[*_`]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/[.:;]+$/, '')
+    .trim();
+}
+
+function isPhaseWrapperHeader(code) {
+  return PHASE_SETUP_RE.test(code)
+    || PHASE_CALL_RE.test(code)
+    || PHASE_TEARDOWN_RE.test(code)
+    || TRY_STMT_RE.test(code);
+}
+
+function collectTestFunctionLines(pyContent, range) {
+  if (!pyContent || !range) return null;
+  const lines = String(pyContent).replace(/\r\n/g, '\n').split('\n');
+  if (range.defLine < 0 || range.defLine >= lines.length) return null;
+
+  const endLine = Math.min(lines.length - 1, Math.max(range.defLine, range.endLine));
+  const headerEnd = findDefHeaderEndLine(lines, range.defLine);
+  const bodyStart = headerEnd + 1;
+  if (bodyStart > endLine) {
+    return { lines, bodyStart, endLine, comments: [], lineMeta: new Map() };
+  }
+
+  let lex = { tripleQuote: null, singleQuote: null, bracketDepth: 0, lineContinuation: false };
+  for (let k = range.defLine; k <= headerEnd && k < lines.length; k++) {
+    lex = scanPythonLine(lines[k], lex);
+  }
+
+  const phaseStack = [];
+  const comments = [];
+  const lineMeta = new Map();
+
+  for (let k = bodyStart; k <= endLine; k++) {
+    const line = lines[k];
+    const inTripleBefore = Boolean(lex.tripleQuote);
+    const inStringBefore = Boolean(lex.tripleQuote || lex.singleQuote);
+    const inContBefore = Boolean(
+      inStringBefore || lex.bracketDepth > 0 || lex.lineContinuation
+    );
+    const trimmed = line.trim();
+    const ind = indentLen(line);
+
+    if (!inStringBefore && trimmed) {
+      if (trimmed.startsWith('#')) {
+        let phase = 'other';
+        for (let s = phaseStack.length - 1; s >= 0; s--) {
+          if (ind > phaseStack[s].indent) {
+            phase = phaseStack[s].phase;
+            break;
+          }
+        }
+        if (phase === 'other' && inContBefore && phaseStack.length) {
+          phase = phaseStack[phaseStack.length - 1].phase;
+        }
+        const rawComment = trimmed.replace(/^#+\s*/, '');
+        comments.push({
+          line: k,
+          indent: ind,
+          phase,
+          norm: normalizeStepText(rawComment),
+          loose: normalizeStepTextLoose(rawComment),
+          used: false
+        });
+        lineMeta.set(k, { kind: 'comment', indent: ind, code: '' });
+      } else if (!inContBefore) {
+        while (phaseStack.length && ind <= phaseStack[phaseStack.length - 1].indent) {
+          phaseStack.pop();
+        }
+        const { code } = splitTrailingPyComment(trimmed);
+        if (PHASE_SETUP_RE.test(code)) phaseStack.push({ phase: 'setup', indent: ind });
+        else if (PHASE_CALL_RE.test(code)) phaseStack.push({ phase: 'call', indent: ind });
+        else if (PHASE_TEARDOWN_RE.test(code)) phaseStack.push({ phase: 'teardown', indent: ind });
+        lineMeta.set(k, { kind: 'code', indent: ind, code });
+      } else {
+        const { code } = splitTrailingPyComment(trimmed);
+        lineMeta.set(k, { kind: 'continuation', indent: ind, code });
+      }
+    } else if (inTripleBefore) {
+      lineMeta.set(k, { kind: 'string', indent: ind, code: trimmed });
+    }
+
+    lex = scanPythonLine(line, lex);
+  }
+
+  return { lines, bodyStart, endLine, comments, lineMeta };
+}
+
+function commentHasCodeBelow(info, comment, stepCommentLines) {
+  let enteredWrapperIndent = null;
+
+  for (let k = comment.line + 1; k <= info.endLine; k++) {
+    const meta = info.lineMeta.get(k);
+    if (!meta) continue;
+
+    if (meta.kind === 'comment') {
+      if (meta.indent < comment.indent) break;
+      if (enteredWrapperIndent !== null && meta.indent <= enteredWrapperIndent) break;
+      if (stepCommentLines.has(k)) break;
+      continue;
+    }
+
+    if (meta.kind !== 'code' && meta.kind !== 'continuation') continue;
+
+    if (meta.indent < comment.indent) break;
+    if (enteredWrapperIndent !== null && meta.indent <= enteredWrapperIndent) break;
+
+    const code = meta.code;
+    if (!code) continue;
+    if (meta.kind === 'continuation' && CLOSING_ONLY_RE.test(code)) break;
+    if (meta.indent === comment.indent && SIBLING_CLAUSE_RE.test(code)) break;
+    if (NON_CODE_PLACEHOLDER_RE.test(code)) continue;
+
+    if (meta.kind === 'code' && isPhaseWrapperHeader(code)) {
+      if (enteredWrapperIndent !== null && meta.indent <= enteredWrapperIndent) break;
+      if (enteredWrapperIndent === null) enteredWrapperIndent = meta.indent;
+      continue;
+    }
+
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Verifica, para los campos de documentación de un test (Setup, Ejecución,
+ * Verificación y Teardown), si cada guion (`-` / `•`) está escrito como comentario
+ * en el código del test y si existe código ejecutable debajo de él.
+ *
+ * Estados posibles por paso:
+ *   - `missing`     (✕): no está escrito como comentario en el test.
+ *   - `empty`       (?): está escrito como comentario, pero sin código debajo.
+ *   - `implemented` (✓): está escrito como comentario y tiene código debajo.
+ */
+export function verifyTestStepsInPython(fields = [], pyContent = '', range = null) {
+  const info = collectTestFunctionLines(pyContent, range);
+  const byField = new Map();
+  const allSteps = [];
+
+  for (const f of (fields || [])) {
+    if (!f || !(f.id in TEST_STEP_FIELD_PHASES)) continue;
+    const rawVal = String(f.value ?? '');
+    if (!rawVal.trim()) continue;
+
+    const preferredPhase = TEST_STEP_FIELD_PHASES[f.id] || 'other';
+    const rawLines = rawVal.replace(/\r\n/g, '\n').split('\n');
+    const entries = [];
+
+    for (const rawLine of rawLines) {
+      if (!rawLine.trim()) continue;
+      const m = rawLine.match(STEP_LINE_RE);
+      if (!m) {
+        entries.push({ isStep: false, text: rawLine });
+        continue;
+      }
+      const text = m[1].trim();
+      if (!text) continue;
+      if (isSingleCharDivider(text)) {
+        entries.push({ isStep: false, text });
+        continue;
+      }
+      const step = {
+        isStep: true,
+        fieldId: f.id,
+        preferredPhase,
+        text,
+        norm: normalizeStepText(text),
+        loose: normalizeStepTextLoose(text),
+        status: 'missing',
+        line: null,
+        _comment: null
+      };
+      entries.push(step);
+      allSteps.push(step);
+    }
+
+    if (entries.length) byField.set(f.id, entries);
+  }
+
+  const pickComment = (step, { preferPhase }) => {
+    if (!info?.comments?.length || !step.norm) return null;
+    const candidates = info.comments.filter(c => !c.used && (!preferPhase || c.phase === step.preferredPhase));
+    return candidates.find(c => c.norm === step.norm)
+      || (step.loose ? candidates.find(c => c.loose === step.loose) : null)
+      || null;
+  };
+
+  if (info?.comments?.length) {
+    for (const step of allSteps) {
+      const hit = pickComment(step, { preferPhase: true });
+      if (hit) {
+        hit.used = true;
+        step._comment = hit;
+        step.line = hit.line;
+      }
+    }
+    for (const step of allSteps) {
+      if (step._comment) continue;
+      const hit = pickComment(step, { preferPhase: false });
+      if (hit) {
+        hit.used = true;
+        step._comment = hit;
+        step.line = hit.line;
+      }
+    }
+
+    const stepCommentLines = new Set(
+      allSteps.filter(s => s._comment).map(s => s._comment.line)
+    );
+
+    for (const step of allSteps) {
+      if (!step._comment) {
+        step.status = 'missing';
+        continue;
+      }
+      step.status = commentHasCodeBelow(info, step._comment, stepCommentLines)
+        ? 'implemented'
+        : 'empty';
+    }
+  }
+
+  let implemented = 0;
+  let empty = 0;
+  let missing = 0;
+  for (const step of allSteps) {
+    delete step._comment;
+    if (step.status === 'implemented') implemented++;
+    else if (step.status === 'empty') empty++;
+    else missing++;
+  }
+
+  return {
+    total: allSteps.length,
+    implemented,
+    empty,
+    missing,
+    hasCode: Boolean(info),
+    byField
+  };
+}
+
 /* ══════════════════════════════════════════════════════════════════════
  * 2 · Helpers de acceso al árbol del proyecto
  * ══════════════════════════════════════════════════════════════════════ */
@@ -1410,6 +1684,9 @@ export class QaWorkspace extends HTMLElement {
     this._dragging = false;
     this._loadSeq = 0;
     this._mdSyncTimer = null;
+    this._rawSheetData = null;
+    this._stepVerification = null;
+    this._stepVerifySig = '';
 
     // Estado interno del editor de código (.py)
     this._code = {
@@ -1473,11 +1750,14 @@ export class QaWorkspace extends HTMLElement {
           </div>
           <div class="ws-tertiary hidden" data-ref="tertiary"></div>
         </div>
-        <div class="ws-doc-switch" data-ref="docSwitchWrap" part="doc-switch">
-          <qa-switch data-ref="docSwitch" value="vista" aria-label="Vista de documentación del test">
-            <option value="vista">Ficha</option>
-            <option value="md">Editor .md</option>
-          </qa-switch>
+        <div class="ws-head-actions">
+          <div class="ws-step-summary hidden" data-ref="stepSummary" part="step-summary"></div>
+          <div class="ws-doc-switch" data-ref="docSwitchWrap" part="doc-switch">
+            <qa-switch data-ref="docSwitch" value="vista" aria-label="Vista de documentación del test">
+              <option value="vista">Ficha</option>
+              <option value="md">Editor .md</option>
+            </qa-switch>
+          </div>
         </div>
       </div>
 
@@ -1515,6 +1795,7 @@ export class QaWorkspace extends HTMLElement {
     this._titleEl = q('title');
     this._subtitleEl = q('subtitle');
     this._tertiaryEl = q('tertiary');
+    this._stepSummaryEl = q('stepSummary');
     this._docSwitchWrap = q('docSwitchWrap');
     this._paneLeft = q('paneLeft');
     this._handle = q('handle');
@@ -1525,6 +1806,7 @@ export class QaWorkspace extends HTMLElement {
       onFieldToggle: detail => this._hooks.onFieldToggle?.(detail),
       onFieldAdd: detail => this._hooks.onFieldAdd?.(detail),
       onFieldDelete: detail => this._hooks.onFieldDelete?.(detail),
+      onLineAction: detail => this._onSheetLineAction(detail),
       onNoteSave: detail => this._hooks.onNoteSave?.(detail),
       onNoteToggle: detail => this._hooks.onNoteToggle?.(detail)
     });
@@ -1722,6 +2004,10 @@ export class QaWorkspace extends HTMLElement {
       this._md.pair = null;
     }
 
+    this._rawSheetData = null;
+    this._stepVerification = null;
+    this._stepVerifySig = '';
+    this._renderStepSummary(null);
     this._sheetEl.closeEditors({ rerender: false });
     this._renderCodeEditor();
     this._renderMdEditor();
@@ -1748,10 +2034,16 @@ export class QaWorkspace extends HTMLElement {
   setRightPaneMode(mode = 'code') {
     this._rightMode = mode === 'md' ? 'md' : 'code';
     this._applyLayoutVisual();
+    this._syncStepVerification();
   }
 
   setSheetData(data = {}, opts = {}) {
-    this._sheetEl.setData(data, opts);
+    this._rawSheetData = data ? { ...data } : null;
+    this._syncStepVerification({ forceSheetRender: true, sheetOpts: opts });
+  }
+
+  getStepVerification() {
+    return this._stepVerification;
   }
 
   closeSheetEditors(opts) { this._sheetEl.closeEditors(opts); }
@@ -2185,8 +2477,12 @@ export class QaWorkspace extends HTMLElement {
         f.handle = freshHandle;
         f.content = text;
         f.savedContent = text;
+        if (this._code.activeKey === f.key) {
+          this._code.range = locatePythonTest(f.content, this._code.funcNames);
+        }
       } catch (_) {}
     }
+    this._syncStepVerification();
   }
 
   async addTestBlockToFile({ relPath, handle: explicitHandle = null, testName, codeBlock }) {
@@ -2391,6 +2687,7 @@ export class QaWorkspace extends HTMLElement {
         emptyText: this._code.resolution?.reason ||
           'Selecciona la carpeta raíz del proyecto en el panel superior para ubicar automáticamente la función de cada test.'
       });
+      this._syncStepVerification();
       return;
     }
 
@@ -2414,6 +2711,7 @@ export class QaWorkspace extends HTMLElement {
     if (preserveScroll) {
       this._codeEd.setScrollTop(prevScroll);
     }
+    this._syncStepVerification();
   }
 
   _onCodeEditorInput(rawValue) {
@@ -2442,6 +2740,7 @@ export class QaWorkspace extends HTMLElement {
       ...this._buildCodeMeta(f),
       lineOffset: this._code.offset
     });
+    this._syncStepVerification();
     this._publishState({ codeDirty: this.hasUnsavedCode() });
   }
 
@@ -2594,6 +2893,149 @@ export class QaWorkspace extends HTMLElement {
     return this.theme === 'default' ? 'default' : 'dark';
   }
 
+  _onSheetLineAction(detail) {
+    const targetLine = detail?.line?.payload?.line;
+    if (!Number.isInteger(targetLine)) return;
+    if (this._rightMode !== 'code' || !this._getActiveCodeFile()) return;
+    this._codeEd.scrollToLine(targetLine, { focus: false });
+  }
+
+  _syncStepVerification({ forceSheetRender = false, sheetOpts = {} } = {}) {
+    const raw = this._rawSheetData;
+    const isTestMode = this._rightMode === 'code' && Boolean(raw?.hasData);
+
+    if (!isTestMode) {
+      this._stepVerification = null;
+      this._stepVerifySig = '';
+      this._renderStepSummary(null);
+      if (forceSheetRender && raw) {
+        this._sheetEl.setData(raw, sheetOpts);
+      }
+      return;
+    }
+
+    const f = this._getActiveCodeFile();
+    const report = verifyTestStepsInPython(raw.fields || [], f?.content || '', this._code.range);
+    this._stepVerification = report;
+
+    const sigParts = [String(report.hasCode)];
+    for (const [fid, entries] of report.byField.entries()) {
+      sigParts.push(`${fid}:${entries.map(e => (e.isStep ? `${e.status}@${e.line ?? ''}:${e.text}` : `p:${e.text}`)).join('|')}`);
+    }
+    const nextSig = sigParts.join('||');
+    const changed = nextSig !== this._stepVerifySig;
+    this._stepVerifySig = nextSig;
+
+    if (changed || forceSheetRender) {
+      this._renderStepSummary(report);
+      const decorated = this._decorateSheetDataWithSteps(raw, report);
+      this._sheetEl.setData(decorated, sheetOpts);
+    }
+  }
+
+  _decorateSheetDataWithSteps(raw, report) {
+    if (!raw || !Array.isArray(raw.fields) || !report?.byField?.size) return raw;
+
+    const fields = raw.fields.map(f => {
+      const entries = report.byField.get(f.id);
+      if (!entries?.length) return f;
+
+      let okCount = 0;
+      let stepTotal = 0;
+      const lines = entries.map(entry => {
+        if (!entry.isStep) {
+          return { text: entry.text };
+        }
+        stepTotal++;
+        if (entry.status === 'implemented') {
+          okCount++;
+          return {
+            text: entry.text,
+            icon: '✓',
+            tone: 'ok',
+            title: `Escrito como comentario en línea ${entry.line + 1} con código debajo (clic para ir al código)`,
+            clickable: true,
+            payload: { line: entry.line, status: entry.status }
+          };
+        }
+        if (entry.status === 'empty') {
+          return {
+            text: entry.text,
+            icon: '?',
+            tone: 'warn',
+            title: `Escrito como comentario en línea ${entry.line + 1}, pero sin código debajo (clic para ir al código)`,
+            clickable: true,
+            payload: { line: entry.line, status: entry.status }
+          };
+        }
+        return {
+          text: entry.text,
+          icon: '✕',
+          tone: 'danger',
+          title: report.hasCode
+            ? 'No encontrado como comentario en el código del test'
+            : 'No se encontró la función del test en el archivo .py',
+          clickable: false,
+          payload: { line: null, status: entry.status }
+        };
+      });
+
+      const stepMeta = stepTotal > 0 ? `(${okCount}/${stepTotal})` : '';
+      const meta = [f.meta, stepMeta].filter(Boolean).join(' ');
+      return { ...f, meta, lines };
+    });
+
+    return { ...raw, fields };
+  }
+
+  _renderStepSummary(report) {
+    if (!this._stepSummaryEl) return;
+    if (!report || !report.total) {
+      this._stepSummaryEl.innerHTML = '';
+      this._stepSummaryEl.classList.add('hidden');
+      return;
+    }
+
+    const t = this.theme;
+    const parts = [];
+    if (report.implemented > 0) {
+      parts.push(renderBadge({
+        label: `✓ ${report.implemented}`,
+        tone: 'ok',
+        size: 'sm',
+        pill: true,
+        bordered: true,
+        theme: t,
+        title: `${report.implemented} de ${report.total} paso(s) escritos como comentario con código debajo`
+      }));
+    }
+    if (report.empty > 0) {
+      parts.push(renderBadge({
+        label: `? ${report.empty}`,
+        tone: 'warn',
+        size: 'sm',
+        pill: true,
+        bordered: true,
+        theme: t,
+        title: `${report.empty} de ${report.total} paso(s) escritos como comentario sin código debajo`
+      }));
+    }
+    if (report.missing > 0) {
+      parts.push(renderBadge({
+        label: `✕ ${report.missing}`,
+        tone: 'danger',
+        size: 'sm',
+        pill: true,
+        bordered: true,
+        theme: t,
+        title: `${report.missing} de ${report.total} paso(s) no escritos como comentario en el test`
+      }));
+    }
+
+    this._stepSummaryEl.innerHTML = parts.join('');
+    this._stepSummaryEl.classList.remove('hidden');
+  }
+
   _syncTheme() {
     const t = this.theme;
     const edTheme = this._resolveEditorTheme();
@@ -2602,6 +3044,7 @@ export class QaWorkspace extends HTMLElement {
     this._docSwitch.theme = t;
     this._mdEd.theme = edTheme;
     this._codeEd.theme = edTheme;
+    this._stepSummaryEl?.querySelectorAll('qa-badge').forEach(b => { b.theme = t; });
   }
 
   _bindSplitEvents() {

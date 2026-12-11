@@ -1276,7 +1276,7 @@ else:
 campos = [
     "fecha_ejecucion", "modulo_archivo", "nombre_caso_prueba",
     "resultado_final", "mensaje_error",
-    "duracion_setup", "duracion_call", "duracion_teardown",
+    "duracion_setup", "duracion_ejecucion", "duracion_verificacion", "duracion_teardown",
     "consultas_db", "consultas_lectura", "consultas_escritura",
     "tiempo_db_total_s", "tiempo_db_promedio_s", "consulta_mas_lenta_s",
     "consultas_duplicadas", "memoria_peak_mb", "memoria_final_mb",
@@ -1437,7 +1437,8 @@ for t in faltantes:
             "resultado_final": resultado,
             "mensaje_error": msg,
             "duracion_setup": 0.0,
-            "duracion_call": 0.0,
+            "duracion_ejecucion": 0.0,
+            "duracion_verificacion": 0.0,
             "duracion_teardown": 0.0,
             "consultas_db": 0,
             "consultas_lectura": 0,

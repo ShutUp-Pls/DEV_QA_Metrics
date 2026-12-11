@@ -29,7 +29,8 @@
       "default": true,
       "metricas": [
         "duracion_setup",
-        "duracion_call",
+        "duracion_ejecucion",
+        "duracion_verificacion",
         "duracion_teardown"
       ]
     },
@@ -57,6 +58,8 @@
   ],
   "SHORT": {
     "duracion_setup": "Setup",
+    "duracion_ejecucion": "Ejecución",
+    "duracion_verificacion": "Verificación",
     "duracion_call": "Call",
     "duracion_teardown": "Teardown",
     "consultas_db": "Consultas DB",
@@ -74,6 +77,8 @@
   "REF_MODE": "mediana",
   "PISO": {
     "duracion_setup": 0.01,
+    "duracion_ejecucion": 0.01,
+    "duracion_verificacion": 0.01,
     "duracion_call": 0.01,
     "duracion_teardown": 0.01,
     "tiempo_db_total_s": 0.005,
