@@ -57,6 +57,8 @@ STASHED=""
 STASH_MSG=""
 SALIDA=""
 VENV_REL=""
+WORKTREE=""
+WORKTREE_ROOT=""
 
 if [[ -f "$STATE_FILE" ]]; then
   STATE_FOUND=1
@@ -65,6 +67,8 @@ if [[ -f "$STATE_FILE" ]]; then
       PID)            STATE_PID="$v" ;;
       ORIG_REF)       ORIG_REF="$v" ;;
       RAMA)           [[ -n "$v" ]] && RAMA_FALLBACK="$v" ;;
+      WORKTREE)       WORKTREE="$v" ;;
+      WORKTREE_ROOT)  WORKTREE_ROOT="$v" ;;
       STASHED)        STASHED="$v" ;;
       STASH_MSG)      STASH_MSG="$v" ;;
       SALIDA)         SALIDA="$v" ;;
@@ -236,12 +240,34 @@ while IFS='|' read -r s_ref s_subj; do
   fi
 done < <(git stash list --format='%gd|%gs')
 
+# 2b) Detectar worktrees temporales huérfanos de pytest_history_oev.sh
+ORPHAN_WORKTREES=()
+declare -A _WT_SEEN=()
+if [[ -n "$WORKTREE" ]]; then
+  _WT_SEEN["$WORKTREE"]=1
+  ORPHAN_WORKTREES+=("$WORKTREE")
+fi
+while IFS= read -r wt_line; do
+  if [[ "$wt_line" == worktree\ * ]]; then
+    wt_path="${wt_line#worktree }"
+    if [[ "$wt_path" == *pytest_history_oev_wt.* && -z "${_WT_SEEN[$wt_path]:-}" ]]; then
+      _WT_SEEN["$wt_path"]=1
+      ORPHAN_WORKTREES+=("$wt_path")
+    fi
+  fi
+done < <(git worktree list --porcelain 2>/dev/null)
+
+SENAL_WORKTREE=0
+if (( ${#ORPHAN_WORKTREES[@]} > 0 )) || [[ -n "$WORKTREE_ROOT" && -d "$WORKTREE_ROOT" ]]; then
+  SENAL_WORKTREE=1
+fi
+
 # 3) Determinar estado actual de HEAD, señales reales de interrupción y rama original
 CUR_BRANCH="$(git symbolic-ref -q --short HEAD || true)"
 CUR_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo 'desconocido')"
 
 SENAL_INTERRUPCION=0
-if [[ -z "$CUR_BRANCH" ]] || (( STATE_FOUND == 1 )) || [[ -n "$STASH_REF" ]]; then
+if [[ -z "$CUR_BRANCH" ]] || [[ -n "$STASH_REF" ]] || (( STATE_FOUND == 1 && SENAL_WORKTREE == 0 )); then
   SENAL_INTERRUPCION=1
 fi
 
@@ -325,6 +351,7 @@ fi
 echo ">> Repo: $REPO"
 echo ">> Estado actual: ${CUR_BRANCH:-HEAD desacoplado} ($CUR_SHA)"
 echo ">> Rama destino detectada: $ORIG_REF"
+(( SENAL_WORKTREE == 1 )) && echo ">> Worktrees temporales huérfanos: ${ORPHAN_WORKTREES[*]:-$WORKTREE_ROOT}"
 [[ -n "$STASH_REF" ]] && echo ">> Stash encontrado: $STASH_REF ($STASH_SUBJ)" || echo ">> Stash del runner: ninguno"
 [[ -n "$SALIDA" ]] && echo ">> Último respaldo detectado: $SALIDA"
 
@@ -338,7 +365,7 @@ fi
 # Proteger contra ejecución accidental si el repo no muestra señales reales de interrupción
 NECESITA_RECUPERACION=$SENAL_INTERRUPCION
 
-if (( NECESITA_RECUPERACION == 0 && FORZAR == 0 && RESTAURAR_CSV == 0 )); then
+if (( NECESITA_RECUPERACION == 0 && SENAL_WORKTREE == 0 && FORZAR == 0 && RESTAURAR_CSV == 0 )); then
   echo ">> El repositorio ya está en '$CUR_BRANCH' sin estado pendiente ni stash de pytest_history_oev.sh."
   echo ">> No se realizaron cambios (usa --forzar si deseas limpiar igualmente)."
   exit 0
@@ -349,8 +376,24 @@ if (( SOLO_VER == 1 )); then
   exit 0
 fi
 
-# 5) Limpieza git solo si hubo interrupción real o --forzar explícito
-#    (evita borrar trabajo local al usar únicamente --restaurar-csv en un repo sano)
+# 5) Limpieza de worktrees huérfanos y recuperación git solo si hubo interrupción real o --forzar
+#    (evita borrar trabajo local al usar únicamente --restaurar-csv o al limpiar un worktree temporal)
+if (( SENAL_WORKTREE == 1 )); then
+  echo ">> Eliminando worktree(s) temporal(es) huérfano(s)..."
+  for wt in "${ORPHAN_WORKTREES[@]}"; do
+    git worktree remove --force "$wt" >/dev/null 2>&1 || true
+    [[ -e "$wt" ]] && rm -rf -- "$wt"
+    wt_parent="$(dirname "$wt")"
+    if [[ "$(basename "$wt")" == "repo" && "$(basename "$wt_parent")" == pytest_history_oev_wt.* ]]; then
+      rm -rf -- "$wt_parent"
+    fi
+  done
+  if [[ -n "$WORKTREE_ROOT" && -d "$WORKTREE_ROOT" ]]; then
+    rm -rf -- "$WORKTREE_ROOT"
+  fi
+  git worktree prune >/dev/null 2>&1 || true
+fi
+
 STASH_OK=1
 if (( NECESITA_RECUPERACION == 1 || FORZAR == 1 )); then
   if [[ -f "$GIT_DIR/index.lock" ]]; then
@@ -390,7 +433,7 @@ if (( NECESITA_RECUPERACION == 1 || FORZAR == 1 )); then
       echo "!! El stash se conservó intacto. Revisa 'git status' y 'git stash list'." >&2
     fi
   fi
-else
+elif (( SENAL_WORKTREE == 0 )); then
   echo ">> Sin interrupción git pendiente; se omite limpieza del repositorio y solo se restauran CSVs."
 fi
 
@@ -415,7 +458,7 @@ if [[ -n "$SALIDA" && -d "$SALIDA/respaldo_original/$DIRECTORIO_SRC" ]]; then
   shopt -u nullglob
 fi
 
-if (( STASH_OK == 1 && (NECESITA_RECUPERACION == 1 || FORZAR == 1) )); then
+if (( STASH_OK == 1 && (NECESITA_RECUPERACION == 1 || SENAL_WORKTREE == 1 || FORZAR == 1) )); then
   rm -f "$STATE_FILE"
 fi
 

@@ -49,6 +49,7 @@ RAMA="${RAMA:-main}"
 EJECUCIONES="${EJECUCIONES:-5}"            # veces que se ejecuta pytest por versión
 VENV="${VENV:-}"                           # ej: "$REPO/venv" (vacío = python3 del sistema)
 SALIDA="${SALIDA:-$HOME/pytest_history_oev_$(date +%Y%m%d_%H%M%S)}"
+WORKTREE_BASE="${WORKTREE_BASE:-}"         # vacío = /dev/shm si hay espacio, si no /tmp
 TIMEOUT="${TIMEOUT:-0}"                    # segundos máx. por ejecución (0 = sin límite)
 SOLO_PRIMER_PADRE="${SOLO_PRIMER_PADRE:-1}" # 1 = línea principal; 0 = todos los commits
 
@@ -207,7 +208,10 @@ descubrir() {
 }
 
 FIJOS_OK=()
-tomar_snapshot() {
+tomar_snapshot() {  # tomar_snapshot [DIR_BASE]
+  local src_dir="${1:-$PWD}"
+  local prev_pwd="$PWD"
+  cd "$src_dir" || return 1
   descubrir
   FIJOS_OK=()
   local p
@@ -219,23 +223,108 @@ tomar_snapshot() {
       echo "!! Aviso: no existe '$p' en la fuente '$FUENTE', se omite." >&2
     fi
   done
+  cd "$prev_pwd" || return 1
 }
 
 restaurar_fijos() {
-  local p
-  for p in "${FIJOS_OK[@]}"; do
-    rm -rf -- "$p"
-    copiar_a "$SNAP" "$PWD" "$p"
-  done
+  (( ${#FIJOS_OK[@]} == 0 )) && return 0
+  rm -rf -- "${FIJOS_OK[@]}"
+  ( cd "$SNAP" && cp -a --parents "${FIJOS_OK[@]}" "$WORKTREE/" )
+}
+
+IGNORED_KEPT=()
+copiar_ignorados_config() {
+  IGNORED_KEPT=()
+  local p size
+  while IFS= read -r -d '' p; do
+    case "$p" in
+      .venv/*|venv/*|env/*|node_modules/*|__pycache__/*|*/__pycache__/*|.pytest_cache/*|.mypy_cache/*|.tox/*|.ruff_cache/*|staticfiles/*|*/site-packages/*|dist/*|build/*|.git/*|.idea/*|.vscode/*|htmlcov/*)
+        continue ;;
+      *.pyc|*.pyo|*.csv|*.log|*.sqlite3|*.sqlite|*.db)
+        continue ;;
+    esac
+    [[ -n "${VENV_REL:-}" && ( "$p" == "$VENV_REL" || "$p" == "$VENV_REL/"* ) ]] && continue
+    [[ -f "$REPO/$p" ]] || continue
+    case "${p##*/}" in
+      .env|.env.*|local_settings.py|settings_local.py|*.ini|*.cfg|*.toml|*.yaml|*.yml|*.json|*.pem|*.key)
+        size="$(wc -c < "$REPO/$p" 2>/dev/null || echo 9999999)"
+        (( size <= 2097152 )) || continue
+        if [[ ! -e "$WORKTREE/$p" ]]; then
+          copiar_a "$REPO" "$WORKTREE" "$p"
+          IGNORED_KEPT+=("$p")
+        fi
+        ;;
+    esac
+  done < <(git -C "$REPO" ls-files --others --ignored --exclude-standard -z 2>/dev/null)
+}
+
+crear_worktree() {  # crear_worktree REF_INICIAL
+  local init_ref="$1"
+  local wt_base=""
+  if [[ -n "$WORKTREE_BASE" ]]; then
+    mkdir -p "$WORKTREE_BASE" || { echo "ERROR: no se pudo crear WORKTREE_BASE='$WORKTREE_BASE'." >&2; exit 1; }
+    wt_base="$WORKTREE_BASE"
+  elif [[ -d /dev/shm && -w /dev/shm ]]; then
+    local avail_mb need_mb
+    avail_mb="$(df -Pm /dev/shm 2>/dev/null | awk 'NR==2 {print $4}')"
+    need_mb="$(git -C "$REPO" ls-tree -r -l "$init_ref" 2>/dev/null | awk '{s+=$4} END {print int(s/1048576)+128}')"
+    if [[ "$avail_mb" =~ ^[0-9]+$ && "$need_mb" =~ ^[0-9]+$ ]] && (( avail_mb >= need_mb )); then
+      wt_base="/dev/shm"
+    fi
+  fi
+  [[ -z "$wt_base" ]] && wt_base="${TMPDIR:-/tmp}"
+
+  WORKTREE_ROOT="$(mktemp -d "${wt_base%/}/pytest_history_oev_wt.XXXXXX")" || {
+    echo "ERROR: no se pudo crear directorio temporal en $wt_base." >&2
+    exit 1
+  }
+  WORKTREE="$WORKTREE_ROOT/repo"
+  STARTED=1
+
+  if ! git -C "$REPO" worktree add -q --detach "$WORKTREE" "$init_ref"; then
+    rm -rf -- "$WORKTREE_ROOT"
+    WORKTREE_ROOT=""
+    WORKTREE=""
+    if [[ "$wt_base" == "/dev/shm" ]]; then
+      wt_base="${TMPDIR:-/tmp}"
+      WORKTREE_ROOT="$(mktemp -d "${wt_base%/}/pytest_history_oev_wt.XXXXXX")" || exit 1
+      WORKTREE="$WORKTREE_ROOT/repo"
+      git -C "$REPO" worktree add -q --detach "$WORKTREE" "$init_ref" || {
+        echo "ERROR: no se pudo crear git worktree temporal para '$init_ref'." >&2
+        exit 1
+      }
+    else
+      echo "ERROR: no se pudo crear git worktree temporal para '$init_ref'." >&2
+      exit 1
+    fi
+  fi
+
+  CURRENT_WT_SHA="$(git -C "$WORKTREE" rev-parse HEAD)"
+  cat > "$STATE_FILE" <<EOF
+PID=$$
+ORIG_REF=$ORIG_REF
+RAMA=$RAMA
+WORKTREE=$WORKTREE
+WORKTREE_ROOT=$WORKTREE_ROOT
+STASHED=0
+STASH_MSG=
+SALIDA=$SALIDA
+VENV_REL=$VENV_REL
+DIRECTORIO_SRC=$DIRECTORIO_SRC
+CSV_DEST_REL=$CSV_DEST_REL
+EOF
+  copiar_ignorados_config
+  echo ">> Worktree temporal creado en: $WORKTREE"
 }
 
 limpiar_arbol() {
   git reset --hard -q
-  local -a clean_args=(-fdq -e "/.venv" -e "/venv" -e "/env")
-  [[ -n "${VENV_REL:-}" ]] && clean_args+=(-e "/$VENV_REL")
+  local -a clean_args=(-fdq)
+  local p
+  for p in "${IGNORED_KEPT[@]}"; do
+    clean_args+=(-e "/$p")
+  done
   git clean "${clean_args[@]}"
-  find . \( -name .git -o -name venv -o -name .venv -o -name env -o -name node_modules \) -prune \
-       -o -type d -name __pycache__ -print0 | xargs -0 -r rm -rf 2>/dev/null
 }
 
 buscar_csv_en_dir() {  # buscar_csv_en_dir DIRECTORIO HISTORIA
@@ -1614,18 +1703,6 @@ if (( LISTAR == 1 )); then
   exit 0
 fi
 
-# --------------------- Comprobación de propietarios --------------------------
-# Si algo se ejecutó antes con sudo, quedan archivos de root que no se pueden borrar.
-mapfile -t AJENOS < <(find "$REPO" ! -user "$(id -u)" 2>/dev/null | head -5)
-if (( ${#AJENOS[@]} > 0 )); then
-  echo "ERROR: hay archivos en el repo que no son de tu usuario (¿algo se ejecutó con sudo?):" >&2
-  printf '   %s\n' "${AJENOS[@]}" >&2
-  echo "Corrígelo con:  sudo chown -R $(id -un):$(id -gn) \"$REPO\"" >&2
-  echo "y vuelve a ejecutar este script SIN sudo." >&2
-  exit 1
-fi
-
-# --------------------------------- Entorno -----------------------------------
 # --------------------------------- Entorno -----------------------------------
 VENV_REL=""
 if [[ -z "$VENV" ]]; then
@@ -1643,13 +1720,7 @@ if [[ -n "$VENV" ]]; then
   VENV="${VENV%/}"
   [[ -f "$VENV/bin/activate" ]] || { echo "No existe $VENV/bin/activate" >&2; exit 1; }
   case "$VENV/" in
-    "$REPO"/*)
-      VENV_REL="${VENV#"$REPO"/}"
-      git check-ignore -q "$VENV_REL" || {
-        echo "ERROR: el venv está dentro del repo pero NO está en .gitignore;" >&2
-        echo "       'git clean' lo borraría. Agrégalo a .gitignore o muévelo." >&2
-        exit 1
-      } ;;
+    "$REPO"/*) VENV_REL="${VENV#"$REPO"/}" ;;
   esac
   # shellcheck disable=SC1091
   source "$VENV/bin/activate"
@@ -1669,10 +1740,12 @@ ACUM="$(mktemp -d)"
 PLAN_JSON="$SNAP/.test_plan.json"
 
 ORIG_REF="$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)"
-GIT_DIR="$(git rev-parse --git-dir)"
+GIT_DIR="$(git rev-parse --absolute-git-dir)"
 STATE_FILE="$GIT_DIR/pytest_history_oev.state"
-STASH_MSG=""
-STASHED=0; STARTED=0; EJECUTADOS=0
+WORKTREE_ROOT=""
+WORKTREE=""
+CURRENT_WT_SHA=""
+STARTED=0; EJECUTADOS=0
 ACTUALIZADOS_CSV=0
 REEMPLAZO_TOTAL=0
 CORRIDA_COMPLETA=0
@@ -1681,27 +1754,21 @@ CHECKOUTS_FALLIDOS=0
 declare -A CSV_MODIFICADOS=()
 
 cleanup() {
-  # Blindar la restauración frente a un segundo SIGINT/SIGTERM
+  # Blindar la limpieza frente a un segundo SIGINT/SIGTERM
   trap '' INT TERM
-  if (( STARTED == 1 )); then
+  cd "$REPO" 2>/dev/null || true
+
+  if [[ -n "${WORKTREE:-}" ]]; then
     echo
-    echo ">> Restaurando estado original ($ORIG_REF)..."
-    limpiar_arbol
-    git checkout -q "$ORIG_REF"
-    local stash_restored=1
-    if (( STASHED == 1 )); then
-      local target_stash=""
-      if [[ -n "$STASH_MSG" ]]; then
-        target_stash="$(git stash list --format='%gd|%gs' | awk -F'|' -v m="$STASH_MSG" 'index($2, m) > 0 {print $1; exit}')"
-      fi
-      if [[ -n "$target_stash" ]]; then
-        git stash pop -q "$target_stash" && echo ">> Stash recuperado ($target_stash)." \
-          || { stash_restored=0; echo "!! No se pudo aplicar $target_stash solo. Revisa 'git stash list' y haz 'git stash pop $target_stash'." >&2; }
-      else
-        git stash pop -q && echo ">> Stash recuperado." \
-          || { stash_restored=0; echo "!! No se pudo aplicar el stash solo. Revisa 'git stash list' y haz 'git stash pop'." >&2; }
-      fi
-    fi
+    echo ">> Limpiando worktree temporal..."
+    git -C "$REPO" worktree remove --force "$WORKTREE" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "${WORKTREE_ROOT:-}" && -d "$WORKTREE_ROOT" ]]; then
+    rm -rf -- "$WORKTREE_ROOT"
+  fi
+
+  if (( STARTED == 1 )); then
+    git -C "$REPO" worktree prune >/dev/null 2>&1 || true
 
     local instalar_desde_acum=0
     if (( INSTALAR_CSV == 1 && ACTUALIZADOS_CSV > 0 )); then
@@ -1710,31 +1777,16 @@ cleanup() {
       fi
     fi
 
-    local rel_csv basename_csv csv_file
+    local rel_csv csv_file
     if (( instalar_desde_acum == 1 )); then
       for rel_csv in "${!CSV_MODIFICADOS[@]}"; do
         csv_file="$ACUM/$rel_csv"
         if [[ -f "$csv_file" ]]; then
-          mkdir -p "$(dirname "$rel_csv")" && cp -a "$csv_file" "$rel_csv" \
+          mkdir -p "$(dirname "$REPO/$rel_csv")" && cp -a "$csv_file" "$REPO/$rel_csv" \
             && echo ">> CSV actualizado instalado en $rel_csv (original respaldado en $SALIDA/respaldo_original)"
         fi
       done
     else
-      if [[ -n "$CSV_DEST_REL" && -f "$SALIDA/respaldo_original/$CSV_DEST_REL" && ! -f "$CSV_DEST_REL" ]]; then
-        mkdir -p "$(dirname "$CSV_DEST_REL")" && cp -a "$SALIDA/respaldo_original/$CSV_DEST_REL" "$CSV_DEST_REL" \
-          && echo ">> CSV original restaurado en $CSV_DEST_REL"
-      fi
-      if [[ -d "$SALIDA/respaldo_original/$DIRECTORIO_SRC" ]]; then
-        for csv_file in "$SALIDA/respaldo_original/$DIRECTORIO_SRC/"*.csv; do
-          if [[ -f "$csv_file" ]]; then
-            basename_csv="$(basename "$csv_file")"
-            if [[ ! -f "$DIRECTORIO_SRC/$basename_csv" ]]; then
-              mkdir -p "$DIRECTORIO_SRC" && cp -a "$csv_file" "$DIRECTORIO_SRC/$basename_csv" \
-                && echo ">> CSV original restaurado en $DIRECTORIO_SRC/$basename_csv"
-            fi
-          fi
-        done
-      fi
       if (( REEMPLAZO_TOTAL == 1 && ACTUALIZADOS_CSV > 0 )); then
         echo "!! Aviso: el reemplazo total no se completó (interrumpido=$INTERRUMPIDO, checkouts_fallidos=$CHECKOUTS_FALLIDOS); se conservó intacto el CSV original." >&2
         echo "!! Los resultados parciales quedaron guardados en: $SALIDA/acumulados/" >&2
@@ -1743,9 +1795,7 @@ cleanup() {
       fi
     fi
 
-    if (( stash_restored == 1 )); then
-      rm -f "$STATE_FILE"
-    fi
+    rm -f "$STATE_FILE"
   fi
   rm -rf "$SNAP" "$ACUM"
 }
@@ -1753,7 +1803,7 @@ trap cleanup EXIT
 trap 'INTERRUMPIDO=1; exit 130' INT TERM
 
 # ------------------------------- Preparación ---------------------------------
-# 1) Lo acumulativo SIEMPRE se toma de tu árbol actual (antes del stash)
+# 1) Lo acumulativo SIEMPRE se toma de tu árbol actual sin modificar el repo
 mkdir -p "$ACUM/$DIRECTORIO_SRC"
 cp -a "$DIRECTORIO_SRC/"*.csv "$ACUM/$DIRECTORIO_SRC/" 2>/dev/null || true
 if [[ -n "$CSV_DEST_REL" && -f "$CSV_DEST_REL" ]]; then
@@ -1761,35 +1811,12 @@ if [[ -n "$CSV_DEST_REL" && -f "$CSV_DEST_REL" ]]; then
   cp -a "$CSV_DEST_REL" "$ACUM/$CSV_DEST_REL"
 fi
 
-# 2) Rutas fijas desde el árbol actual (antes del stash)
+# 2) Rutas fijas desde el árbol actual o desde el worktree temporal de $RAMA
 if [[ "$FUENTE" == "worktree" ]]; then
-  tomar_snapshot
-fi
-
-# 3) Stash de cambios (incluye archivos sin seguimiento)
-if [[ -n "$(git status --porcelain)" ]]; then
-  STASH_MSG="pytest_history_oev_$(date +%s)"
-  git stash push --include-untracked -m "$STASH_MSG" >/dev/null \
-    && STASHED=1 && echo ">> Cambios guardados en stash."
-fi
-STARTED=1
-
-cat > "$STATE_FILE" <<EOF
-PID=$$
-ORIG_REF=$ORIG_REF
-RAMA=$RAMA
-STASHED=$STASHED
-STASH_MSG=$STASH_MSG
-SALIDA=$SALIDA
-VENV_REL=$VENV_REL
-DIRECTORIO_SRC=$DIRECTORIO_SRC
-CSV_DEST_REL=$CSV_DEST_REL
-EOF
-
-git checkout -q "$RAMA" || { echo "No se pudo cambiar a '$RAMA'." >&2; exit 1; }
-
-if [[ "$FUENTE" == "rama" ]]; then
-  tomar_snapshot
+  tomar_snapshot "$REPO"
+else
+  crear_worktree "$RAMA"
+  tomar_snapshot "$WORKTREE"
 fi
 
 # 4) Respaldo de los originales y parche temporal de MAX_RESULTADOS
@@ -2027,22 +2054,33 @@ fi
 
 echo "indice,commit,fecha,autor,asunto,ejecucion,exit_code,passed,failed,errors,skipped,tiempo_pytest_s,tiempo_total_s" > "$CSV"
 
+if [[ -z "$WORKTREE" ]]; then
+  crear_worktree "${COMMITS[0]}"
+fi
+cd "$WORKTREE" || { echo "ERROR: no se pudo acceder al worktree temporal: $WORKTREE" >&2; exit 1; }
+
 # ------------------------------ Bucle principal ------------------------------
 IDX=0
+WT_DIRTY=0
 for c in "${COMMITS[@]}"; do
   IDX=$((IDX + 1))
-  short="$(git rev-parse --short "$c")"
-  fecha="$(git show -s --format=%cI "$c")"
-  autor="$(git show -s --format=%an "$c" | sed 's/"/""/g')"
-  asunto="$(git show -s --format=%s "$c" | sed 's/"/""/g')"
+  IFS=$'\x1f' read -r short fecha autor asunto < <(git -C "$REPO" show -s --format='%h%x1f%cI%x1f%an%x1f%s' "$c")
+  autor="${autor//\"/\"\"}"
+  asunto="${asunto//\"/\"\"}"
 
-  limpiar_arbol
-  if ! git checkout -q --detach "$c"; then
-    CHECKOUTS_FALLIDOS=$((CHECKOUTS_FALLIDOS + 1))
-    echo "[$IDX/$TOTAL] $short  !! checkout falló, se omite" >&2
-    continue
+  if (( WT_DIRTY == 1 )); then
+    limpiar_arbol
+  fi
+  if [[ "$CURRENT_WT_SHA" != "$c" ]]; then
+    if ! git checkout -q --force --detach "$c"; then
+      CHECKOUTS_FALLIDOS=$((CHECKOUTS_FALLIDOS + 1))
+      echo "[$IDX/$TOTAL] $short  !! checkout falló, se omite" >&2
+      continue
+    fi
+    CURRENT_WT_SHA="$c"
   fi
   restaurar_fijos
+  WT_DIRTY=1
   # Capturamos únicamente las filas generadas en este commit para fusionarlas limpiamente
   mkdir -p "$DIRECTORIO_SRC"
   rm -f "$DIRECTORIO_SRC/"*.csv
