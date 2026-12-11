@@ -381,7 +381,6 @@ function inspectDefHeader(lines, defLine, endLine) {
 const PHASE_SETUP_RE = /^(?:async\s+)?with\b[^\n#]*\bfases\.setup\s*\(/;
 const PHASE_EJECUCION_RE = /^(?:async\s+)?with\b[^\n#]*\bfases\.ejecucion\s*\(/;
 const PHASE_VERIFICACION_RE = /^(?:async\s+)?with\b[^\n#]*\bfases\.verificacion\s*\(/;
-const PHASE_CALL_LEGACY_RE = /^(?:async\s+)?with\b[^\n#]*\bfases\.call\s*\(/;
 const PHASE_TEARDOWN_RE = /^(?:async\s+)?with\b[^\n#]*\bfases\.teardown\s*\(/;
 const TRY_STMT_RE = /^try\s*:/;
 const TRY_CLAUSE_RE = /^(?:except\b|else\s*:)/;
@@ -406,13 +405,6 @@ function buildDefaultTestPhasesLines(ind1Len) {
     `${ind2}with fases.teardown():`,
     `${ind3}pass`
   ];
-}
-
-function migrateLegacyCallBlockLines(rawBlockLines) {
-  if (!rawBlockLines.length) return rawBlockLines;
-  const copy = [...rawBlockLines];
-  copy[0] = copy[0].replace(/\bfases\.call(\s*\()/, 'fases.ejecucion$1');
-  return copy;
 }
 
 function findDefParamBounds(lines, defLine, headerEnd) {
@@ -779,7 +771,6 @@ function scanTopLevelBlocks(lines, startIdx, endIdx, baseIndent) {
     else if (FINALLY_STMT_RE.test(code)) kind = 'finally';
     else if (PHASE_EJECUCION_RE.test(code)) kind = 'ejecucion';
     else if (PHASE_VERIFICACION_RE.test(code)) kind = 'verificacion';
-    else if (PHASE_CALL_LEGACY_RE.test(code)) kind = 'call-legacy';
     else if (PHASE_TEARDOWN_RE.test(code)) kind = 'teardown';
 
     if (kind !== 'other') {
@@ -907,9 +898,6 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
       tryBlock.indent,
       PHASE_VERIFICACION_RE
     );
-    const legacyCallBlock = !ejecucionBlock
-      ? findChildPhaseBlock(lines, tryBlock.headerEnd + 1, tryBlock.end, tryBlock.indent, PHASE_CALL_LEGACY_RE)
-      : null;
     const teardownBlock = finallyBlock
       ? findChildPhaseBlock(lines, finallyBlock.headerEnd + 1, finallyBlock.end, finallyBlock.indent, PHASE_TEARDOWN_RE)
       : null;
@@ -920,15 +908,14 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
       groupEnd: finallyBlock ? finallyBlock.end : clausesEnd,
       ejecucionBlock,
       verificacionBlock,
-      legacyCallBlock,
       teardownBlock
     });
   }
 
   const setupBlock = blocks.find(b => b.kind === 'setup') || null;
   const primaryTry = tryGroups.find(g => g.ejecucionBlock && g.verificacionBlock && g.teardownBlock)
-    || tryGroups.find(g => (g.ejecucionBlock || g.verificacionBlock || g.legacyCallBlock) && g.teardownBlock)
-    || tryGroups.find(g => g.ejecucionBlock || g.verificacionBlock || g.legacyCallBlock || g.finallyBlock)
+    || tryGroups.find(g => (g.ejecucionBlock || g.verificacionBlock) && g.teardownBlock)
+    || tryGroups.find(g => g.ejecucionBlock || g.verificacionBlock || g.finallyBlock)
     || tryGroups[0]
     || null;
 
@@ -954,7 +941,6 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
       groupEnd,
       ejecucionBlock,
       verificacionBlock,
-      legacyCallBlock,
       teardownBlock
     } = primaryTry;
     const tryIndLen = tryBlock.indent;
@@ -1014,33 +1000,31 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
 
     newSection.push(...lines.slice(tryBlock.start, tryBlock.headerEnd + 1));
     const ejInTry = ejecucionBlock && ejecucionBlock.end <= tryEndEff ? ejecucionBlock : null;
-    const legInTry = !ejInTry && legacyCallBlock && legacyCallBlock.end <= tryEndEff ? legacyCallBlock : null;
-    const effEj = ejInTry || legInTry;
     const verInTry = verificacionBlock && verificacionBlock.end <= tryEndEff ? verificacionBlock : null;
 
-    const standaloneEj = !effEj
-      ? (blocks.find(b => (b.kind === 'ejecucion' || b.kind === 'call-legacy') && b.start > groupEnd) || null)
+    const standaloneEj = !ejInTry
+      ? (blocks.find(b => b.kind === 'ejecucion' && b.start > groupEnd) || null)
       : null;
     const standaloneVer = !verInTry
       ? (blocks.find(b => b.kind === 'verificacion' && b.start > groupEnd) || null)
       : null;
 
-    const formatEj = (blk, targetIndent, isLegacy) => {
+    const formatEj = (blk, targetIndent) => {
       if (!blk.hasStmt) needsPytestImport = true;
       const raw = lines.slice(blk.start, blk.end + 1);
-      return fixPhaseBlockLines(isLegacy ? migrateLegacyCallBlockLines(raw) : raw, targetIndent, DEFAULT_EJECUCION_SKIP);
+      return fixPhaseBlockLines(raw, targetIndent, DEFAULT_EJECUCION_SKIP);
     };
 
-    if (effEj && verInTry) {
-      const ordered = effEj.start <= verInTry.start
-        ? [{ blk: effEj, role: 'ej' }, { blk: verInTry, role: 'ver' }]
-        : [{ blk: verInTry, role: 'ver' }, { blk: effEj, role: 'ej' }];
+    if (ejInTry && verInTry) {
+      const ordered = ejInTry.start <= verInTry.start
+        ? [{ blk: ejInTry, role: 'ej' }, { blk: verInTry, role: 'ver' }]
+        : [{ blk: verInTry, role: 'ver' }, { blk: ejInTry, role: 'ej' }];
       if (ordered[0].blk.start > tryBlock.headerEnd + 1) {
         newSection.push(...lines.slice(tryBlock.headerEnd + 1, ordered[0].blk.start));
       }
       newSection.push(
         ...(ordered[0].role === 'ej'
-          ? formatEj(effEj, effEj.indent, effEj === legInTry)
+          ? formatEj(ejInTry, ejInTry.indent)
           : fixPhaseBlockLines(lines.slice(verInTry.start, verInTry.end + 1), verInTry.indent, 'pass'))
       );
       if (ordered[1].blk.start > ordered[0].blk.end + 1) {
@@ -1050,18 +1034,18 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
       }
       newSection.push(
         ...(ordered[1].role === 'ej'
-          ? formatEj(effEj, effEj.indent, effEj === legInTry)
+          ? formatEj(ejInTry, ejInTry.indent)
           : fixPhaseBlockLines(lines.slice(verInTry.start, verInTry.end + 1), verInTry.indent, 'pass'))
       );
       if (ordered[1].blk.end < tryEndEff) {
         newSection.push(...lines.slice(ordered[1].blk.end + 1, tryEndEff + 1));
       }
-    } else if (effEj) {
-      if (effEj.start > tryBlock.headerEnd + 1) {
-        newSection.push(...lines.slice(tryBlock.headerEnd + 1, effEj.start));
+    } else if (ejInTry) {
+      if (ejInTry.start > tryBlock.headerEnd + 1) {
+        newSection.push(...lines.slice(tryBlock.headerEnd + 1, ejInTry.start));
       }
-      newSection.push(...formatEj(effEj, effEj.indent, effEj === legInTry));
-      const afterEj = effEj.end < tryEndEff ? lines.slice(effEj.end + 1, tryEndEff + 1) : [];
+      newSection.push(...formatEj(ejInTry, ejInTry.indent));
+      const afterEj = ejInTry.end < tryEndEff ? lines.slice(ejInTry.end + 1, tryEndEff + 1) : [];
       const trimmedAfterEj = trimBlankEdgeLines(afterEj);
       if (standaloneVer) {
         consumedTrailing.push(standaloneVer);
@@ -1087,7 +1071,7 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
       if (standaloneEj) {
         consumedTrailing.push(standaloneEj);
         if (trimmedBeforeVer.length) newSection.push(...beforeVer);
-        newSection.push(...formatEj(standaloneEj, tryIndLen + 4, standaloneEj.kind === 'call-legacy'), '');
+        newSection.push(...formatEj(standaloneEj, tryIndLen + 4), '');
       } else if (hasExecutableCode(trimmedBeforeVer)) {
         newSection.push(`${tryInd2}with fases.ejecucion():`, ...reindentBlock(trimmedBeforeVer, tryIndLen + 8), '');
       } else {
@@ -1111,7 +1095,7 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
       const trimmedTry = trimBlankEdgeLines(innerTryLines);
       if (standaloneEj) {
         consumedTrailing.push(standaloneEj);
-        newSection.push(...formatEj(standaloneEj, tryIndLen + 4, standaloneEj.kind === 'call-legacy'));
+        newSection.push(...formatEj(standaloneEj, tryIndLen + 4));
       } else if (hasExecutableCode(trimmedTry)) {
         newSection.push(`${tryInd2}with fases.ejecucion():`, ...reindentBlock(trimmedTry, tryIndLen + 8));
       } else {
@@ -1204,12 +1188,6 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
         setupBlock.end,
         setupBlock.indent,
         PHASE_EJECUCION_RE
-      ) || findChildPhaseBlock(
-        lines,
-        setupBlock.headerEnd + 1,
-        setupBlock.end,
-        setupBlock.indent,
-        PHASE_CALL_LEGACY_RE
       );
       const nestedVer = findChildPhaseBlock(
         lines,
@@ -1219,8 +1197,7 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
         PHASE_VERIFICACION_RE
       );
       if (nestedEj) {
-        const rawEj = lines.slice(nestedEj.start, nestedEj.end + 1);
-        extractedEj = PHASE_CALL_LEGACY_RE.test(rawEj[0].trim()) ? migrateLegacyCallBlockLines(rawEj) : rawEj;
+        extractedEj = lines.slice(nestedEj.start, nestedEj.end + 1);
         setupEndEff = Math.min(setupEndEff, nestedEj.start - 1);
       }
       if (nestedVer) {
@@ -1267,9 +1244,7 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
       consumedRanges.push([standaloneTeardown.start, standaloneTeardown.end]);
     }
 
-    const standaloneEj = blocks.find(b => b.kind === 'ejecucion')
-      || blocks.find(b => b.kind === 'call-legacy')
-      || null;
+    const standaloneEj = blocks.find(b => b.kind === 'ejecucion') || null;
     if (standaloneEj) consumedRanges.push([standaloneEj.start, standaloneEj.end]);
 
     const standaloneVer = blocks.find(b => b.kind === 'verificacion') || null;
@@ -1290,11 +1265,7 @@ function ensureTestPhasesStructure(lines, defLine, headerEnd, endLine) {
     } else if (standaloneEj) {
       if (!standaloneEj.hasStmt) needsPytestImport = true;
       const rawEj = lines.slice(standaloneEj.start, standaloneEj.end + 1);
-      ejecucionOut = fixPhaseBlockLines(
-        standaloneEj.kind === 'call-legacy' ? migrateLegacyCallBlockLines(rawEj) : rawEj,
-        ind1Len + 4,
-        DEFAULT_EJECUCION_SKIP
-      );
+      ejecucionOut = fixPhaseBlockLines(rawEj, ind1Len + 4, DEFAULT_EJECUCION_SKIP);
     } else if (hasExecutableCode(trimmedRemaining)) {
       ejecucionOut = [`${ind2}with fases.ejecucion():`, ...reindentBlock(trimmedRemaining, ind1Len + 8)];
       remainingConsumed = true;
@@ -1589,7 +1560,6 @@ function isPhaseWrapperHeader(code) {
   return PHASE_SETUP_RE.test(code)
     || PHASE_EJECUCION_RE.test(code)
     || PHASE_VERIFICACION_RE.test(code)
-    || PHASE_CALL_LEGACY_RE.test(code)
     || PHASE_TEARDOWN_RE.test(code)
     || TRY_STMT_RE.test(code);
 }
@@ -1655,7 +1625,6 @@ function collectTestFunctionLines(pyContent, range) {
         if (PHASE_SETUP_RE.test(code)) phaseStack.push({ phase: 'setup', indent: ind });
         else if (PHASE_EJECUCION_RE.test(code)) phaseStack.push({ phase: 'ejecucion', indent: ind });
         else if (PHASE_VERIFICACION_RE.test(code)) phaseStack.push({ phase: 'verificacion', indent: ind });
-        else if (PHASE_CALL_LEGACY_RE.test(code)) phaseStack.push({ phase: 'call', indent: ind });
         else if (PHASE_TEARDOWN_RE.test(code)) phaseStack.push({ phase: 'teardown', indent: ind });
         lineMeta.set(k, { kind: 'code', indent: ind, code });
       } else {

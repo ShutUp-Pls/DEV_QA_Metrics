@@ -66,10 +66,6 @@ INSTALAR_CSV="${INSTALAR_CSV:-1}"
 # historial durante esta corrida, se sube ese valor SOLO en la copia temporal.
 MAX_RESULTADOS_TEMPORAL="${MAX_RESULTADOS_TEMPORAL:-1000000}"
 
-# Detección de columnas en los CSV (vacío = autodetección por nombre/contenido)
-COL_COMMIT="${COL_COMMIT:-}"
-COL_TEST="${COL_TEST:-}"
-
 # Rutas FIJAS: se restauran desde la copia en cada versión.
 # Además se detectan automáticamente: tests.py, test_*.py, *_tests.py,
 # conftest.py y carpetas "tests" (según tu python_files).
@@ -660,15 +656,30 @@ with open(plan_path, "w", encoding="utf-8") as f:
 PY
 }
 
-obtener_commits_faltantes() {  # obtener_commits_faltantes RAMA_FILE PLAN_JSON COL_COMMIT COL_TEST CSV1 [CSV2...]
+obtener_commits_faltantes() {  # obtener_commits_faltantes RAMA_FILE PLAN_JSON CSV1 [CSV2...]
   python3 - "$@" <<'PY'
 import csv, json, os, re, sys
 
 rama_commits_path = sys.argv[1]
 plan_path = sys.argv[2]
-col_commit_env = sys.argv[3].strip()
-col_test_env = sys.argv[4].strip()
-csv_paths = [p for p in sys.argv[5:] if os.path.isfile(p)]
+csv_paths = [p for p in sys.argv[3:] if os.path.isfile(p)]
+
+ESQUEMA_CONFTEST = (
+    "fecha_ejecucion", "modulo_archivo", "nombre_caso_prueba",
+    "resultado_final", "mensaje_error",
+    "duracion_setup", "duracion_ejecucion", "duracion_verificacion", "duracion_teardown",
+    "consultas_db", "consultas_lectura", "consultas_escritura",
+    "tiempo_db_total_s", "tiempo_db_promedio_s", "consulta_mas_lenta_s",
+    "consultas_duplicadas", "memoria_peak_mb", "memoria_final_mb",
+    "marcadores", "ruta_completa", "git_version",
+)
+IDX_COMMIT = ESQUEMA_CONFTEST.index("git_version")
+IDX_TEST = ESQUEMA_CONFTEST.index("nombre_caso_prueba")
+IDX_RUTA = ESQUEMA_CONFTEST.index("ruta_completa")
+IDX_FASES = tuple(
+    ESQUEMA_CONFTEST.index(c)
+    for c in ("duracion_setup", "duracion_ejecucion", "duracion_verificacion", "duracion_teardown")
+)
 
 with open(rama_commits_path, "r", encoding="utf-8") as f:
     rama_commits = [line.strip().lower() for line in f if line.strip()]
@@ -683,86 +694,6 @@ if not csv_paths:
     for c in rama_commits:
         print(c)
     sys.exit(0)
-
-exactas_commit = {"git_version", "commit", "commit_hash", "git_commit", "commit_sha", "sha", "hash", "commit_id", "version_git"}
-parciales_commit = ("git_version", "commit", "sha", "hash", "version", "rev")
-
-p1_test = {"nodeid", "node_id", "test_id", "id_test", "pytest_nodeid", "full_test_name"}
-p2_test = {
-    "nombre_caso_prueba", "test", "test_name", "nombre_test", "nombre_prueba", "prueba",
-    "test_case", "testcase", "caso", "caso_prueba", "caso_de_prueba", "case", "funcion",
-    "function", "func", "metodo", "method", "item", "name", "nombre"
-}
-p3_test_inc = ("nodeid", "node_id", "test", "prueba", "caso", "func", "method", "metodo", "item")
-p3_test_exc = (
-    "commit", "hash", "sha", "git", "version", "rev", "fecha", "date", "time", "tiempo",
-    "duration", "duracion", "ms", "seg", "sec", "status", "estado", "result", "resultado",
-    "pass", "fail", "skip", "err", "ok", "exit", "code", "rc", "run", "ejecucion", "iter",
-    "mem", "ram", "cpu", "mb", "kb", "byte", "count", "total", "num", "avg", "mean",
-    "min", "max", "std", "med", "p95", "p99", "story", "historia", "marker", "suite",
-    "modulo", "module", "archivo", "file", "clase", "class", "autor", "author", "msg",
-    "mensaje", "asunto", "subject", "branch", "rama"
-)
-qual_file = {"archivo", "file", "filename", "module", "modulo", "ruta", "path"}
-qual_class = {"clase", "class", "classname", "test_class"}
-
-def detectar_cols_commit(header_low, datos):
-    if col_commit_env:
-        if col_commit_env.isdigit() and int(col_commit_env) < len(header_low):
-            return [int(col_commit_env)], True
-        for i, h in enumerate(header_low):
-            if h == col_commit_env.lower():
-                return [i], True
-    cols = [i for i, h in enumerate(header_low) if h in exactas_commit]
-    for i, h in enumerate(header_low):
-        if i not in cols and any(k in h for k in parciales_commit):
-            cols.append(i)
-    usar = False
-    for fila in datos:
-        for idx in cols:
-            if idx < len(fila) and hex_re.match(fila[idx].strip()):
-                usar = True
-                break
-        if usar:
-            break
-    return cols, usar
-
-def detectar_cols_test(header_low, commit_cols):
-    if col_test_env:
-        if col_test_env.isdigit() and int(col_test_env) < len(header_low):
-            return int(col_test_env), [int(col_test_env)]
-        for i, h in enumerate(header_low):
-            if h == col_test_env.lower():
-                return i, [i]
-    cset = set(commit_cols)
-    prim = None
-    for i, h in enumerate(header_low):
-        if i not in cset and h in p1_test:
-            return i, [i]
-    for i, h in enumerate(header_low):
-        if i not in cset and h in p2_test:
-            prim = i
-            break
-    if prim is None:
-        p3_exc_set = set(p3_test_exc)
-        for i, h in enumerate(header_low):
-            tokens = set(re.split(r'[^a-z0-9]+', h))
-            if i not in cset and any(k in h for k in p3_test_inc) and not (tokens & p3_exc_set):
-                prim = i
-                break
-    if prim is None:
-        return None, []
-    cols = []
-    for i, h in enumerate(header_low):
-        if i != prim and i not in cset and h in qual_file:
-            cols.append(i)
-            break
-    for i, h in enumerate(header_low):
-        if i != prim and i not in cset and h in qual_class:
-            cols.append(i)
-            break
-    cols.append(prim)
-    return prim, cols
 
 cache_rama = {}
 def idx_en_rama(val):
@@ -783,66 +714,48 @@ def idx_en_rama(val):
 
 def leer_filas(path):
     with open(path, "r", encoding="utf-8-sig", errors="replace", newline="") as f:
-        muestra = f.read(4096)
-        f.seek(0)
-        if not muestra.strip():
-            return None, []
-        primera = next((ln for ln in muestra.splitlines() if ln.strip()), "")
-        delim = ";" if primera.count(";") > primera.count(",") else ","
-        filas = [r for r in csv.reader(f, delimiter=delim) if any(c.strip() for c in r)]
+        filas = [r for r in csv.reader(f, delimiter=",") if any(c.strip() for c in r)]
     if len(filas) < 2:
         return (filas[0] if filas else None), []
     return filas[0], filas[1:]
 
 por_csv = []
-union_commits_tests = {}  # idx -> set of strings
-algun_test_col = False
+union_commits_tests = {}
 
 for path in csv_paths:
     header, datos = leer_filas(path)
     if not header or not datos:
         por_csv.append((path, "EMPTY", set()))
         continue
-    header_low = [h.strip().lower() for h in header]
-    c_cols, usar_c = detectar_cols_commit(header_low, datos)
-    prim_t, t_cols = detectar_cols_test(header_low, c_cols if usar_c else [])
-    if prim_t is not None:
-        algun_test_col = True
+    if tuple(h.strip() for h in header) != ESQUEMA_CONFTEST:
+        por_csv.append((path, "SCHEMA_MISMATCH", set()))
+        continue
 
     vistos = set()
     sin_match_en_rama = 0
+    filas_incompletas = 0
     for fila in datos:
-        r_idx = None
-        if usar_c:
-            for idx in c_cols:
-                if idx < len(fila):
-                    v = fila[idx].strip()
-                    if hex_re.match(v):
-                        r_idx = idx_en_rama(v)
-                        if r_idx is None:
-                            sin_match_en_rama += 1
-                        break
-        else:
-            for cell in fila:
-                v = cell.strip()
-                if hex_re.match(v):
-                    r_idx = idx_en_rama(v)
-                    if r_idx is not None:
-                        break
+        if len(fila) != len(ESQUEMA_CONFTEST) or any(not fila[idx].strip() for idx in IDX_FASES):
+            filas_incompletas += 1
+            continue
+        v = fila[IDX_COMMIT].strip()
+        r_idx = idx_en_rama(v) if hex_re.match(v) else None
         if r_idx is None:
+            if hex_re.match(v):
+                sin_match_en_rama += 1
             continue
         vistos.add(r_idx)
         bucket = union_commits_tests.setdefault(r_idx, set())
-        if prim_t is not None and prim_t < len(fila):
-            pv = fila[prim_t].strip()
-            if pv:
-                bucket.add(pv)
-            if len(t_cols) > 1:
-                comp = "::".join(fila[i].strip() for i in t_cols if i < len(fila) and fila[i].strip())
-                if comp:
-                    bucket.add(comp)
+        pv = fila[IDX_TEST].strip()
+        if pv:
+            bucket.add(pv)
+        rv = fila[IDX_RUTA].strip()
+        if rv:
+            bucket.add(rv)
 
-    if not vistos and sin_match_en_rama > 0:
+    if not vistos and filas_incompletas > 0:
+        por_csv.append((path, "OK", set()))
+    elif not vistos and sin_match_en_rama > 0:
         por_csv.append((path, "NO_MATCH", set()))
     elif not vistos:
         por_csv.append((path, "NO_HASH", set()))
@@ -861,7 +774,6 @@ def coincide_candidato(cand, seen_val, is_k_pattern):
     c = norm_path(cand).lower()
     sv = norm_path(seen_val).lower()
     if is_k_pattern:
-        # Si es expresión booleana de pytest -k, no arriesgar omitir commits
         if re.search(r'(^|\s)(and|or|not)(\s|$)', c) or "(" in c or ")" in c:
             return False
         return c in sv
@@ -869,11 +781,9 @@ def coincide_candidato(cand, seen_val, is_k_pattern):
     tiene_param = "[" in c
     sv_cmp = sv if tiene_param else sin_param(sv)
     c_cmp = c
-
     if sv_cmp == c_cmp:
         return True
 
-    # Generar variantes válidas del candidato (full, basename::item, Clase::func, func)
     variantes = {c_cmp}
     if "::" in c_cmp:
         partes = c_cmp.split("::")
@@ -886,16 +796,11 @@ def coincide_candidato(cand, seen_val, is_k_pattern):
             variantes.add("::".join(resto[-2:]))
     return sv_cmp in variantes
 
-# Caso A: con --test -> revisar qué commits faltan para los tests pedidos
 if selector_groups:
-    if not algun_test_col and any(st == "OK" for _, st, _ in por_csv):
-        print("WARN_NO_TEST_COL")
-        cubiertos = set().union(*(s for _, st, s in por_csv if st == "OK"))
-        for i, sha in enumerate(rama_commits):
-            if i not in cubiertos:
-                print(sha)
+    incompat = next((p for p, st, _ in por_csv if st == "SCHEMA_MISMATCH"), None)
+    if incompat:
+        print(f"ERROR SCHEMA_MISMATCH {os.path.basename(incompat)}")
         sys.exit(0)
-
     print("OK")
     for i, sha in enumerate(rama_commits):
         seen_set = union_commits_tests.get(i, set())
@@ -913,12 +818,11 @@ if selector_groups:
             print(sha)
     sys.exit(0)
 
-# Caso B: sin --test -> revisar commits faltantes del/los CSV
 if len(por_csv) > 1:
     estados = [st for _, st, _ in por_csv]
     conjuntos = [s for _, st, s in por_csv if st == "OK"]
     hay_error = any(st in ("NO_MATCH", "NO_HASH") for st in estados)
-    hay_vacio = any(st == "EMPTY" for st in estados)
+    hay_vacio = any(st in ("EMPTY", "SCHEMA_MISMATCH") for st in estados)
     diferentes = len(conjuntos) > 1 and any(s != conjuntos[0] for s in conjuntos[1:])
     if hay_error or diferentes or (conjuntos and hay_vacio):
         print("CONFLICT")
@@ -928,6 +832,8 @@ if len(por_csv) > 1:
                 print(f"  - {bn}: {len(s)}/{len(rama_commits)} commits registrados")
             elif st == "EMPTY":
                 print(f"  - {bn}: vacío")
+            elif st == "SCHEMA_MISMATCH":
+                print(f"  - {bn}: esquema incompatible con conftest.py")
             else:
                 print(f"  - {bn}: sin commits válidos en la rama ({st})")
         sys.exit(0)
@@ -945,8 +851,8 @@ for i, sha in enumerate(rama_commits):
 PY
 }
 
-reemplazar_commit_en_csv() {  # reemplazar_commit_en_csv RAMA_FILE ORIG_CSV NEW_CSV TARGET_SHA WIPE_COMMIT COL_COMMIT COL_TEST FILTRO_TESTS STRICT_TESTS
-  python3 - "$1" "$2" "$3" "$4" "$5" "$6" "$7" "${8:-0}" "${9:-}" <<'PY'
+reemplazar_commit_en_csv() {  # reemplazar_commit_en_csv RAMA_FILE ORIG_CSV NEW_CSV TARGET_SHA WIPE_COMMIT FILTRO_TESTS STRICT_TESTS
+  python3 - "$1" "$2" "$3" "$4" "$5" "${6:-0}" "${7:-}" <<'PY'
 import csv, os, re, sys, tempfile
 
 rama_commits_path = sys.argv[1]
@@ -954,10 +860,21 @@ orig_path = sys.argv[2]
 new_path = sys.argv[3]
 target_sha = sys.argv[4].strip().lower()
 wipe_commit = sys.argv[5] == "1"
-col_commit_env = sys.argv[6].strip()
-col_test_env = sys.argv[7].strip()
-filtro_tests_activo = sys.argv[8] == "1"
-strict_tests_raw = sys.argv[9].strip()
+filtro_tests_activo = sys.argv[6] == "1"
+strict_tests_raw = sys.argv[7].strip()
+
+ESQUEMA_CONFTEST = (
+    "fecha_ejecucion", "modulo_archivo", "nombre_caso_prueba",
+    "resultado_final", "mensaje_error",
+    "duracion_setup", "duracion_ejecucion", "duracion_verificacion", "duracion_teardown",
+    "consultas_db", "consultas_lectura", "consultas_escritura",
+    "tiempo_db_total_s", "tiempo_db_promedio_s", "consulta_mas_lenta_s",
+    "consultas_duplicadas", "memoria_peak_mb", "memoria_final_mb",
+    "marcadores", "ruta_completa", "git_version",
+)
+IDX_COMMIT = ESQUEMA_CONFTEST.index("git_version")
+IDX_TEST = ESQUEMA_CONFTEST.index("nombre_caso_prueba")
+IDX_RUTA = ESQUEMA_CONFTEST.index("ruta_completa")
 
 with open(rama_commits_path, "r", encoding="utf-8") as f:
     rama_commits = [line.strip().lower() for line in f if line.strip()]
@@ -965,106 +882,34 @@ with open(rama_commits_path, "r", encoding="utf-8") as f:
 allowed_strict = [p.strip() for p in strict_tests_raw.split(",") if p.strip()]
 strict_mode = bool(allowed_strict)
 
-# Blindaje absoluto: con filtro de tests o modo estricto JAMÁS se borra un commit entero
 if filtro_tests_activo or strict_mode:
     wipe_commit = False
 
 hex_re = re.compile(r"^[0-9a-fA-F]{6,40}$")
 
-exactas_commit = {"git_version", "commit", "commit_hash", "git_commit", "commit_sha", "sha", "hash", "commit_id", "version_git"}
-parciales_commit = ("git_version", "commit", "sha", "hash", "version", "rev")
-
-p1_test = {"nodeid", "node_id", "test_id", "id_test", "pytest_nodeid", "full_test_name"}
-p2_test = {
-    "nombre_caso_prueba", "test", "test_name", "nombre_test", "nombre_prueba", "prueba",
-    "test_case", "testcase", "caso", "caso_prueba", "caso_de_prueba", "case", "funcion",
-    "function", "func", "metodo", "method", "item", "name", "nombre"
-}
-p3_test_inc = ("nodeid", "node_id", "test", "prueba", "caso", "func", "method", "metodo", "item")
-p3_test_exc = {
-    "commit", "hash", "sha", "git", "version", "rev", "fecha", "date", "time", "tiempo",
-    "duration", "duracion", "ms", "seg", "sec", "status", "estado", "result", "resultado",
-    "pass", "fail", "skip", "err", "ok", "exit", "code", "rc", "run", "ejecucion", "iter",
-    "mem", "ram", "cpu", "mb", "kb", "byte", "count", "total", "num", "avg", "mean",
-    "min", "max", "std", "med", "p95", "p99", "story", "historia", "marker", "suite",
-    "modulo", "module", "archivo", "file", "clase", "class", "autor", "author", "msg",
-    "mensaje", "asunto", "subject", "branch", "rama"
-}
-qual_file = {"archivo", "file", "filename", "module", "modulo", "ruta", "path"}
-qual_class = {"clase", "class", "classname", "test_class"}
-
 def leer_csv(path):
     if not os.path.isfile(path):
-        return None, None, None, False, "\n"
-    with open(path, "rb") as fb:
-        raw = fb.read()
-    if not raw.strip():
-        return None, None, None, raw.startswith(b"\xef\xbb\xbf"), ("\r\n" if b"\r\n" in raw else "\n")
-    has_bom = raw.startswith(b"\xef\xbb\xbf")
-    line_ending = "\r\n" if b"\r\n" in raw else "\n"
-    with open(path, "r", encoding="utf-8-sig", errors="replace", newline="") as f:
-        muestra = f.read(4096)
-        f.seek(0)
-        primera = next((ln for ln in muestra.splitlines() if ln.strip()), "")
-        delim = ";" if primera.count(";") > primera.count(",") else ","
-        filas = [r for r in csv.reader(f, delimiter=delim) if any(c.strip() for c in r)]
-    if len(filas) < 2:
-        return (filas[0] if filas else None), [], delim, has_bom, line_ending
-    return filas[0], filas[1:], delim, has_bom, line_ending
-
-def detectar_cols_commit(header_low, rows):
-    if col_commit_env:
-        if col_commit_env.isdigit() and int(col_commit_env) < len(header_low):
-            return [int(col_commit_env)], True
-        for i, h in enumerate(header_low):
-            if h == col_commit_env.lower():
-                return [i], True
-    cols = [i for i, h in enumerate(header_low) if h in exactas_commit]
-    for i, h in enumerate(header_low):
-        if i not in cols and any(k in h for k in parciales_commit):
-            cols.append(i)
-    for fila in rows:
-        for idx in cols:
-            if idx < len(fila) and hex_re.match(fila[idx].strip()):
-                return cols, True
-    return cols, False
-
-def detectar_cols_test(header_low, commit_cols):
-    if col_test_env:
-        if col_test_env.isdigit() and int(col_test_env) < len(header_low):
-            idx = int(col_test_env)
-            return idx, [idx]
-        for i, h in enumerate(header_low):
-            if h == col_test_env.lower():
-                return i, [i]
-    cset = set(commit_cols)
-    for i, h in enumerate(header_low):
-        if i not in cset and h in p1_test:
-            return i, [i]
-    prim = None
-    for i, h in enumerate(header_low):
-        if i not in cset and h in p2_test:
-            prim = i
-            break
-    if prim is None:
-        for i, h in enumerate(header_low):
-            tokens = set(re.split(r"[^a-z0-9]+", h))
-            if i not in cset and any(k in h for k in p3_test_inc) and not (tokens & p3_test_exc):
-                prim = i
-                break
-    if prim is None:
         return None, []
-    cols = []
-    for i, h in enumerate(header_low):
-        if i != prim and i not in cset and h in qual_file:
-            cols.append(i)
-            break
-    for i, h in enumerate(header_low):
-        if i != prim and i not in cset and h in qual_class:
-            cols.append(i)
-            break
-    cols.append(prim)
-    return prim, cols
+    with open(path, "r", encoding="utf-8-sig", errors="replace", newline="") as f:
+        filas = [r for r in csv.reader(f, delimiter=",") if any(c.strip() for c in r)]
+    if not filas:
+        return None, []
+    return filas[0], filas[1:]
+
+def escribir_atomico(path, rows):
+    dir_orig = os.path.dirname(path) or "."
+    os.makedirs(dir_orig, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".merge_csv_", dir=dir_orig)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            writer = csv.writer(f, delimiter=",", lineterminator="\n", quoting=csv.QUOTE_ALL)
+            writer.writerow(ESQUEMA_CONFTEST)
+            writer.writerows(rows)
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
 
 def norm_sel_name(s):
     s = s.strip().replace("\\", "/")
@@ -1087,65 +932,30 @@ def coincide_estricto(val):
             return True
     return False
 
-def escribir_atomico(path, header, rows, delim, has_bom, eol):
-    enc_out = "utf-8-sig" if has_bom else "utf-8"
-    dir_orig = os.path.dirname(path) or "."
-    os.makedirs(dir_orig, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(prefix=".merge_csv_", dir=dir_orig)
-    try:
-        with os.fdopen(fd, "w", encoding=enc_out, newline="") as f:
-            writer = csv.writer(f, delimiter=delim, lineterminator=eol)
-            writer.writerow(header)
-            writer.writerows(rows)
-        os.replace(tmp_path, path)
-    except Exception:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
-        raise
-
-new_header, new_rows, new_delim, new_bom, new_eol = leer_csv(new_path)
+new_header, new_rows = leer_csv(new_path)
 if not new_header or not new_rows:
     print("EMPTY_NEW 0 0 0")
     sys.exit(0)
-
-# Si el CSV destino todavía no existe, crear filtrando en modo estricto
-orig_header, orig_rows, orig_delim, orig_bom, orig_eol = leer_csv(orig_path)
-if not orig_header or not orig_rows:
-    rows_to_create = new_rows
-    if strict_mode:
-        nh_low = [h.strip().lower() for h in new_header]
-        nc_cols, nc_use = detectar_cols_commit(nh_low, new_rows)
-        n_prim, _ = detectar_cols_test(nh_low, nc_cols if nc_use else [])
-        if n_prim is None:
-            print("ERROR_NO_TESTCOL 0 0 0")
-            sys.exit(0)
-        rows_to_create = [r for r in new_rows if n_prim < len(r) and coincide_estricto(r[n_prim])]
-        if not rows_to_create:
-            print("EMPTY_NEW 0 0 0")
-            sys.exit(0)
-    escribir_atomico(orig_path, new_header, rows_to_create, new_delim or ",", new_bom, new_eol)
-    print(f"CREATED 0 {len(rows_to_create)} 0")
+if tuple(h.strip() for h in new_header) != ESQUEMA_CONFTEST:
+    print("ERROR_SCHEMA 0 0 0")
     sys.exit(0)
 
-# Si el esquema nuevo eliminó columnas (p. ej. duracion_total), migrar orig al esquema nuevo
-oh_clean = [h.strip() for h in orig_header]
-nh_clean = [h.strip() for h in new_header]
-if oh_clean != nh_clean:
-    orig_map = {col.lower(): idx for idx, col in enumerate(oh_clean)}
-    if all(col.lower() in orig_map for col in nh_clean):
-        orig_rows = [
-            [fila[orig_map[col.lower()]] if orig_map[col.lower()] < len(fila) else "" for col in nh_clean]
-            for fila in orig_rows
-        ]
-        orig_header = list(new_header)
+if strict_mode:
+    new_rows = [r for r in new_rows if len(r) == len(ESQUEMA_CONFTEST) and coincide_estricto(r[IDX_TEST])]
+    if not new_rows:
+        print("EMPTY_NEW 0 0 0")
+        sys.exit(0)
 
-encabezado_low = [h.strip().lower() for h in orig_header]
-cols_prioritarias, usar_prioritarias = detectar_cols_commit(encabezado_low, orig_rows)
-prim_test_col, test_key_cols = detectar_cols_test(encabezado_low, cols_prioritarias if usar_prioritarias else [])
+orig_header, orig_rows = leer_csv(orig_path)
+if orig_header is not None and tuple(h.strip() for h in orig_header) != ESQUEMA_CONFTEST:
+    if filtro_tests_activo or strict_mode:
+        print("ERROR_ORIG_SCHEMA 0 0 0")
+        sys.exit(0)
+    orig_header, orig_rows = None, []
 
-# NUNCA hacer fallback a borrado de commit completo cuando hay filtro de test o modo estricto
-if (filtro_tests_activo or strict_mode) and (prim_test_col is None or not test_key_cols):
-    print("ERROR_NO_TESTCOL 0 0 0")
+if not orig_header or not orig_rows:
+    escribir_atomico(orig_path, new_rows)
+    print(f"CREATED 0 {len(new_rows)} 0")
     sys.exit(0)
 
 cache_rama = {}
@@ -1172,46 +982,18 @@ def coincide_target(val):
     return bool(hex_re.match(v)) and (target_sha.startswith(v) or v.startswith(target_sha))
 
 def extraer_hash_fila(fila):
-    if usar_prioritarias:
-        for idx in cols_prioritarias:
-            if idx < len(fila):
-                v = fila[idx].strip().lower()
-                if hex_re.match(v):
-                    return v
+    if IDX_COMMIT >= len(fila):
         return None
-    for cell in fila:
-        v = cell.strip().lower()
-        if hex_re.match(v) and (coincide_target(v) or idx_en_rama(v) is not None):
-            return v
-    return None
+    v = fila[IDX_COMMIT].strip().lower()
+    return v if hex_re.match(v) else None
 
 def extraer_test_primario(fila):
-    if prim_test_col is None or prim_test_col >= len(fila):
-        return ""
-    return fila[prim_test_col].strip()
+    return fila[IDX_TEST].strip() if IDX_TEST < len(fila) else ""
 
 def extraer_test_key(fila):
-    return tuple((fila[idx].strip().lower() if idx < len(fila) else "") for idx in test_key_cols)
-
-def normalizar_filas_nuevas(oh, nh, rows):
-    oh_clean = [h.strip() for h in oh]
-    nh_clean = [h.strip() for h in nh]
-    if oh_clean == nh_clean:
-        return rows
-    mapa = {col.lower(): idx for idx, col in enumerate(nh_clean)}
-    return [
-        [fila[mapa[col.lower()]] if col.lower() in mapa and mapa[col.lower()] < len(fila) else "" for col in oh_clean]
-        for fila in rows
-    ]
-
-new_rows_norm = normalizar_filas_nuevas(orig_header, new_header, new_rows)
-
-# En modo estricto, descartar cualquier fila nueva que no pertenezca exactamente al test scopeado
-if strict_mode:
-    new_rows_norm = [r for r in new_rows_norm if coincide_estricto(extraer_test_primario(r))]
-    if not new_rows_norm:
-        print("EMPTY_NEW 0 0 0")
-        sys.exit(0)
+    ruta = fila[IDX_RUTA].strip().lower() if IDX_RUTA < len(fila) else ""
+    nombre = fila[IDX_TEST].strip().lower() if IDX_TEST < len(fila) else ""
+    return (ruta, nombre)
 
 commit_indices = [i for i, fila in enumerate(orig_rows) if coincide_target(extraer_hash_fila(fila))]
 
@@ -1230,28 +1012,16 @@ def posicion_cronologica(rows_sin_target, fallback_pos):
             return i
     return len(rows_sin_target)
 
-if wipe_commit or not test_key_cols:
+if wipe_commit:
     set_obj = set(commit_indices)
     sin_objetivo = [r for i, r in enumerate(orig_rows) if i not in set_obj]
     removed_count = len(commit_indices)
-    if commit_indices:
-        pos = posicion_cronologica(sin_objetivo, commit_indices[0] if commit_indices else len(sin_objetivo))
-        estado = ("REPLACED_COMMIT" if test_key_cols else "REPLACED_NO_TESTCOL") if commit_indices else "INSERTED"
-    else:
-        estado = "INSERTED"
-        rama_idx_target = next((i for i, c in enumerate(rama_commits) if c == target_sha), None)
-        pos = len(sin_objetivo)
-        if rama_idx_target is not None:
-            for i, fila in enumerate(sin_objetivo):
-                h = extraer_hash_fila(fila)
-                r_idx = idx_en_rama(h) if h is not None else None
-                if r_idx is not None and r_idx > rama_idx_target:
-                    pos = i
-                    break
-    resultado = sin_objetivo[:pos] + new_rows_norm + sin_objetivo[pos:]
+    pos = posicion_cronologica(sin_objetivo, commit_indices[0] if commit_indices else len(sin_objetivo))
+    estado = "REPLACED_COMMIT" if commit_indices else "INSERTED"
+    resultado = sin_objetivo[:pos] + new_rows + sin_objetivo[pos:]
 else:
     new_keys_order = []
-    for r in new_rows_norm:
+    for r in new_rows:
         k = extraer_test_key(r)
         if k not in new_by_key:
             new_keys_order.append(k)
@@ -1262,7 +1032,7 @@ else:
     if not commit_indices:
         estado = "INSERTED"
         pos = posicion_cronologica(orig_rows, len(orig_rows))
-        resultado = orig_rows[:pos] + new_rows_norm + orig_rows[pos:]
+        resultado = orig_rows[:pos] + new_rows + orig_rows[pos:]
     else:
         indices_to_remove = [i for i in commit_indices if extraer_test_key(orig_rows[i]) in new_by_key]
         if len(indices_to_remove) == len(commit_indices):
@@ -1270,7 +1040,7 @@ else:
             set_rem = set(indices_to_remove)
             sin_obj = [r for i, r in enumerate(orig_rows) if i not in set_rem]
             pos = posicion_cronologica(sin_obj, commit_indices[0])
-            resultado = sin_obj[:pos] + new_rows_norm + sin_obj[pos:]
+            resultado = sin_obj[:pos] + new_rows + sin_obj[pos:]
             estado = "REPLACED"
         else:
             current = list(orig_rows)
@@ -1289,22 +1059,21 @@ else:
             resultado = current
             estado = "MERGED"
 
-# Invariante final antes de escribir: ningún otro test puede haberse alterado o eliminado
 if strict_mode:
     orig_otros = [r for r in orig_rows if not coincide_estricto(extraer_test_primario(r))]
-    res_otros  = [r for r in resultado  if not coincide_estricto(extraer_test_primario(r))]
+    res_otros = [r for r in resultado if not coincide_estricto(extraer_test_primario(r))]
     if orig_otros != res_otros:
         print("INVARIANT_VIOLATION 0 0 0")
         sys.exit(0)
 elif filtro_tests_activo:
     orig_otros = [r for r in orig_rows if extraer_test_key(r) not in new_by_key]
-    res_otros  = [r for r in resultado  if extraer_test_key(r) not in new_by_key]
+    res_otros = [r for r in resultado if extraer_test_key(r) not in new_by_key]
     if orig_otros != res_otros:
         print("INVARIANT_VIOLATION 0 0 0")
         sys.exit(0)
 
-escribir_atomico(orig_path, orig_header, resultado, orig_delim, orig_bom, orig_eol)
-print(f"{estado} {removed_count} {len(new_rows_norm)} {num_tests}")
+escribir_atomico(orig_path, resultado)
+print(f"{estado} {removed_count} {len(new_rows)} {num_tests}")
 PY
 }
 generar_csv_error_si_falta() {  # generar_csv_error_si_falta FULL_SHA SHORT_SHA FECHA_ISO LAST_LOG LAST_RC
@@ -1637,7 +1406,7 @@ fusionar_commit_en_acumulados() {  # fusionar_commit_en_acumulados FULL_SHA SHOR
     local target_rel="${rel_dest:-$DIRECTORIO_SRC/$base_csv}"
     orig_csv="$ACUM/$target_rel"
     mkdir -p "$(dirname "$orig_csv")" "$(dirname "$SALIDA/acumulados/$target_rel")"
-    res="$(reemplazar_commit_en_csv "$RAMA_COMMITS_FILE" "$orig_csv" "$f" "$c_full" "$wipe_commit" "$COL_COMMIT" "$COL_TEST" "$FILTRO_TESTS_ACTIVO" "$strict_tests_arg")"
+    res="$(reemplazar_commit_en_csv "$RAMA_COMMITS_FILE" "$orig_csv" "$f" "$c_full" "$wipe_commit" "$FILTRO_TESTS_ACTIVO" "$strict_tests_arg")"
     read -r est prev_n new_n n_tests <<< "$res"
     case "$est" in
       MERGED)
@@ -1658,15 +1427,6 @@ fusionar_commit_en_acumulados() {  # fusionar_commit_en_acumulados FULL_SHA SHOR
         ACTUALIZADOS_CSV=$((ACTUALIZADOS_CSV + 1))
         echo ">> [$c_short] $target_rel actualizado (commit completo): reemplazadas $prev_n filas previas por $new_n filas nuevas."
         ;;
-      REPLACED_NO_TESTCOL)
-        cp -a "$orig_csv" "$SALIDA/acumulados/$target_rel"
-        CSV_MODIFICADOS["$target_rel"]=1
-        ACTUALIZADOS_CSV=$((ACTUALIZADOS_CSV + 1))
-        echo ">> [$c_short] $target_rel actualizado: reemplazadas $prev_n filas previas por $new_n filas nuevas."
-        if (( FILTRO_TESTS_ACTIVO == 1 )); then
-          echo "!! Aviso: no se detectó columna de test en $target_rel; se reemplazó el commit completo. Si existe, define COL_TEST=<columna>." >&2
-        fi
-        ;;
       INSERTED)
         cp -a "$orig_csv" "$SALIDA/acumulados/$target_rel"
         CSV_MODIFICADOS["$target_rel"]=1
@@ -1682,8 +1442,11 @@ fusionar_commit_en_acumulados() {  # fusionar_commit_en_acumulados FULL_SHA SHOR
       EMPTY_NEW)
         echo "!! Aviso [$c_short]: $target_rel no produjo filas nuevas; se conservan los resultados previos." >&2
         ;;
-      ERROR_NO_TESTCOL)
-        echo "!! ERROR [$c_short]: no se detectó la columna de test en $target_rel; se abortó la escritura para proteger los demás tests. Define COL_TEST=<columna>." >&2
+      ERROR_SCHEMA)
+        echo "!! ERROR [$c_short]: el CSV generado no cumple el esquema exacto de 21 columnas de conftest.py; se abortó la escritura." >&2
+        ;;
+      ERROR_ORIG_SCHEMA)
+        echo "!! ERROR [$c_short]: $target_rel tiene un esquema obsoleto incompatible con conftest.py; ejecuta con --reemplazar sin filtro --test para regenerarlo." >&2
         ;;
       INVARIANT_VIOLATION)
         echo "!! ERROR CRÍTICO [$c_short]: la fusión habría modificado filas de otros tests en $target_rel; escritura cancelada." >&2
@@ -1995,18 +1758,13 @@ else
     RESUMEN_ALCANCE="sin CSV previo (rama completa)"
   else
     mapfile -t FALTANTES_OUT < <(
-      obtener_commits_faltantes "$RAMA_COMMITS_FILE" "$PLAN_JSON" "$COL_COMMIT" "$COL_TEST" "${CSVS_OBJETIVO[@]}"
+      obtener_commits_faltantes "$RAMA_COMMITS_FILE" "$PLAN_JSON" "${CSVS_OBJETIVO[@]}"
     )
     estado_falt="${FALTANTES_OUT[0]:-ERROR}"
     case "$estado_falt" in
       OK)
         COMMITS=("${FALTANTES_OUT[@]:1}")
         RESUMEN_ALCANCE="incremental (solo faltantes)"
-        ;;
-      WARN_NO_TEST_COL)
-        echo "!! Aviso: no se detectó columna de test en el CSV; se evaluarán commits faltantes por hash de commit." >&2
-        COMMITS=("${FALTANTES_OUT[@]:1}")
-        RESUMEN_ALCANCE="incremental (por commit)"
         ;;
       CONFLICT)
         echo "ERROR: hay múltiples CSV en $DIRECTORIO_SRC en distintos estados y no se indicó --us, --csv ni --test:" >&2
@@ -2015,8 +1773,8 @@ else
         exit 1
         ;;
       *)
-        echo "ERROR: no se pudo determinar el estado del CSV ($estado_falt)." >&2
-        echo "Verifica el formato del CSV (o define COL_COMMIT) o ejecuta con --reemplazar." >&2
+        echo "ERROR: el CSV no cumple el esquema exacto de 21 columnas de conftest.py ($estado_falt)." >&2
+        echo "Regenéralo desde cero ejecutando con --reemplazar (sin filtro --test)." >&2
         exit 1
         ;;
     esac

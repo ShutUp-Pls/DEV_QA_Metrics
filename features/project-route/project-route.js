@@ -51,10 +51,6 @@ const DEFAULT_DATA_BRANCH = 'main';
  * ══════════════════════════════════════════════════════════════════════ */
 
 export const CSV_FORMAT = Object.freeze({
-  requiredColumns: Object.freeze(['git_version', 'nombre_caso_prueba']),
-  indicatorColumns: Object.freeze([
-    'resultado_final', 'fecha_ejecucion', 'duracion_ejecucion', 'duracion_verificacion', 'duracion_call', 'ruta_completa'
-  ]),
   columns: Object.freeze([
     'fecha_ejecucion', 'modulo_archivo', 'nombre_caso_prueba',
     'resultado_final', 'mensaje_error',
@@ -64,8 +60,13 @@ export const CSV_FORMAT = Object.freeze({
     'consultas_duplicadas', 'memoria_peak_mb', 'memoria_final_mb',
     'marcadores', 'ruta_completa', 'git_version'
   ]),
+  matchesSchema(headers = []) {
+    return Array.isArray(headers)
+      && headers.length === this.columns.length
+      && this.columns.every((col, idx) => headers[idx] === col);
+  },
   buildDefaultTemplate(delim = ',') {
-    return this.columns.join(delim) + '\n';
+    return this.columns.map(col => `"${col}"`).join(delim) + '\n';
   }
 });
 
@@ -277,9 +278,12 @@ export function ensureCsvIntegrity(rawCsv) {
     return { content: text, restored: false, reason: '' };
   }
   const headers = parseCsvLineSimple(firstLine).map(h => h.trim().toLowerCase());
-  const hasRequired = CSV_FORMAT.requiredColumns.every(col => headers.includes(col));
-  if (!hasRequired) {
-    return { content: CSV_FORMAT.buildDefaultTemplate(), restored: true, reason: 'cabecera CSV inválida' };
+  if (!CSV_FORMAT.matchesSchema(headers)) {
+    return {
+      content: CSV_FORMAT.buildDefaultTemplate(),
+      restored: true,
+      reason: 'esquema CSV distinto al de conftest.py'
+    };
   }
   return { content: text, restored: false, reason: '' };
 }
@@ -389,8 +393,7 @@ function inspectCsvFormat(text, relPath = '', { strictDiscovery = true } = {}) {
 
   const headers = parseCsvLineSimple(lines[0]).map(h => h.trim().toLowerCase());
 
-  if (!CSV_FORMAT.requiredColumns.every(c => headers.includes(c))) return null;
-  if (!CSV_FORMAT.indicatorColumns.some(c => headers.includes(c))) return null;
+  if (!CSV_FORMAT.matchesSchema(headers)) return null;
 
   const testCol = headers.indexOf('nombre_caso_prueba');
   const routeCol = headers.indexOf('ruta_completa');
@@ -567,7 +570,7 @@ function validateFileByExt(ext, text, relPath = '') {
           meta,
           reason: meta.empty ? 'CSV vacío (sin ejecuciones)' : `CSV válido (${meta.rowCount} filas)`
         }
-      : { ok: false, meta: null, reason: 'Formato CSV inválido (requiere columnas git_version, nombre_caso_prueba y métricas QA)' };
+      : { ok: false, meta: null, reason: 'Esquema CSV inválido (requiere exactamente las 21 columnas de conftest.py)' };
   }
   if (ext === 'md') {
     const meta = inspectMdFormat(text);

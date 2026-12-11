@@ -30,6 +30,7 @@ import {
 } from '../components/index.js';
 import {
   CFG, setCFG, loadConfig,
+  CSV_FORMAT,
   createProjectRoute,
   isProjectRouteConnected,
   getProjectDirHandle,
@@ -209,9 +210,9 @@ async function analizarParCsv(pair) {
   }
 
   const parsed = await parseCsvAsync(csvText);
-  const fields = parsed.meta?.fields || [];
-  if (!fields.includes('git_version')) {
-    throw new Error('El CSV no tiene la columna git_version.');
+  const fields = (parsed.meta?.fields || []).map(f => f.trim().toLowerCase());
+  if (!CSV_FORMAT.matchesSchema(fields)) {
+    throw new Error('El CSV no coincide con el esquema exacto de 21 columnas de conftest.py.');
   }
   return analyze(parsed.data);
 }
