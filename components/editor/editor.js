@@ -2,6 +2,7 @@
 // Hereda <qa-switch> y <qa-button> (Nivel 0).
 
 import {
+  escapeHtml,
   createStyleManager,
   setupFactory,
   getThemeAttr,
@@ -16,6 +17,106 @@ const CSS_URL = new URL('./editor.css', import.meta.url).href;
 const LINE_HEIGHT = 20;
 const controllers = new WeakMap();
 
+const PY_KEYWORDS = new Set([
+  'and', 'as', 'assert', 'async', 'await', 'break', 'class', 'continue',
+  'def', 'del', 'elif', 'else', 'except', 'finally', 'for', 'from',
+  'global', 'if', 'import', 'in', 'is', 'lambda', 'nonlocal', 'not',
+  'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield'
+]);
+
+const PY_CONSTANTS = new Set(['True', 'False', 'None', 'self', 'cls']);
+
+const PY_BUILTINS = new Set([
+  'abs', 'all', 'any', 'ascii', 'bin', 'bool', 'breakpoint', 'bytearray',
+  'bytes', 'callable', 'chr', 'classmethod', 'compile', 'complex', 'delattr',
+  'dict', 'dir', 'divmod', 'enumerate', 'eval', 'exec', 'filter', 'float',
+  'format', 'frozenset', 'getattr', 'globals', 'hasattr', 'hash', 'help',
+  'hex', 'id', 'input', 'int', 'isinstance', 'issubclass', 'iter', 'len',
+  'list', 'locals', 'map', 'max', 'memoryview', 'min', 'next', 'object',
+  'oct', 'open', 'ord', 'pow', 'print', 'property', 'range', 'repr',
+  'reversed', 'round', 'set', 'setattr', 'slice', 'sorted', 'staticmethod',
+  'str', 'sum', 'super', 'tuple', 'type', 'vars', 'zip',
+  'BaseException', 'Exception', 'AssertionError', 'AttributeError',
+  'FileNotFoundError', 'ImportError', 'IndexError', 'KeyError',
+  'NotImplementedError', 'OSError', 'RuntimeError', 'StopIteration',
+  'TimeoutError', 'TypeError', 'ValueError', 'ZeroDivisionError'
+]);
+
+const PY_TOKEN_RE = /(#[^\n]*)|((?:[rR][bBfF]|[bBfF][rR]|[rRuUbBfF])?(?:"""(?:\\[\s\S]|[^\\])*?(?:"""|$)|'''(?:\\[\s\S]|[^\\])*?(?:'''|$)|"(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?))|(@[A-Za-z_][A-Za-z0-9_.]*)|((?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|(?:\d[\d_]*\.(?:\d[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?[jJ]?|\d[\d_]*(?:[eE][+-]?\d[\d_]*)?[jJ]?))|([A-Za-z_][A-Za-z0-9_]*)|([+\-*/%=<>!&|^~@]+)|(\s+|.)/g;
+
+function highlightPython(code) {
+  if (!code) return '';
+  const out = [];
+  let lineStart = true;
+  let expectName = null;
+
+  for (const m of code.matchAll(PY_TOKEN_RE)) {
+    if (m[1]) {
+      out.push(`<span class="tok-comment">${escapeHtml(m[1])}</span>`);
+      lineStart = false;
+    } else if (m[2]) {
+      out.push(`<span class="tok-string">${escapeHtml(m[2])}</span>`);
+      lineStart = false;
+      expectName = null;
+    } else if (m[3]) {
+      if (lineStart) {
+        out.push(`<span class="tok-decorator">${escapeHtml(m[3])}</span>`);
+      } else {
+        out.push(`<span class="tok-operator">@</span>${escapeHtml(m[3].slice(1))}`);
+      }
+      lineStart = false;
+      expectName = null;
+    } else if (m[4]) {
+      out.push(`<span class="tok-number">${escapeHtml(m[4])}</span>`);
+      lineStart = false;
+      expectName = null;
+    } else if (m[5]) {
+      const id = m[5];
+      let cls = '';
+      if (expectName === 'func') {
+        cls = 'tok-func';
+        expectName = null;
+      } else if (expectName === 'class') {
+        cls = 'tok-class';
+        expectName = null;
+      } else if (PY_KEYWORDS.has(id)) {
+        cls = 'tok-keyword';
+        expectName = id === 'def' ? 'func' : id === 'class' ? 'class' : null;
+      } else if (PY_CONSTANTS.has(id)) {
+        cls = 'tok-const';
+        expectName = null;
+      } else if (PY_BUILTINS.has(id)) {
+        cls = 'tok-builtin';
+        expectName = null;
+      } else {
+        expectName = null;
+        let nextIdx = m.index + id.length;
+        while (nextIdx < code.length && (code[nextIdx] === ' ' || code[nextIdx] === '\t')) nextIdx++;
+        if (code[nextIdx] === '(') cls = 'tok-func';
+      }
+      out.push(cls ? `<span class="${cls}">${escapeHtml(id)}</span>` : escapeHtml(id));
+      lineStart = false;
+    } else if (m[6]) {
+      out.push(`<span class="tok-operator">${escapeHtml(m[6])}</span>`);
+      lineStart = false;
+      expectName = null;
+    } else {
+      const raw = m[7];
+      out.push(escapeHtml(raw));
+      if (raw.includes('\n')) {
+        lineStart = true;
+        expectName = null;
+      } else if (raw.trim() !== '') {
+        lineStart = false;
+        expectName = null;
+      }
+    }
+  }
+
+  if (code.endsWith('\n')) out.push('\u200b');
+  return out.join('');
+}
+
 export class QaEditor extends HTMLElement {
   static get observedAttributes() {
     return ['search-placeholder', 'empty-text', 'empty-status', 'aria-label', 'theme', 'flat', 'readonly'];
@@ -25,6 +126,7 @@ export class QaEditor extends HTMLElement {
     super();
     this._searchOpen = false;
     this._gutterSig = '';
+    this._highlightText = null;
     this._state = {
       hasDocument: false,
       fileTitle: 'Sin archivo cargado',
@@ -78,7 +180,10 @@ export class QaEditor extends HTMLElement {
       <div class="ed-body" part="body">
         <div class="ed-empty-hint" data-ref="emptyHint">Sin archivo cargado.</div>
         <div class="ed-gutter hidden" data-ref="gutter" part="gutter"></div>
-        <textarea class="ed-textarea hidden" data-ref="textarea" part="textarea" spellcheck="false" wrap="off"></textarea>
+        <div class="ed-stage hidden" data-ref="stage" part="stage">
+          <pre class="ed-highlight" data-ref="highlight" part="highlight" aria-hidden="true"></pre>
+          <textarea class="ed-textarea" data-ref="textarea" part="textarea" spellcheck="false" wrap="off"></textarea>
+        </div>
       </div>
       <div class="ed-status" part="status">
         <span data-ref="statusLeft">Listo</span>
@@ -102,6 +207,8 @@ export class QaEditor extends HTMLElement {
     this._searchClose = q('searchClose');
     this._emptyHint = q('emptyHint');
     this._gutter = q('gutter');
+    this._stage = q('stage');
+    this._highlight = q('highlight');
     this._ta = q('textarea');
     this._statusLeft = q('statusLeft');
     this._statusSep = q('statusSep');
@@ -203,7 +310,7 @@ export class QaEditor extends HTMLElement {
     if (!this._state.hasDocument) return;
     const val = Math.max(0, Number(top) || 0);
     this._ta.scrollTop = val;
-    this._gutter.scrollTop = val;
+    this._syncScroll();
   }
 
   focus(options) {
@@ -235,7 +342,7 @@ export class QaEditor extends HTMLElement {
     const relLine = Math.max(0, Number(absLine) - offset);
     const targetTop = Math.max(0, (relLine - contextLines) * LINE_HEIGHT);
     this._ta.scrollTop = targetTop;
-    this._gutter.scrollTop = targetTop;
+    this._syncScroll();
 
     if (focus) {
       const lines = this._ta.value.split('\n');
@@ -243,6 +350,7 @@ export class QaEditor extends HTMLElement {
       for (let i = 0; i < relLine && i < lines.length; i++) pos += lines[i].length + 1;
       this._ta.focus();
       this._ta.setSelectionRange(pos, pos + (lines[relLine]?.length || 0));
+      this._syncScroll();
       this._updateCursorStatus();
     }
   }
@@ -275,7 +383,7 @@ export class QaEditor extends HTMLElement {
     this._ta.setSelectionRange(idx, idx + q.length);
     const top = Math.max(0, (lineIdx - 4) * LINE_HEIGHT);
     this._ta.scrollTop = top;
-    this._gutter.scrollTop = top;
+    this._syncScroll();
     this._updateCursorStatus();
     return true;
   }
@@ -318,6 +426,20 @@ export class QaEditor extends HTMLElement {
 
   _emit(name, detail = {}) {
     this.dispatchEvent(new CustomEvent(name, { bubbles: true, composed: true, detail }));
+  }
+
+  _syncScroll() {
+    const top = this._ta.scrollTop;
+    this._gutter.scrollTop = top;
+    this._highlight.scrollTop = top;
+    this._highlight.scrollLeft = this._ta.scrollLeft;
+  }
+
+  _renderHighlight(code) {
+    const src = String(code ?? '');
+    if (src === this._highlightText) return;
+    this._highlightText = src;
+    this._highlight.innerHTML = highlightPython(src);
   }
 
   _renderGutter(lineCount, offset) {
@@ -379,8 +501,9 @@ export class QaEditor extends HTMLElement {
   _commitInputValue() {
     const normalized = this._ta.value.replace(/\r\n/g, '\n');
     this._state.value = normalized;
+    this._renderHighlight(normalized);
     this._renderGutter(normalized.split('\n').length, this._state.lineOffset || 0);
-    this._gutter.scrollTop = this._ta.scrollTop;
+    this._syncScroll();
     this._updateCursorStatus();
     this._emit('editor-input', { value: normalized });
   }
@@ -425,7 +548,7 @@ export class QaEditor extends HTMLElement {
       this._emptyHint.textContent = st.emptyText;
       this._emptyHint.classList.remove('hidden');
       this._gutter.classList.add('hidden');
-      this._ta.classList.add('hidden');
+      this._stage.classList.add('hidden');
       this._statusLeft.textContent = st.emptyStatus;
       this._statusLeft.title = '';
       this._syncSaveBtn();
@@ -435,15 +558,17 @@ export class QaEditor extends HTMLElement {
     this._syncSearchUI();
     this._emptyHint.classList.add('hidden');
     this._gutter.classList.remove('hidden');
-    this._ta.classList.remove('hidden');
+    this._stage.classList.remove('hidden');
 
     if (updateTextareaValue && this._ta.value !== st.value) {
       this._ta.value = st.value;
     }
 
-    const lineCount = this._ta.value.split('\n').length;
+    const currentVal = this._ta.value;
+    this._renderHighlight(currentVal);
+    const lineCount = currentVal.split('\n').length;
     this._renderGutter(lineCount, st.lineOffset || 0);
-    this._gutter.scrollTop = this._ta.scrollTop;
+    this._syncScroll();
     this._updateCursorStatus();
   }
 
@@ -463,7 +588,7 @@ export class QaEditor extends HTMLElement {
 
     this._ta.addEventListener('input', () => this._commitInputValue());
     this._ta.addEventListener('blur', () => this._emit('editor-blur', { value: this._ta.value }));
-    this._ta.addEventListener('scroll', () => { this._gutter.scrollTop = this._ta.scrollTop; });
+    this._ta.addEventListener('scroll', () => this._syncScroll());
     this._ta.addEventListener('click', () => this._updateCursorStatus());
     this._ta.addEventListener('keyup', () => this._updateCursorStatus());
 
@@ -471,7 +596,7 @@ export class QaEditor extends HTMLElement {
       if (!this._state.hasDocument) return;
       e.preventDefault();
       this._ta.scrollTop += e.deltaY;
-      this._gutter.scrollTop = this._ta.scrollTop;
+      this._syncScroll();
     }, { passive: false });
 
     this._ta.addEventListener('keydown', e => {

@@ -11,6 +11,11 @@
   --_ed-def-color: inherit; --_ed-def-bg: #dcdcdc; --_ed-def-bar: #222;
   --_ed-status-bg: #f5f5f5; --_ed-status-color: inherit; --_ed-status-bd: 1px solid #ccc;
   --_ed-dot: #999; --_ed-dot-clean: #444; --_ed-dot-dirty: #000;
+  --_ed-selection-bg: rgba(37, 99, 235, 0.22);
+  --_ed-tok-comment: #6a737d; --_ed-tok-keyword: #af00db; --_ed-tok-const: #005cc5;
+  --_ed-tok-string: #a31515; --_ed-tok-number: #098658; --_ed-tok-func: #795e26;
+  --_ed-tok-class: #267f99; --_ed-tok-builtin: #267f99; --_ed-tok-decorator: #b45309;
+  --_ed-tok-operator: #374151;
   background: var(--ed-bg, var(--_ed-bg)); color: var(--ed-color, var(--_ed-color));
   border: 1px solid var(--ed-border, var(--_ed-border)); border-radius: var(--ed-radius, var(--_ed-radius));
 }
@@ -40,6 +45,11 @@
   --_ed-in-range-color: #93c5fd; --_ed-in-range-bg: #1e3a8a33;
   --_ed-def-color: #fde047; --_ed-def-bg: #ca8a0433; --_ed-def-bar: #facc15;
   --_ed-status-bg: var(--pri-d, #1d4ed8);
+  --_ed-selection-bg: rgba(59, 130, 246, 0.32);
+  --_ed-tok-comment: #6a9955; --_ed-tok-keyword: #c586c0; --_ed-tok-const: #569cd6;
+  --_ed-tok-string: #ce9178; --_ed-tok-number: #b5cea8; --_ed-tok-func: #dcdcaa;
+  --_ed-tok-class: #4ec9b0; --_ed-tok-builtin: #4ec9b0; --_ed-tok-decorator: #e5c07b;
+  --_ed-tok-operator: #9cdcfe;
 }
 
 * { box-sizing: border-box; }
@@ -68,12 +78,43 @@
 .ed-gutter .ln.in-range { color: var(--ed-in-range-color, var(--_ed-in-range-color)); background: var(--ed-in-range-bg, var(--_ed-in-range-bg)); border-right-color: var(--ed-in-range-bar, var(--_ed-in-range-bar)); }
 .ed-gutter .ln.def-line { color: var(--ed-def-color, var(--_ed-def-color)); background: var(--ed-def-bg, var(--_ed-def-bg)); border-right-color: var(--ed-def-bar, var(--_ed-def-bar)); font-weight: 700; }
 
-.ed-textarea {
-  flex: 1 1 0; min-width: 0; height: 100%; min-height: 0; border: 0; outline: none; resize: none;
-  background: var(--ed-bg, var(--_ed-bg)); color: var(--ed-color, var(--_ed-color));
+.ed-stage {
+  flex: 1 1 0; min-width: 0; height: 100%; min-height: 0; position: relative; overflow: hidden;
+  background: var(--ed-bg, var(--_ed-bg));
+}
+.ed-highlight, .ed-textarea {
+  position: absolute; inset: 0; width: 100%; height: 100%; border: 0; margin: 0;
   font-family: var(--ed-mono, var(--_mono)); font-size: 13px; line-height: 20px;
-  padding: 10px 12px var(--ed-textarea-pb, var(--_textarea-pb)); margin: 0;
-  white-space: pre; overflow: auto; overscroll-behavior: contain; tab-size: 4;
+  font-weight: 400; font-style: normal; font-variant-ligatures: none;
+  letter-spacing: 0; word-spacing: normal; overflow-wrap: normal; word-break: normal;
+  white-space: pre; tab-size: 4; -moz-tab-size: 4;
+}
+.ed-highlight {
+  z-index: 1; pointer-events: none; overflow: hidden;
+  padding: 10px 48px calc(var(--ed-textarea-pb, var(--_textarea-pb)) + 48px) 12px;
+  background: transparent; color: var(--ed-color, var(--_ed-color));
+}
+.ed-highlight .tok-comment { color: var(--ed-tok-comment, var(--_ed-tok-comment)); }
+.ed-highlight .tok-keyword { color: var(--ed-tok-keyword, var(--_ed-tok-keyword)); }
+.ed-highlight .tok-const { color: var(--ed-tok-const, var(--_ed-tok-const)); }
+.ed-highlight .tok-string { color: var(--ed-tok-string, var(--_ed-tok-string)); }
+.ed-highlight .tok-number { color: var(--ed-tok-number, var(--_ed-tok-number)); }
+.ed-highlight .tok-func { color: var(--ed-tok-func, var(--_ed-tok-func)); }
+.ed-highlight .tok-class { color: var(--ed-tok-class, var(--_ed-tok-class)); }
+.ed-highlight .tok-builtin { color: var(--ed-tok-builtin, var(--_ed-tok-builtin)); }
+.ed-highlight .tok-decorator { color: var(--ed-tok-decorator, var(--_ed-tok-decorator)); }
+.ed-highlight .tok-operator { color: var(--ed-tok-operator, var(--_ed-tok-operator)); }
+
+.ed-textarea {
+  z-index: 2; outline: none; resize: none;
+  padding: 10px 12px var(--ed-textarea-pb, var(--_textarea-pb));
+  background: transparent; color: transparent; -webkit-text-fill-color: transparent;
+  caret-color: var(--ed-caret, var(--ed-color, var(--_ed-color)));
+  overflow: auto; overscroll-behavior: contain;
+}
+.ed-textarea::selection {
+  background: var(--ed-selection-bg, var(--_ed-selection-bg));
+  color: transparent; -webkit-text-fill-color: transparent;
 }
 .ed-empty-hint { margin: auto; padding: 2rem; text-align: center; color: var(--ed-muted, var(--_ed-muted)); max-width: 480px; line-height: 1.5; font-size: 0.85rem; }
 
