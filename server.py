@@ -130,11 +130,11 @@ def read_git_commits(raw_path, branch=""):
         candidates = []
         if req_branch:
             candidates.append(req_branch)
+        for preferred in ("main", "master"):
+            if preferred in branches:
+                candidates.append(preferred)
         if current_branch:
             candidates.append(current_branch)
-        for fallback in ("main", "master"):
-            if fallback in branches:
-                candidates.append(fallback)
         candidates.extend(branches)
         candidates.append("HEAD")
 

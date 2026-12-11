@@ -165,7 +165,7 @@ export class QaRunner extends HTMLElement {
             </label>
           </div>
           <div class="rn-adv-item">
-            <label>Rama git
+            <label>Rama git de análisis (commits)
               <input type="text" data-ref="branch" value="main">
             </label>
           </div>
@@ -657,7 +657,7 @@ export class QaRunner extends HTMLElement {
     const prefs = loadPrefs();
     const rcfg = this._config;
     const activeBranch = this._projectBranch || getProjectRouteGitBranch();
-    this._branch.value = activeBranch || prefs.branch || rcfg.rama || 'main';
+    this._branch.value = activeBranch || rcfg.rama || 'main';
     this._execs.value = prefs.execs || rcfg.ejecuciones || 5;
     this._fuente.value = prefs.fuente || rcfg.fuente || 'worktree';
     this._venv.value = prefs.venv ?? rcfg.venv ?? '';
@@ -674,7 +674,6 @@ export class QaRunner extends HTMLElement {
   _savePrefs() {
     try {
       localStorage.setItem(PREFS_KEY, JSON.stringify({
-        branch: this._branch.value || '',
         execs: this._execs.value || '',
         fuente: this._fuente.value || 'worktree',
         venv: this._venv.value || '',
@@ -1021,7 +1020,7 @@ export class QaRunner extends HTMLElement {
       commits,
       replace,
       execs: Math.max(1, parseInt(this._execs.value, 10) || 5),
-      branch: this._branch.value.trim() || this._projectBranch || 'main',
+      branch: this._branch.value.trim() || this._projectBranch || this._config.rama || 'main',
       fuente: this._fuente.value || 'worktree',
       venv: this._venv.value.trim(),
       timeout: Math.max(0, parseInt(this._timeout.value, 10) || 0),

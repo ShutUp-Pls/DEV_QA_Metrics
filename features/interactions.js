@@ -19,6 +19,7 @@ export const PROJECT_ROUTE_INITIAL_STATE = Object.freeze({
   activePyRoute: null,
   commits: [],
   gitBranch: '',
+  gitCurrentBranch: '',
   gitBranches: [],
   isGitRepo: false,
   formats: null
@@ -175,6 +176,9 @@ export const getProjectRouteCommits = (st = getFeatureState('projectRoute')) =>
 
 export const getProjectRouteGitBranch = (st = getFeatureState('projectRoute')) =>
   (isProjectRouteConnected(st) ? String(st.gitBranch || '').trim() : '');
+
+export const getProjectRouteCurrentBranch = (st = getFeatureState('projectRoute')) =>
+  (isProjectRouteConnected(st) ? String(st.gitCurrentBranch || '').trim() : '');
 
 export const getProjectRouteGitBranches = (st = getFeatureState('projectRoute')) =>
   (isProjectRouteConnected(st) && Array.isArray(st.gitBranches) ? st.gitBranches : []);

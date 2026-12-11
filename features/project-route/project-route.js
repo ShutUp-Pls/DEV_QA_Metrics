@@ -44,6 +44,7 @@ let activeController = null;
 
 const BACKUP_DIRS = new Set(['respaldo', 'respaldo_original', 'backup', 'backups']);
 const SCAN_MAX_DEPTH = 6;
+const DEFAULT_DATA_BRANCH = 'main';
 
 /* ══════════════════════════════════════════════════════════════════════
  * 1 · Formatos esperados y plantillas de restauración (.csv y .md)
@@ -1105,7 +1106,7 @@ function buildActiveRoutesPatch(story) {
   };
 }
 
-async function fetchGitCommits(dirHandle, explicitPath = '', branch = '') {
+async function fetchGitCommits(dirHandle, explicitPath = '', branch = DEFAULT_DATA_BRANCH) {
   const empty = { isGitRepo: false, branch: '', currentBranch: '', branches: [], commits: [] };
   const targetPath = cleanInputPath(explicitPath || dirHandle?.fullPath || '');
   if (!dirHandle?.isServerHandle || !targetPath) return empty;
@@ -1217,6 +1218,7 @@ export class QaProjectRoute extends HTMLElement {
     this._storyOverrides = new Map();
     this._commits = [];
     this._gitBranch = '';
+    this._gitCurrentBranch = '';
     this._gitBranches = [];
     this._isGitRepo = false;
 
@@ -1502,6 +1504,7 @@ export class QaProjectRoute extends HTMLElement {
     this._storyOverrides.clear();
     this._commits = [];
     this._gitBranch = '';
+    this._gitCurrentBranch = '';
     this._gitBranches = [];
     this._isGitRepo = false;
 
@@ -1524,6 +1527,7 @@ export class QaProjectRoute extends HTMLElement {
       ...buildActiveRoutesPatch(null),
       commits: [],
       gitBranch: '',
+      gitCurrentBranch: '',
       gitBranches: [],
       isGitRepo: false,
       formats: PROJECT_FORMATS
@@ -1535,25 +1539,35 @@ export class QaProjectRoute extends HTMLElement {
     }
   }
 
-  /** Recarga desde .git la lista de commits del proyecto conectado (para la rama actual o la indicada). */
-  async loadGitCommits(branch = this._gitBranch) {
+  /** Recarga desde .git la lista de commits del proyecto conectado (sobre main por defecto o la rama indicada). */
+  async loadGitCommits(branch = this._gitBranch || DEFAULT_DATA_BRANCH) {
     if (!this._dirHandle) {
       this._commits = [];
       this._gitBranch = '';
+      this._gitCurrentBranch = '';
       this._gitBranches = [];
       this._isGitRepo = false;
-      this._publishState({ commits: [], gitBranch: '', gitBranches: [], isGitRepo: false });
+      this._publishState({
+        commits: [],
+        gitBranch: '',
+        gitCurrentBranch: '',
+        gitBranches: [],
+        isGitRepo: false
+      });
       this._renderGitMeta();
       return { isGitRepo: false, branch: '', currentBranch: '', branches: [], commits: [] };
     }
-    const git = await fetchGitCommits(this._dirHandle, this._fullPath, branch);
+    const targetBranch = String(branch || '').trim() || DEFAULT_DATA_BRANCH;
+    const git = await fetchGitCommits(this._dirHandle, this._fullPath, targetBranch);
     this._commits = git.commits;
     this._gitBranch = git.branch;
+    this._gitCurrentBranch = git.currentBranch;
     this._gitBranches = git.branches;
     this._isGitRepo = git.isGitRepo;
     this._publishState({
       commits: git.commits,
       gitBranch: git.branch,
+      gitCurrentBranch: git.currentBranch,
       gitBranches: git.branches,
       isGitRepo: git.isGitRepo
     });
@@ -1561,8 +1575,8 @@ export class QaProjectRoute extends HTMLElement {
     return git;
   }
 
-  /** Re-escanea por formato los archivos .csv, .md y .py y los commits .git del proyecto conectado. */
-  async rescanFiles({ preserveActiveKey = this._activeStoryKey, branch = this._gitBranch } = {}) {
+  /** Re-escanea por formato los archivos .csv, .md y .py y los commits .git de la rama de datos (main). */
+  async rescanFiles({ preserveActiveKey = this._activeStoryKey, branch = this._gitBranch || DEFAULT_DATA_BRANCH } = {}) {
     if (!this._dirHandle) {
       return {
         csvFiles: [],
@@ -1571,15 +1585,17 @@ export class QaProjectRoute extends HTMLElement {
         pairs: [],
         commits: [],
         gitBranch: '',
+        gitCurrentBranch: '',
         gitBranches: [],
         isGitRepo: false,
         activeStoryKey: '',
         formats: PROJECT_FORMATS
       };
     }
+    const targetBranch = String(branch || '').trim() || DEFAULT_DATA_BRANCH;
     const [scan, git] = await Promise.all([
       scanProjectFilesByFormat(this._dirHandle),
-      fetchGitCommits(this._dirHandle, this._fullPath, branch)
+      fetchGitCommits(this._dirHandle, this._fullPath, targetBranch)
     ]);
     await this._applyStoredOverrides(scan.pairs);
 
@@ -1589,6 +1605,7 @@ export class QaProjectRoute extends HTMLElement {
     this._stories = scan.pairs;
     this._commits = git.commits;
     this._gitBranch = git.branch;
+    this._gitCurrentBranch = git.currentBranch;
     this._gitBranches = git.branches;
     this._isGitRepo = git.isGitRepo;
     this._activeStoryKey = scan.pairs.some(s => s.key === preserveActiveKey)
@@ -1606,6 +1623,7 @@ export class QaProjectRoute extends HTMLElement {
       ...buildActiveRoutesPatch(this.getActiveStory()),
       commits: git.commits,
       gitBranch: git.branch,
+      gitCurrentBranch: git.currentBranch,
       gitBranches: git.branches,
       isGitRepo: git.isGitRepo,
       formats: scan.formats
@@ -1614,6 +1632,7 @@ export class QaProjectRoute extends HTMLElement {
       ...scan,
       commits: git.commits,
       gitBranch: git.branch,
+      gitCurrentBranch: git.currentBranch,
       gitBranches: git.branches,
       isGitRepo: git.isGitRepo,
       activeStoryKey: this._activeStoryKey
@@ -1995,6 +2014,7 @@ export class QaProjectRoute extends HTMLElement {
       ...buildActiveRoutesPatch(null),
       commits: [],
       gitBranch: '',
+      gitCurrentBranch: '',
       gitBranches: [],
       isGitRepo: false,
       status: verified.serverAvailable ? 'missing' : 'error'
@@ -2024,7 +2044,7 @@ export class QaProjectRoute extends HTMLElement {
 
     const [scan, git] = await Promise.all([
       scanProjectFilesByFormat(dirHandle),
-      fetchGitCommits(dirHandle, fullPath)
+      fetchGitCommits(dirHandle, fullPath, DEFAULT_DATA_BRANCH)
     ]);
     this._csvFiles = scan.csvFiles;
     this._mdFiles = scan.mdFiles;
@@ -2032,6 +2052,7 @@ export class QaProjectRoute extends HTMLElement {
     this._stories = scan.pairs;
     this._commits = git.commits;
     this._gitBranch = git.branch;
+    this._gitCurrentBranch = git.currentBranch;
     this._gitBranches = git.branches;
     this._isGitRepo = git.isGitRepo;
     this._activeStoryKey = scan.pairs[0]?.key || '';
@@ -2053,6 +2074,7 @@ export class QaProjectRoute extends HTMLElement {
       ...buildActiveRoutesPatch(this.getActiveStory()),
       commits: git.commits,
       gitBranch: git.branch,
+      gitCurrentBranch: git.currentBranch,
       gitBranches: git.branches,
       isGitRepo: git.isGitRepo,
       formats: scan.formats
@@ -2078,6 +2100,7 @@ export class QaProjectRoute extends HTMLElement {
       activeStory: this.getActiveStory(),
       commits: git.commits,
       gitBranch: git.branch,
+      gitCurrentBranch: git.currentBranch,
       gitBranches: git.branches,
       isGitRepo: git.isGitRepo,
       formats: scan.formats
@@ -2372,17 +2395,22 @@ export class QaProjectRoute extends HTMLElement {
 
     const count = this._commits.length;
     const branch = this._gitBranch || '';
+    const curBranch = this._gitCurrentBranch || '';
     const last = count ? this._commits[count - 1] : null;
     const fullHash = last?.hash || '';
     const shortHash = last ? (last.shortHash || fullHash.slice(0, 7)) : '—';
     const fecha = last?.fecha ? last.fecha.slice(0, 10) : '';
 
     this._gitCount.textContent = String(count);
-    this._gitCountLbl.textContent = count === 1 ? 'commit' : 'commits';
-    this._gitCountSeg.title = branch ? `${count} commits en rama ${branch}` : `${count} commits`;
+    const unit = count === 1 ? 'commit' : 'commits';
+    this._gitCountLbl.textContent = branch ? `${unit} (${branch})` : unit;
+    const localNote = curBranch && curBranch !== branch ? ` · Worktree local: ${curBranch}` : '';
+    this._gitCountSeg.title = branch
+      ? `${count} ${unit} en rama ${branch}${localNote}`
+      : `${count} ${unit}`;
 
     this._gitLastHash.textContent = shortHash;
-    const commitTitleParts = [fullHash, fecha, last?.asunto].filter(Boolean);
+    const commitTitleParts = [branch ? `[${branch}]` : '', fullHash, fecha, last?.asunto].filter(Boolean);
     this._gitCommitSeg.title = commitTitleParts.join(' · ') || 'Sin commits';
 
     this._btnCopyCommit.dataset.hash = fullHash;
@@ -2520,10 +2548,16 @@ export function getProjectCommits() {
   return st?.connected && Array.isArray(st.commits) ? st.commits : [];
 }
 
-/** Devuelve la rama git activa detectada para el proyecto conectado. */
+/** Devuelve la rama git de datos/commits usada para el proyecto conectado (main por defecto). */
 export function getProjectGitBranch() {
   const st = getFeatureState(FEATURE_NAME);
   return st?.connected ? String(st.gitBranch || '').trim() : '';
+}
+
+/** Devuelve la rama git local actual del worktree conectado. */
+export function getProjectGitCurrentBranch() {
+  const st = getFeatureState(FEATURE_NAME);
+  return st?.connected ? String(st.gitCurrentBranch || '').trim() : '';
 }
 
 /** Devuelve la lista de ramas locales del proyecto conectado. */
@@ -2578,6 +2612,7 @@ export async function resolveProjectRoute() {
       ...buildActiveRoutesPatch(null),
       commits: [],
       gitBranch: '',
+      gitCurrentBranch: '',
       gitBranches: [],
       isGitRepo: false,
       formats: PROJECT_FORMATS,
@@ -2588,7 +2623,7 @@ export async function resolveProjectRoute() {
   const dirHandle = new ServerDirHandle(verified.path, verified.name);
   const [scan, git] = await Promise.all([
     scanProjectFilesByFormat(dirHandle),
-    fetchGitCommits(dirHandle, verified.path)
+    fetchGitCommits(dirHandle, verified.path, DEFAULT_DATA_BRANCH)
   ]);
   return setFeatureState(FEATURE_NAME, {
     connected: true,
@@ -2607,6 +2642,7 @@ export async function resolveProjectRoute() {
     ...buildActiveRoutesPatch(scan.pairs[0] || null),
     commits: git.commits,
     gitBranch: git.branch,
+    gitCurrentBranch: git.currentBranch,
     gitBranches: git.branches,
     isGitRepo: git.isGitRepo,
     formats: scan.formats

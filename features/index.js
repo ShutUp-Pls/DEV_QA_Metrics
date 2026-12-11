@@ -43,6 +43,7 @@ export {
   getProjectRouteActivePy,
   getProjectRouteCommits,
   getProjectRouteGitBranch,
+  getProjectRouteCurrentBranch,
   getProjectRouteGitBranches,
   getProjectRouteFormats,
   onProjectRouteAvailability
@@ -66,6 +67,7 @@ export {
   getProjectActivePy,
   getProjectCommits,
   getProjectGitBranch,
+  getProjectGitCurrentBranch,
   getProjectGitBranches,
   getProjectFormats,
   reloadProjectCommits,

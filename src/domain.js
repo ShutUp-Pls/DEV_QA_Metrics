@@ -16,7 +16,8 @@ import {
 import {
   CFG, label, piso, DUP, ABSOLUTE, estadoDe, isFail, isSkip, normalizeRelPath,
   MD_FORMAT, PY_FORMAT,
-  getProjectRouteActiveStory, getProjectRouteActivePy, getProjectRoutePyFiles
+  getProjectRouteActiveStory, getProjectRouteActivePy, getProjectRoutePyFiles,
+  getProjectRouteCommits
 } from '../features/index.js';
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -297,10 +298,35 @@ export function recalcularPuntuaciones(R = state.report.data, refMode = state.ui
  * registros en el CSV (marcados con `unexecuted: true`).
  * @param {object[]} rows filas ya parseadas con `dynamicTyping`.
  */
+function findBranchCommitIndex(rawHash, branchCommits) {
+  const h = String(rawHash || '').trim().toLowerCase();
+  if (!h || !branchCommits?.length) return -1;
+  const exact = branchCommits.findIndex(c => String(c.hash || '').toLowerCase() === h);
+  if (exact >= 0) return exact;
+  return branchCommits.findIndex(c => {
+    const ch = String(c.hash || '').toLowerCase();
+    return ch && (ch.startsWith(h) || h.startsWith(ch));
+  });
+}
+
 export function analyze(rows, refMode = state.ui.refMode) {
   const mode = normRefMode(refMode);
   const excluded = new Set(CFG.EXCLUDED_COLS || []);
-  const validRows = (rows || []).filter(r => r.git_version != null && String(r.git_version).trim() !== '');
+  const branchCommits = getProjectRouteCommits();
+  const filterByBranch = branchCommits.length > 0;
+  let validRows = (rows || []).filter(r => r.git_version != null && String(r.git_version).trim() !== '');
+  let excludedNonMainCommits = 0;
+
+  if (filterByBranch && validRows.length) {
+    const ignoredHashes = new Set();
+    validRows = validRows.filter(r => {
+      if (findBranchCommitIndex(r.git_version, branchCommits) >= 0) return true;
+      ignoredHashes.add(String(r.git_version).trim().toLowerCase());
+      return false;
+    });
+    excludedNonMainCommits = ignoredHashes.size;
+  }
+
   const sampleRow = validRows[0] || {};
   let cols = Object.keys(sampleRow).filter(
     k => k !== 'git_version'
@@ -320,6 +346,9 @@ export function analyze(rows, refMode = state.ui.refMode) {
     if (!c || f < c.fecha) cm.set(hash, { hash, fecha: f });
   });
   const commits = [...cm.values()];
+  if (filterByBranch) {
+    commits.sort((a, b) => findBranchCommitIndex(a.hash, branchCommits) - findBranchCommitIndex(b.hash, branchCommits));
+  }
   const idx = new Map(commits.map((c, i) => [c.hash, i]));
   const bt = new Map();
   validRows.forEach(r => {
@@ -433,6 +462,7 @@ export function analyze(rows, refMode = state.ui.refMode) {
   const R = {
     cols, commits, last: last >= 0 ? commits[last] : null, tests, global: 0, estadoGlobal: '',
     refMode: mode,
+    excludedNonMainCommits,
     failing: tests.filter(t => t.failing).length,
     skipping: tests.filter(t => t.skipping && !t.unexecuted).length,
     dupTests: 0,
