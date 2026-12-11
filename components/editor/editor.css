@@ -12,10 +12,14 @@
   --_ed-status-bg: #f5f5f5; --_ed-status-color: inherit; --_ed-status-bd: 1px solid #ccc;
   --_ed-dot: #999; --_ed-dot-clean: #444; --_ed-dot-dirty: #000;
   --_ed-selection-bg: rgba(37, 99, 235, 0.22);
-  --_ed-tok-comment: #6a737d; --_ed-tok-keyword: #af00db; --_ed-tok-const: #005cc5;
-  --_ed-tok-string: #a31515; --_ed-tok-number: #098658; --_ed-tok-func: #795e26;
-  --_ed-tok-class: #267f99; --_ed-tok-builtin: #267f99; --_ed-tok-decorator: #b45309;
+  --_ed-tok-comment: #008000; --_ed-tok-keyword: #af00db; --_ed-tok-const: #0000ff;
+  --_ed-tok-var: #001080; --_ed-tok-constant: #0070c1; --_ed-tok-module: #267f99;
+  --_ed-tok-string: #a31515; --_ed-tok-str-prefix: #0000ff; --_ed-tok-escape: #ee0000;
+  --_ed-tok-regex-class: #811f3f; --_ed-tok-regex-group: #795e26;
+  --_ed-tok-number: #098658; --_ed-tok-func: #795e26;
+  --_ed-tok-class: #267f99; --_ed-tok-builtin: #267f99; --_ed-tok-decorator: #795e26;
   --_ed-tok-operator: #374151;
+  --_ed-tok-bracket-0: #0431fa; --_ed-tok-bracket-1: #319331; --_ed-tok-bracket-2: #7b3814;
   --_ed-tok-md-heading: #005cc5; --_ed-tok-md-punct: #6b7280; --_ed-tok-md-strong: #9a3412;
   --_ed-tok-md-em: #7c3aed; --_ed-tok-md-strike: #9ca3af; --_ed-tok-md-code: #be185d;
   --_ed-tok-md-codeblock: #374151; --_ed-tok-md-fence: #6b7280; --_ed-tok-md-lang: #0f766e;
@@ -43,19 +47,23 @@
   --_ed-status-bg: var(--pri, #2563eb);
 }
 :host([theme="dark"]) {
-  --_ed-bg: #1e1e1e; --_ed-color: #d4d4d4; --_ed-muted: #9ca3af;
+  --_ed-bg: #1f1f1f; --_ed-color: #cccccc; --_ed-muted: #9ca3af;
   --_ed-border: #334155; --_ed-bar-border: #3c3c3c;
   --_ed-toolbar-bg: #252526; --_ed-subbar-bg: #2d2d30; --_ed-subbar-color: #cbd5e1;
-  --_ed-input-bg: #1e1e1e; --_ed-input-color: #f3f4f6; --_ed-input-border: #4b5563;
-  --_ed-gutter-border: #333; --_ed-gutter-color: #858585;
+  --_ed-input-bg: #1f1f1f; --_ed-input-color: #f3f4f6; --_ed-input-border: #4b5563;
+  --_ed-gutter-border: #2b2b2b; --_ed-gutter-color: #6e7681;
   --_ed-in-range-color: #93c5fd; --_ed-in-range-bg: #1e3a8a33;
   --_ed-def-color: #fde047; --_ed-def-bg: #ca8a0433; --_ed-def-bar: #facc15;
   --_ed-status-bg: var(--pri-d, #1d4ed8);
   --_ed-selection-bg: rgba(59, 130, 246, 0.32);
   --_ed-tok-comment: #6a9955; --_ed-tok-keyword: #c586c0; --_ed-tok-const: #569cd6;
-  --_ed-tok-string: #ce9178; --_ed-tok-number: #b5cea8; --_ed-tok-func: #dcdcaa;
-  --_ed-tok-class: #4ec9b0; --_ed-tok-builtin: #4ec9b0; --_ed-tok-decorator: #e5c07b;
-  --_ed-tok-operator: #9cdcfe;
+  --_ed-tok-var: #9cdcfe; --_ed-tok-constant: #4fc1ff; --_ed-tok-module: #4ec9b0;
+  --_ed-tok-string: #ce9178; --_ed-tok-str-prefix: #569cd6; --_ed-tok-escape: #d7ba7d;
+  --_ed-tok-regex-class: #d16969; --_ed-tok-regex-group: #dcdcaa;
+  --_ed-tok-number: #b5cea8; --_ed-tok-func: #dcdcaa;
+  --_ed-tok-class: #4ec9b0; --_ed-tok-builtin: #4ec9b0; --_ed-tok-decorator: #dcdcaa;
+  --_ed-tok-operator: #d4d4d4;
+  --_ed-tok-bracket-0: #ffd700; --_ed-tok-bracket-1: #da70d6; --_ed-tok-bracket-2: #179fff;
   --_ed-tok-md-heading: #569cd6; --_ed-tok-md-punct: #808080; --_ed-tok-md-strong: #e5c07b;
   --_ed-tok-md-em: #c586c0; --_ed-tok-md-strike: #6b7280; --_ed-tok-md-code: #ce9178;
   --_ed-tok-md-codeblock: #d4d4d4; --_ed-tok-md-fence: #808080; --_ed-tok-md-lang: #4ec9b0;
@@ -109,13 +117,23 @@
 .ed-highlight .tok-comment { color: var(--ed-tok-comment, var(--_ed-tok-comment)); }
 .ed-highlight .tok-keyword { color: var(--ed-tok-keyword, var(--_ed-tok-keyword)); }
 .ed-highlight .tok-const { color: var(--ed-tok-const, var(--_ed-tok-const)); }
+.ed-highlight .tok-var { color: var(--ed-tok-var, var(--_ed-tok-var)); }
+.ed-highlight .tok-constant { color: var(--ed-tok-constant, var(--_ed-tok-constant)); }
+.ed-highlight .tok-module { color: var(--ed-tok-module, var(--_ed-tok-module)); }
 .ed-highlight .tok-string { color: var(--ed-tok-string, var(--_ed-tok-string)); }
+.ed-highlight .tok-str-prefix { color: var(--ed-tok-str-prefix, var(--_ed-tok-str-prefix)); }
+.ed-highlight .tok-escape { color: var(--ed-tok-escape, var(--_ed-tok-escape)); }
+.ed-highlight .tok-regex-class { color: var(--ed-tok-regex-class, var(--_ed-tok-regex-class)); }
+.ed-highlight .tok-regex-group { color: var(--ed-tok-regex-group, var(--_ed-tok-regex-group)); }
 .ed-highlight .tok-number { color: var(--ed-tok-number, var(--_ed-tok-number)); }
 .ed-highlight .tok-func { color: var(--ed-tok-func, var(--_ed-tok-func)); }
 .ed-highlight .tok-class { color: var(--ed-tok-class, var(--_ed-tok-class)); }
 .ed-highlight .tok-builtin { color: var(--ed-tok-builtin, var(--_ed-tok-builtin)); }
 .ed-highlight .tok-decorator { color: var(--ed-tok-decorator, var(--_ed-tok-decorator)); }
 .ed-highlight .tok-operator { color: var(--ed-tok-operator, var(--_ed-tok-operator)); }
+.ed-highlight .tok-bracket-0 { color: var(--ed-tok-bracket-0, var(--_ed-tok-bracket-0)); }
+.ed-highlight .tok-bracket-1 { color: var(--ed-tok-bracket-1, var(--_ed-tok-bracket-1)); }
+.ed-highlight .tok-bracket-2 { color: var(--ed-tok-bracket-2, var(--_ed-tok-bracket-2)); }
 .ed-highlight .tok-md-heading { color: var(--ed-tok-md-heading, var(--_ed-tok-md-heading)); }
 .ed-highlight .tok-md-punct { color: var(--ed-tok-md-punct, var(--_ed-tok-md-punct)); }
 .ed-highlight .tok-md-strong { color: var(--ed-tok-md-strong, var(--_ed-tok-md-strong)); }

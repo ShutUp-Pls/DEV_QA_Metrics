@@ -17,97 +17,227 @@ const CSS_URL = new URL('./editor.css', import.meta.url).href;
 const LINE_HEIGHT = 20;
 const controllers = new WeakMap();
 
-const PY_KEYWORDS = new Set([
-  'and', 'as', 'assert', 'async', 'await', 'break', 'class', 'continue',
-  'def', 'del', 'elif', 'else', 'except', 'finally', 'for', 'from',
-  'global', 'if', 'import', 'in', 'is', 'lambda', 'nonlocal', 'not',
-  'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield'
+const PY_CONTROL_KEYWORDS = new Set([
+  'as', 'assert', 'await', 'break', 'case', 'continue', 'del', 'elif',
+  'else', 'except', 'finally', 'for', 'from', 'if', 'import', 'match',
+  'pass', 'raise', 'return', 'try', 'while', 'with', 'yield'
 ]);
 
-const PY_CONSTANTS = new Set(['True', 'False', 'None', 'self', 'cls']);
+const PY_STORAGE_KEYWORDS = new Set([
+  'and', 'async', 'class', 'def', 'global', 'in', 'is', 'lambda',
+  'nonlocal', 'not', 'or', 'True', 'False', 'None', 'self', 'cls'
+]);
 
-const PY_BUILTINS = new Set([
-  'abs', 'all', 'any', 'ascii', 'bin', 'bool', 'breakpoint', 'bytearray',
-  'bytes', 'callable', 'chr', 'classmethod', 'compile', 'complex', 'delattr',
-  'dict', 'dir', 'divmod', 'enumerate', 'eval', 'exec', 'filter', 'float',
-  'format', 'frozenset', 'getattr', 'globals', 'hasattr', 'hash', 'help',
-  'hex', 'id', 'input', 'int', 'isinstance', 'issubclass', 'iter', 'len',
-  'list', 'locals', 'map', 'max', 'memoryview', 'min', 'next', 'object',
-  'oct', 'open', 'ord', 'pow', 'print', 'property', 'range', 'repr',
-  'reversed', 'round', 'set', 'setattr', 'slice', 'sorted', 'staticmethod',
-  'str', 'sum', 'super', 'tuple', 'type', 'vars', 'zip',
+const PY_BUILTIN_TYPES = new Set([
+  'bool', 'bytearray', 'bytes', 'classmethod', 'complex', 'dict', 'float',
+  'frozenset', 'int', 'list', 'memoryview', 'object', 'property', 'set',
+  'slice', 'staticmethod', 'str', 'super', 'tuple', 'type',
   'BaseException', 'Exception', 'AssertionError', 'AttributeError',
   'FileNotFoundError', 'ImportError', 'IndexError', 'KeyError',
   'NotImplementedError', 'OSError', 'RuntimeError', 'StopIteration',
   'TimeoutError', 'TypeError', 'ValueError', 'ZeroDivisionError'
 ]);
 
-const PY_TOKEN_RE = /(#[^\n]*)|((?:[rR][bBfF]|[bBfF][rR]|[rRuUbBfF])?(?:"""(?:\\[\s\S]|[^\\])*?(?:"""|$)|'''(?:\\[\s\S]|[^\\])*?(?:'''|$)|"(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?))|(@[A-Za-z_][A-Za-z0-9_.]*)|((?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|(?:\d[\d_]*\.(?:\d[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?[jJ]?|\d[\d_]*(?:[eE][+-]?\d[\d_]*)?[jJ]?))|([A-Za-z_][A-Za-z0-9_]*)|([+\-*/%=<>!&|^~@]+)|(\s+|.)/g;
+const PY_BUILTIN_FUNCS = new Set([
+  'abs', 'all', 'any', 'ascii', 'bin', 'breakpoint', 'callable', 'chr',
+  'compile', 'delattr', 'dir', 'divmod', 'enumerate', 'eval', 'exec',
+  'filter', 'format', 'getattr', 'globals', 'hasattr', 'hash', 'help',
+  'hex', 'id', 'input', 'isinstance', 'issubclass', 'iter', 'len',
+  'locals', 'map', 'max', 'min', 'next', 'oct', 'open', 'ord', 'pow',
+  'print', 'range', 'repr', 'reversed', 'round', 'setattr', 'sorted',
+  'sum', 'vars', 'zip'
+]);
+
+const PY_KNOWN_MODULES = new Set([
+  'pytest', 'django', 're', 'os', 'sys', 'json', 'math', 'time', 'datetime',
+  'pathlib', 'typing', 'unittest', 'logging', 'subprocess', 'shutil',
+  'tempfile', 'collections', 'itertools', 'functools', 'copy', 'enum',
+  'dataclasses', 'io', 'csv', 'urllib', 'http', 'threading', 'asyncio',
+  'hashlib', 'uuid', 'random', 'string', 'inspect', 'contextlib', 'decimal',
+  'argparse', 'mock'
+]);
+
+const PY_CONSTANT_RE = /^[A-Z][A-Z0-9_]+$/;
+const PY_PASCAL_RE = /^[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*$/;
+const PY_REGEX_BODY_RE = /(\\[\s\S])|(\[\^?|\])|(\(\?(?:<=|<!|[:=!]|P<[^>\n]*>)?|[()])|([*+?|^$]|\{\d+(?:,\d*)?\})|([^\\[\]()*+?|^${}]+|[\s\S])/g;
+const PY_STR_ESC_RE = /(\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|N\{[^}\n]+\}|[0-7]{1,3}|[\s\S]))|([^\\]+|\\)/g;
+const PY_TOKEN_RE = /(#[^\n]*)|((?:[rR][bBfF]|[bBfF][rR]|[rRuUbBfF])?(?:"""(?:\\[\s\S]|[^\\])*?(?:"""|$)|'''(?:\\[\s\S]|[^\\])*?(?:'''|$)|"(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?))|((?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|(?:\d[\d_]*\.(?:\d[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?[jJ]?|\d[\d_]*(?:[eE][+-]?\d[\d_]*)?[jJ]?))|([A-Za-z_][A-Za-z0-9_]*)|([()[\]{}])|([+\-*/%=<>!&|^~@.,:;]+)|(\s+|.)/g;
+
+function highlightPythonString(raw) {
+  const m = raw.match(/^([rRuUbBfF]{0,2})("""|'''|"|')([\s\S]*)$/);
+  if (!m) return `<span class="tok-string">${escapeHtml(raw)}</span>`;
+
+  const [, prefix, quote, rest] = m;
+  let body = rest;
+  let closeQuote = '';
+  if (rest.length >= quote.length && rest.endsWith(quote)) {
+    const before = rest.slice(0, -quote.length);
+    let bs = 0;
+    for (let i = before.length - 1; i >= 0 && before[i] === '\\'; i--) bs++;
+    if (bs % 2 === 0) {
+      body = before;
+      closeQuote = quote;
+    }
+  }
+
+  const out = [];
+  if (prefix) out.push(`<span class="tok-str-prefix">${escapeHtml(prefix)}</span>`);
+  out.push(`<span class="tok-string">${escapeHtml(quote)}</span>`);
+
+  const isRaw = /[rR]/.test(prefix);
+  if (isRaw && quote.length === 1) {
+    for (const rm of body.matchAll(PY_REGEX_BODY_RE)) {
+      if (rm[1] || rm[4]) out.push(`<span class="tok-escape">${escapeHtml(rm[0])}</span>`);
+      else if (rm[2]) out.push(`<span class="tok-regex-class">${escapeHtml(rm[2])}</span>`);
+      else if (rm[3]) out.push(`<span class="tok-regex-group">${escapeHtml(rm[3])}</span>`);
+      else out.push(`<span class="tok-string">${escapeHtml(rm[5])}</span>`);
+    }
+  } else if (!isRaw) {
+    for (const sm of body.matchAll(PY_STR_ESC_RE)) {
+      if (sm[1]) out.push(`<span class="tok-escape">${escapeHtml(sm[1])}</span>`);
+      else out.push(`<span class="tok-string">${escapeHtml(sm[2])}</span>`);
+    }
+  } else if (body) {
+    out.push(`<span class="tok-string">${escapeHtml(body)}</span>`);
+  }
+
+  if (closeQuote) out.push(`<span class="tok-string">${escapeHtml(closeQuote)}</span>`);
+  return out.join('');
+}
+
+function collectPythonSymbols(code) {
+  const modules = new Set(PY_KNOWN_MODULES);
+  const called = new Set();
+
+  for (const m of code.matchAll(/^[ \t]*import[ \t]+([^\n#]+)/gm)) {
+    for (const part of m[1].split(',')) {
+      const asMatch = part.trim().match(/^([A-Za-z_][A-Za-z0-9_.]*)(?:[ \t]+as[ \t]+([A-Za-z_][A-Za-z0-9_]*))?/);
+      if (!asMatch) continue;
+      if (asMatch[2]) modules.add(asMatch[2]);
+      else modules.add(asMatch[1].split('.')[0]);
+    }
+  }
+
+  for (const m of code.matchAll(/\b([a-z_][A-Za-z0-9_]*)[ \t]*\(/g)) {
+    called.add(m[1]);
+  }
+
+  return { modules, called };
+}
 
 function highlightPython(code) {
   if (!code) return '';
+  const { modules, called } = collectPythonSymbols(code);
   const out = [];
   let lineStart = true;
+  let afterDot = false;
   let expectName = null;
+  let importPhase = null;
+  let importParenDepth = 0;
+  let inDecorator = false;
+  let bracketDepth = 0;
 
   for (const m of code.matchAll(PY_TOKEN_RE)) {
     if (m[1]) {
       out.push(`<span class="tok-comment">${escapeHtml(m[1])}</span>`);
       lineStart = false;
+      afterDot = false;
     } else if (m[2]) {
-      out.push(`<span class="tok-string">${escapeHtml(m[2])}</span>`);
+      out.push(highlightPythonString(m[2]));
       lineStart = false;
+      afterDot = false;
       expectName = null;
     } else if (m[3]) {
-      if (lineStart) {
-        out.push(`<span class="tok-decorator">${escapeHtml(m[3])}</span>`);
-      } else {
-        out.push(`<span class="tok-operator">@</span>${escapeHtml(m[3].slice(1))}`);
-      }
+      out.push(`<span class="tok-number">${escapeHtml(m[3])}</span>`);
       lineStart = false;
+      afterDot = false;
       expectName = null;
     } else if (m[4]) {
-      out.push(`<span class="tok-number">${escapeHtml(m[4])}</span>`);
-      lineStart = false;
-      expectName = null;
-    } else if (m[5]) {
-      const id = m[5];
-      let cls = '';
+      const id = m[4];
+      let nextIdx = m.index + id.length;
+      while (nextIdx < code.length && (code[nextIdx] === ' ' || code[nextIdx] === '\t')) nextIdx++;
+      const nextCh = code[nextIdx] || '';
+      let cls = 'tok-var';
+
       if (expectName === 'func') {
         cls = 'tok-func';
         expectName = null;
       } else if (expectName === 'class') {
         cls = 'tok-class';
         expectName = null;
-      } else if (PY_KEYWORDS.has(id)) {
+      } else if (!afterDot && PY_CONTROL_KEYWORDS.has(id)) {
         cls = 'tok-keyword';
-        expectName = id === 'def' ? 'func' : id === 'class' ? 'class' : null;
-      } else if (PY_CONSTANTS.has(id)) {
+        if (id === 'from') importPhase = 'from_mod';
+        else if (id === 'import') importPhase = importPhase === 'from_mod' ? 'from_items' : 'import_mod';
+      } else if (!afterDot && PY_STORAGE_KEYWORDS.has(id)) {
         cls = 'tok-const';
-        expectName = null;
-      } else if (PY_BUILTINS.has(id)) {
-        cls = 'tok-builtin';
-        expectName = null;
-      } else {
-        expectName = null;
-        let nextIdx = m.index + id.length;
-        while (nextIdx < code.length && (code[nextIdx] === ' ' || code[nextIdx] === '\t')) nextIdx++;
-        if (code[nextIdx] === '(') cls = 'tok-func';
+        if (id === 'def') expectName = 'func';
+        else if (id === 'class') expectName = 'class';
+      } else if (importPhase === 'from_mod' || importPhase === 'import_mod') {
+        cls = 'tok-module';
+      } else if (importPhase === 'from_items') {
+        if (PY_CONSTANT_RE.test(id)) cls = 'tok-constant';
+        else if (PY_PASCAL_RE.test(id) || PY_BUILTIN_TYPES.has(id)) cls = 'tok-class';
+        else if (called.has(id) || PY_BUILTIN_FUNCS.has(id)) cls = 'tok-func';
+        else if (modules.has(id)) cls = 'tok-module';
+        else cls = 'tok-var';
+      } else if (afterDot) {
+        if (nextCh === '(') cls = PY_PASCAL_RE.test(id) ? 'tok-class' : 'tok-func';
+        else if (PY_CONSTANT_RE.test(id)) cls = 'tok-constant';
+        else if (PY_PASCAL_RE.test(id)) cls = 'tok-class';
+        else cls = 'tok-var';
+      } else if (inDecorator && nextCh !== '.') {
+        cls = PY_PASCAL_RE.test(id) || PY_BUILTIN_TYPES.has(id) ? 'tok-class' : 'tok-func';
+      } else if (PY_CONSTANT_RE.test(id)) {
+        cls = 'tok-constant';
+      } else if (PY_BUILTIN_TYPES.has(id) || PY_PASCAL_RE.test(id)) {
+        cls = 'tok-class';
+      } else if (nextCh === '(' || PY_BUILTIN_FUNCS.has(id)) {
+        cls = 'tok-func';
+      } else if (modules.has(id)) {
+        cls = 'tok-module';
       }
-      out.push(cls ? `<span class="${cls}">${escapeHtml(id)}</span>` : escapeHtml(id));
+
+      out.push(`<span class="${cls}">${escapeHtml(id)}</span>`);
       lineStart = false;
+      afterDot = false;
+    } else if (m[5]) {
+      const ch = m[5];
+      if (ch === '(' || ch === '[' || ch === '{') {
+        out.push(`<span class="tok-bracket-${bracketDepth % 3}">${escapeHtml(ch)}</span>`);
+        bracketDepth++;
+        if (importPhase === 'from_items' && ch === '(') importParenDepth++;
+      } else {
+        bracketDepth = Math.max(0, bracketDepth - 1);
+        out.push(`<span class="tok-bracket-${bracketDepth % 3}">${escapeHtml(ch)}</span>`);
+        if (importPhase === 'from_items' && ch === ')' && importParenDepth > 0) importParenDepth--;
+      }
+      lineStart = false;
+      afterDot = false;
+      expectName = null;
     } else if (m[6]) {
-      out.push(`<span class="tok-operator">${escapeHtml(m[6])}</span>`);
+      const op = m[6];
+      if (lineStart && op === '@') {
+        out.push(`<span class="tok-decorator">@</span>`);
+        inDecorator = true;
+      } else {
+        out.push(`<span class="tok-operator">${escapeHtml(op)}</span>`);
+      }
       lineStart = false;
+      afterDot = op.endsWith('.');
       expectName = null;
     } else {
       const raw = m[7];
       out.push(escapeHtml(raw));
       if (raw.includes('\n')) {
         lineStart = true;
+        afterDot = false;
         expectName = null;
+        inDecorator = false;
+        if (importParenDepth === 0) importPhase = null;
       } else if (raw.trim() !== '') {
         lineStart = false;
+        afterDot = false;
         expectName = null;
       }
     }
