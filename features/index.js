@@ -79,5 +79,6 @@ export {
   locatePythonTest,
   locateMdTestCase,
   locateMdStoryHeader,
-  ensurePythonTestsIntegrity
+  ensurePythonTestsIntegrity,
+  verifyTestStepsInPython
 } from './workspace/workspace.js';

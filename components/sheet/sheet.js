@@ -38,6 +38,7 @@ export class QaSheet extends HTMLElement {
     this._addingField = false;
     this._addingSubfieldParent = null;
     this._editingNote = false;
+    this._renderedEditorKey = '';
     this._tableCtrl = null;
     this._tableCollapseState = { sections: {}, inactive: {} };
     this._callbacks = {
@@ -45,6 +46,7 @@ export class QaSheet extends HTMLElement {
       onFieldToggle: null,
       onFieldAdd: null,
       onFieldDelete: null,
+      onLineAction: null,
       onNoteSave: null,
       onNoteToggle: null,
       onTableToggle: null,
@@ -306,6 +308,21 @@ export class QaSheet extends HTMLElement {
         ? `<input type="text" class="sh-input" data-ref="fieldNameInput" value="${escapeHtml(f.name ?? '')}" placeholder="${escapeHtml(f.namePlaceholder || 'Nombre...')}">`
         : '';
 
+      const renderLinesHtml = lines => `<div class="sh-lines">${lines.map((ln, li) => {
+        if (!ln) return '';
+        const text = String(ln.text ?? '');
+        if (!ln.icon) {
+          return `<div class="sh-line sh-line-plain">${escapeHtml(text)}</div>`;
+        }
+        const tone = ln.tone ? ` tone-${escapeHtml(ln.tone)}` : '';
+        const titleAttr = ln.title ? ` title="${escapeHtml(ln.title)}"` : '';
+        const ariaAttr = ` aria-label="${escapeHtml(ln.title || ln.icon)}"`;
+        const indHtml = ln.clickable
+          ? `<button type="button" class="sh-line-ind is-clickable${tone}" data-sh-action="line-action" data-field="${escapeHtml(f.id)}" data-line-idx="${li}"${titleAttr}${ariaAttr}>${escapeHtml(ln.icon)}</button>`
+          : `<span class="sh-line-ind${tone}"${titleAttr}${ariaAttr}>${escapeHtml(ln.icon)}</span>`;
+        return `<div class="sh-line">${indHtml}<span class="sh-line-text">${escapeHtml(text)}</span></div>`;
+      }).join('')}</div>`;
+
       const bodyHtml = isEditing
         ? `<div class="sh-editor">
             ${nameInputHtml}
@@ -320,7 +337,9 @@ export class QaSheet extends HTMLElement {
               })}
             </div>
           </div>`
-        : `<div class="sh-item-body${val ? '' : ' empty'}">${val ? escapeHtml(val) : escapeHtml(f.emptyText || 'No especificado')}</div>`;
+        : (Array.isArray(f.lines) && f.lines.length
+            ? renderLinesHtml(f.lines)
+            : `<div class="sh-item-body${val ? '' : ' empty'}">${val ? escapeHtml(val) : escapeHtml(f.emptyText || 'No especificado')}</div>`);
 
       const subfields = Array.isArray(f.subfields) ? f.subfields : [];
       const addSub = f.addSubfield || null;
@@ -525,12 +544,64 @@ export class QaSheet extends HTMLElement {
     </div>`;
   }
 
+  _getInlineEditorKey() {
+    if (this._editingField) return `field:${this._editingField}`;
+    if (this._addingField) return 'add:field';
+    if (this._addingSubfieldParent) return `add-sub:${this._addingSubfieldParent}`;
+    if (this._editingNote) return 'note';
+    return '';
+  }
+
+  _captureInlineEditorDraft() {
+    const key = this._renderedEditorKey;
+    if (!key) return null;
+    const refs = ['fieldNameInput', 'fieldArea', 'addFieldNameInput', 'addFieldArea', 'addSubfieldArea', 'noteArea'];
+    const values = {};
+    let hasAny = false;
+    let activeRef = '';
+    let selStart = null;
+    let selEnd = null;
+    const activeEl = this.shadowRoot?.activeElement || null;
+
+    for (const ref of refs) {
+      const el = this._scroll.querySelector(`[data-ref="${ref}"]`);
+      if (!el) continue;
+      values[ref] = el.value;
+      hasAny = true;
+      if (el === activeEl) {
+        activeRef = ref;
+        selStart = el.selectionStart;
+        selEnd = el.selectionEnd;
+      }
+    }
+    return hasAny ? { key, values, activeRef, selStart, selEnd } : null;
+  }
+
+  _restoreInlineEditorDraft(draft) {
+    if (!draft || draft.key !== this._renderedEditorKey) return;
+    for (const [ref, val] of Object.entries(draft.values)) {
+      const el = this._scroll.querySelector(`[data-ref="${ref}"]`);
+      if (el) el.value = val;
+    }
+    if (draft.activeRef) {
+      const el = this._scroll.querySelector(`[data-ref="${draft.activeRef}"]`);
+      if (el) {
+        el.focus();
+        if (draft.selStart != null && draft.selEnd != null) {
+          try { el.setSelectionRange(draft.selStart, draft.selEnd); } catch (_) {}
+        }
+      }
+    }
+  }
+
   _render() {
+    const draft = this._captureInlineEditorDraft();
     this._destroyTable();
     const d = this._data;
     const theme = this.theme;
 
     if (!d.hasData) {
+      this._renderedEditorKey = '';
       this.closeMenu();
       this._scroll.innerHTML = `<p class="sh-empty">${escapeHtml(d.emptyText || 'Sin datos.')}</p>`;
       return;
@@ -555,6 +626,8 @@ export class QaSheet extends HTMLElement {
       ${tableSecHtml}
       ${this._renderNoteHtml(d.note, theme)}
     `;
+    this._renderedEditorKey = this._getInlineEditorKey();
+    this._restoreInlineEditorDraft(draft);
 
     if (tblSec?.table) {
       const mount = this._scroll.querySelector('[data-ref="tableMount"]');
@@ -644,6 +717,18 @@ export class QaSheet extends HTMLElement {
 
       const action = btn.dataset.shAction;
       const fieldId = btn.dataset.field || '';
+
+      if (action === 'line-action') {
+        const lineIndex = Number(btn.dataset.lineIdx);
+        const field = (this._data.fields || []).find(f => f.id === fieldId);
+        const line = Number.isInteger(lineIndex) ? (field?.lines?.[lineIndex] || null) : null;
+        if (line) {
+          const detail = { fieldId, lineIndex, line };
+          this._callbacks.onLineAction?.(detail);
+          this._emit('sheet-line-action', detail);
+        }
+        return;
+      }
 
       if (action === 'toggle-field') {
         this.closeMenu();
@@ -808,6 +893,7 @@ export function createSheet(target = null, cfg = {}) {
     onFieldToggle = null,
     onFieldAdd = null,
     onFieldDelete = null,
+    onLineAction = null,
     onNoteSave = null,
     onNoteToggle = null,
     onTableToggle = null,
@@ -828,6 +914,7 @@ export function createSheet(target = null, cfg = {}) {
     onFieldToggle,
     onFieldAdd,
     onFieldDelete,
+    onLineAction,
     onNoteSave,
     onNoteToggle,
     onTableToggle,

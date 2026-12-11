@@ -74,9 +74,17 @@
 }
 .ws-handle:hover::after, .ws-handle.dragging::after { background: var(--_ws-handle-active); }
 
+.ws-head-actions {
+  display: inline-flex; align-items: center; gap: 0.55rem;
+  flex-wrap: wrap; flex-shrink: 0; margin-left: auto;
+}
+.ws-step-summary {
+  display: inline-flex; align-items: center; gap: 0.3rem;
+  flex-wrap: wrap; flex-shrink: 0;
+}
 .ws-doc-switch {
   display: inline-flex; align-items: center;
-  flex-shrink: 0; margin-left: auto;
+  flex-shrink: 0;
 }
 
 .ws-pane-left qa-sheet { --sh-pad: 1rem; }

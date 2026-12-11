@@ -11,6 +11,10 @@
   --_sh-fail-bg: #f5f5f5; --_sh-fail-col: #111; --_sh-fail-bar: #333; --_sh-fail-bd: #999; --_sh-fail-pre: #fff;
   --_sh-skip-bg: #f5f5f5; --_sh-skip-col: #111; --_sh-skip-bar: #777;
   --_sh-empty-bg: #fafafa; --_sh-empty-bd: #bbb;
+  --_sh-ok-bg: #eee; --_sh-ok-col: #111; --_sh-ok-bd: #999;
+  --_sh-warn-bg: #eee; --_sh-warn-col: #111; --_sh-warn-bd: #999;
+  --_sh-danger-bg: #eee; --_sh-danger-col: #111; --_sh-danger-bd: #999;
+  --_sh-info-bg: #eee; --_sh-info-col: #111; --_sh-info-bd: #999;
   background: var(--sh-bg, var(--_sh-bg)); color: var(--sh-color, var(--_sh-txt));
 }
 :host([hidden]), :host(.hidden) { display: none !important; }
@@ -28,6 +32,10 @@
   --_sh-fail-bg: #fef2f2; --_sh-fail-col: #7f1d1d; --_sh-fail-bar: var(--crit, #dc2626); --_sh-fail-bd: #fecaca; --_sh-fail-pre: #fff5f5;
   --_sh-skip-bg: #fffbeb; --_sh-skip-col: #78350f; --_sh-skip-bar: var(--risk, #f59e0b);
   --_sh-empty-bg: #f9fafb; --_sh-empty-bd: #cbd5e1;
+  --_sh-ok-bg: #dcfce7; --_sh-ok-col: #15803d; --_sh-ok-bd: #86efac;
+  --_sh-warn-bg: #fef3c7; --_sh-warn-col: #b45309; --_sh-warn-bd: #fcd34d;
+  --_sh-danger-bg: #fee2e2; --_sh-danger-col: #b91c1c; --_sh-danger-bd: #fca5a5;
+  --_sh-info-bg: #eff6ff; --_sh-info-col: #1d4ed8; --_sh-info-bd: #bfdbfe;
 }
 :host([theme="dark"]) {
   --_sh-bg: #1e1e1e; --_sh-txt: #e5e7eb; --_sh-sec: #cbd5e1; --_sh-mut: #9ca3af;
@@ -39,6 +47,10 @@
   --_sh-fail-bg: rgba(220, 38, 38, .18); --_sh-fail-col: #fecaca; --_sh-fail-bar: #ef4444; --_sh-fail-bd: #7f1d1d; --_sh-fail-pre: #18181b;
   --_sh-skip-bg: rgba(245, 158, 11, .16); --_sh-skip-col: #fde68a; --_sh-skip-bar: #f59e0b;
   --_sh-empty-bg: #202024; --_sh-empty-bd: #475569;
+  --_sh-ok-bg: rgba(22, 163, 74, .22); --_sh-ok-col: #4ade80; --_sh-ok-bd: #22c55e;
+  --_sh-warn-bg: rgba(245, 158, 11, .22); --_sh-warn-col: #fbbf24; --_sh-warn-bd: #f59e0b;
+  --_sh-danger-bg: rgba(220, 38, 38, .22); --_sh-danger-col: #f87171; --_sh-danger-bd: #ef4444;
+  --_sh-info-bg: rgba(37, 99, 235, .22); --_sh-info-col: #93c5fd; --_sh-info-bd: #3b82f6;
 }
 
 * { box-sizing: border-box; }
@@ -66,6 +78,26 @@
 .sh-item-meta { font-size: 0.71rem; font-weight: 500; color: var(--_sh-mut); white-space: nowrap; }
 .sh-item-body { white-space: pre-wrap; font-size: 0.78rem; color: var(--_sh-txt); word-break: break-word; line-height: 1.45; }
 .sh-item-body.empty { color: var(--_sh-mut); font-style: italic; }
+.sh-lines { display: flex; flex-direction: column; gap: 0.28rem; }
+.sh-line { display: flex; align-items: flex-start; gap: 0.42rem; font-size: 0.78rem; color: var(--_sh-txt); line-height: 1.45; word-break: break-word; }
+.sh-line-plain { white-space: pre-wrap; }
+.sh-line-text { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; }
+.sh-line-ind {
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.15rem; height: 1.15rem; margin-top: 0.08rem;
+  border-radius: 999px; border: 1px solid var(--_sh-bd);
+  font-family: inherit; font-size: 0.68rem; font-weight: 800; line-height: 1;
+  padding: 0; user-select: none;
+  background: var(--_sh-item-bg); color: var(--_sh-mut);
+}
+.sh-line-ind.tone-ok { background: var(--_sh-ok-bg); color: var(--_sh-ok-col); border-color: var(--_sh-ok-bd); }
+.sh-line-ind.tone-warn { background: var(--_sh-warn-bg); color: var(--_sh-warn-col); border-color: var(--_sh-warn-bd); }
+.sh-line-ind.tone-danger { background: var(--_sh-danger-bg); color: var(--_sh-danger-col); border-color: var(--_sh-danger-bd); }
+.sh-line-ind.tone-info { background: var(--_sh-info-bg); color: var(--_sh-info-col); border-color: var(--_sh-info-bd); }
+button.sh-line-ind.is-clickable { cursor: pointer; transition: transform 0.1s, filter 0.1s; }
+button.sh-line-ind.is-clickable:hover { transform: scale(1.1); filter: brightness(0.95); }
+button.sh-line-ind.is-clickable:focus-visible { outline: 2px solid var(--_sh-pri); outline-offset: 1px; }
 .sh-item-add { border-style: dashed; border-color: var(--_sh-pri); }
 .sh-add-wrap { display: flex; justify-content: flex-start; margin-top: 0.15rem; }
 .sh-edit-btn { --btn-border-width: 0; --btn-border: transparent; }
