@@ -16,6 +16,12 @@
   --_ed-tok-string: #a31515; --_ed-tok-number: #098658; --_ed-tok-func: #795e26;
   --_ed-tok-class: #267f99; --_ed-tok-builtin: #267f99; --_ed-tok-decorator: #b45309;
   --_ed-tok-operator: #374151;
+  --_ed-tok-md-heading: #005cc5; --_ed-tok-md-punct: #6b7280; --_ed-tok-md-strong: #9a3412;
+  --_ed-tok-md-em: #7c3aed; --_ed-tok-md-strike: #9ca3af; --_ed-tok-md-code: #be185d;
+  --_ed-tok-md-codeblock: #374151; --_ed-tok-md-fence: #6b7280; --_ed-tok-md-lang: #0f766e;
+  --_ed-tok-md-quote-mark: #2563eb; --_ed-tok-md-quote: #4b5563; --_ed-tok-md-list: #d97706;
+  --_ed-tok-md-link: #0369a1; --_ed-tok-md-url: #0d9488; --_ed-tok-md-hr: #9ca3af;
+  --_ed-tok-md-tag: #0f766e;
   background: var(--ed-bg, var(--_ed-bg)); color: var(--ed-color, var(--_ed-color));
   border: 1px solid var(--ed-border, var(--_ed-border)); border-radius: var(--ed-radius, var(--_ed-radius));
 }
@@ -50,6 +56,12 @@
   --_ed-tok-string: #ce9178; --_ed-tok-number: #b5cea8; --_ed-tok-func: #dcdcaa;
   --_ed-tok-class: #4ec9b0; --_ed-tok-builtin: #4ec9b0; --_ed-tok-decorator: #e5c07b;
   --_ed-tok-operator: #9cdcfe;
+  --_ed-tok-md-heading: #569cd6; --_ed-tok-md-punct: #808080; --_ed-tok-md-strong: #e5c07b;
+  --_ed-tok-md-em: #c586c0; --_ed-tok-md-strike: #6b7280; --_ed-tok-md-code: #ce9178;
+  --_ed-tok-md-codeblock: #d4d4d4; --_ed-tok-md-fence: #808080; --_ed-tok-md-lang: #4ec9b0;
+  --_ed-tok-md-quote-mark: #60a5fa; --_ed-tok-md-quote: #9ca3af; --_ed-tok-md-list: #6796e6;
+  --_ed-tok-md-link: #9cdcfe; --_ed-tok-md-url: #4ec9b0; --_ed-tok-md-hr: #6b7280;
+  --_ed-tok-md-tag: #569cd6;
 }
 
 * { box-sizing: border-box; }
@@ -104,6 +116,22 @@
 .ed-highlight .tok-builtin { color: var(--ed-tok-builtin, var(--_ed-tok-builtin)); }
 .ed-highlight .tok-decorator { color: var(--ed-tok-decorator, var(--_ed-tok-decorator)); }
 .ed-highlight .tok-operator { color: var(--ed-tok-operator, var(--_ed-tok-operator)); }
+.ed-highlight .tok-md-heading { color: var(--ed-tok-md-heading, var(--_ed-tok-md-heading)); }
+.ed-highlight .tok-md-punct { color: var(--ed-tok-md-punct, var(--_ed-tok-md-punct)); }
+.ed-highlight .tok-md-strong { color: var(--ed-tok-md-strong, var(--_ed-tok-md-strong)); }
+.ed-highlight .tok-md-em { color: var(--ed-tok-md-em, var(--_ed-tok-md-em)); }
+.ed-highlight .tok-md-strike { color: var(--ed-tok-md-strike, var(--_ed-tok-md-strike)); text-decoration: line-through; }
+.ed-highlight .tok-md-code { color: var(--ed-tok-md-code, var(--_ed-tok-md-code)); }
+.ed-highlight .tok-md-codeblock { color: var(--ed-tok-md-codeblock, var(--_ed-tok-md-codeblock)); }
+.ed-highlight .tok-md-fence { color: var(--ed-tok-md-fence, var(--_ed-tok-md-fence)); }
+.ed-highlight .tok-md-lang { color: var(--ed-tok-md-lang, var(--_ed-tok-md-lang)); }
+.ed-highlight .tok-md-quote-mark { color: var(--ed-tok-md-quote-mark, var(--_ed-tok-md-quote-mark)); }
+.ed-highlight .tok-md-quote { color: var(--ed-tok-md-quote, var(--_ed-tok-md-quote)); }
+.ed-highlight .tok-md-list { color: var(--ed-tok-md-list, var(--_ed-tok-md-list)); }
+.ed-highlight .tok-md-link { color: var(--ed-tok-md-link, var(--_ed-tok-md-link)); text-decoration: underline; }
+.ed-highlight .tok-md-url { color: var(--ed-tok-md-url, var(--_ed-tok-md-url)); }
+.ed-highlight .tok-md-hr { color: var(--ed-tok-md-hr, var(--_ed-tok-md-hr)); }
+.ed-highlight .tok-md-tag { color: var(--ed-tok-md-tag, var(--_ed-tok-md-tag)); }
 
 .ed-textarea {
   z-index: 2; outline: none; resize: none;

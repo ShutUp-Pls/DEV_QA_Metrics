@@ -117,9 +117,171 @@ function highlightPython(code) {
   return out.join('');
 }
 
+const MD_INLINE_RE = /(`[^`\n]+`)|(!?\[[^\]\n]*\]\([^)\n]*\))|(\*\*[^*\n]+?\*\*|__[^_\n]+?__)|(~~[^~\n]+?~~)|((?<![\w\\])(?:\*[^\s*](?:[^*\n]*?[^\s*])?\*|_[^\s_](?:[^_\n]*?[^\s_])?_)(?!\w))|(<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^>\n]*)?\/?>)/g;
+
+function highlightMarkdownInline(text) {
+  if (!text) return '';
+  const out = [];
+  let last = 0;
+
+  for (const m of text.matchAll(MD_INLINE_RE)) {
+    if (m.index > last) out.push(escapeHtml(text.slice(last, m.index)));
+    if (m[1]) {
+      out.push(`<span class="tok-md-code">${escapeHtml(m[1])}</span>`);
+    } else if (m[2]) {
+      const linkMatch = m[2].match(/^(!?\[)([^\]]*)(\]\()([^)]*)(\))$/);
+      if (linkMatch) {
+        out.push(
+          `<span class="tok-md-punct">${escapeHtml(linkMatch[1])}</span>` +
+          `<span class="tok-md-link">${escapeHtml(linkMatch[2])}</span>` +
+          `<span class="tok-md-punct">${escapeHtml(linkMatch[3])}</span>` +
+          `<span class="tok-md-url">${escapeHtml(linkMatch[4])}</span>` +
+          `<span class="tok-md-punct">${escapeHtml(linkMatch[5])}</span>`
+        );
+      } else {
+        out.push(`<span class="tok-md-link">${escapeHtml(m[2])}</span>`);
+      }
+    } else if (m[3]) {
+      const delim = m[3].slice(0, 2);
+      const inner = m[3].slice(2, -2);
+      out.push(
+        `<span class="tok-md-punct">${escapeHtml(delim)}</span>` +
+        `<span class="tok-md-strong">${escapeHtml(inner)}</span>` +
+        `<span class="tok-md-punct">${escapeHtml(delim)}</span>`
+      );
+    } else if (m[4]) {
+      out.push(`<span class="tok-md-strike">${escapeHtml(m[4])}</span>`);
+    } else if (m[5]) {
+      const delim = m[5][0];
+      const inner = m[5].slice(1, -1);
+      out.push(
+        `<span class="tok-md-punct">${escapeHtml(delim)}</span>` +
+        `<span class="tok-md-em">${escapeHtml(inner)}</span>` +
+        `<span class="tok-md-punct">${escapeHtml(delim)}</span>`
+      );
+    } else if (m[6]) {
+      out.push(`<span class="tok-md-tag">${escapeHtml(m[6])}</span>`);
+    }
+    last = m.index + m[0].length;
+  }
+
+  if (last < text.length) out.push(escapeHtml(text.slice(last)));
+  return out.join('');
+}
+
+function highlightMarkdown(code) {
+  if (!code) return '';
+  const lines = code.split('\n');
+  const out = [];
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+  let fenceLang = '';
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fenceMatch = line.match(/^([ \t]*)(`{3,}|~{3,})(.*)$/);
+
+    if (!inFence && fenceMatch) {
+      inFence = true;
+      fenceChar = fenceMatch[2][0];
+      fenceLen = fenceMatch[2].length;
+      fenceLang = fenceMatch[3].trim().split(/\s+/)[0].toLowerCase();
+      out.push(
+        escapeHtml(fenceMatch[1]) +
+        `<span class="tok-md-fence">${escapeHtml(fenceMatch[2])}</span>` +
+        `<span class="tok-md-lang">${escapeHtml(fenceMatch[3])}</span>`
+      );
+      continue;
+    }
+
+    if (inFence) {
+      const closeRe = new RegExp(`^([ \\t]*)(${fenceChar}{${fenceLen},})([ \\t]*)$`);
+      const closeMatch = line.match(closeRe);
+      if (closeMatch) {
+        inFence = false;
+        fenceLang = '';
+        out.push(
+          escapeHtml(closeMatch[1]) +
+          `<span class="tok-md-fence">${escapeHtml(closeMatch[2])}</span>` +
+          escapeHtml(closeMatch[3])
+        );
+      } else if (fenceLang === 'py' || fenceLang === 'python') {
+        out.push(highlightPython(line));
+      } else {
+        out.push(`<span class="tok-md-codeblock">${escapeHtml(line)}</span>`);
+      }
+      continue;
+    }
+
+    if (/^[ \t]*(?:---+|\*\*\*+|___+)[ \t]*$/.test(line)) {
+      out.push(`<span class="tok-md-hr">${escapeHtml(line)}</span>`);
+      continue;
+    }
+
+    const headingMatch = line.match(/^([ \t]*)(#{1,6})([ \t]+.*|[ \t]*)$/);
+    if (headingMatch) {
+      out.push(
+        escapeHtml(headingMatch[1]) +
+        `<span class="tok-md-punct">${escapeHtml(headingMatch[2])}</span>` +
+        `<span class="tok-md-heading">${escapeHtml(headingMatch[3])}</span>`
+      );
+      continue;
+    }
+
+    const quoteMatch = line.match(/^([ \t]*)(>+[ \t]?)(.*)$/);
+    if (quoteMatch) {
+      out.push(
+        escapeHtml(quoteMatch[1]) +
+        `<span class="tok-md-quote-mark">${escapeHtml(quoteMatch[2])}</span>` +
+        `<span class="tok-md-quote">${highlightMarkdownInline(quoteMatch[3])}</span>`
+      );
+      continue;
+    }
+
+    const listMatch = line.match(/^([ \t]*)([-*+]|\d+\.)([ \t]+(?:\[[ xX]\][ \t]+)?)(.*)$/);
+    if (listMatch) {
+      out.push(
+        escapeHtml(listMatch[1]) +
+        `<span class="tok-md-list">${escapeHtml(listMatch[2] + listMatch[3])}</span>` +
+        highlightMarkdownInline(listMatch[4])
+      );
+      continue;
+    }
+
+    out.push(highlightMarkdownInline(line));
+  }
+
+  const html = out.join('\n');
+  return code.endsWith('\n') ? `${html}\u200b` : html;
+}
+
+function normalizeLanguage(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (!s || s === 'auto') return 'auto';
+  if (s === 'py' || s === 'python') return 'python';
+  if (s === 'md' || s === 'markdown') return 'markdown';
+  if (s === 'plain' || s === 'text' || s === 'txt' || s === 'none') return 'plain';
+  return 'plain';
+}
+
+function detectLanguageFromTitle(fileTitle) {
+  const m = String(fileTitle || '').match(/\.(pyw?|md|markdown)(?=$|[\s·:)\]"',;])/i);
+  if (!m) return 'plain';
+  return m[1].toLowerCase().startsWith('py') ? 'python' : 'markdown';
+}
+
+function highlightCode(code, lang) {
+  if (!code) return '';
+  if (lang === 'python') return highlightPython(code);
+  if (lang === 'markdown') return highlightMarkdown(code);
+  const html = escapeHtml(code);
+  return code.endsWith('\n') ? `${html}\u200b` : html;
+}
+
 export class QaEditor extends HTMLElement {
   static get observedAttributes() {
-    return ['search-placeholder', 'empty-text', 'empty-status', 'aria-label', 'theme', 'flat', 'readonly'];
+    return ['search-placeholder', 'empty-text', 'empty-status', 'aria-label', 'theme', 'flat', 'readonly', 'language'];
   }
 
   constructor() {
@@ -127,9 +289,11 @@ export class QaEditor extends HTMLElement {
     this._searchOpen = false;
     this._gutterSig = '';
     this._highlightText = null;
+    this._highlightLang = '';
     this._state = {
       hasDocument: false,
       fileTitle: 'Sin archivo cargado',
+      language: 'auto',
       dirty: false,
       value: '',
       lineOffset: 0,
@@ -243,6 +407,9 @@ export class QaEditor extends HTMLElement {
     if (this.hasAttribute('empty-status')) {
       this._state.emptyStatus = this.getAttribute('empty-status') || 'Sin archivo';
     }
+    if (this.hasAttribute('language')) {
+      this._state.language = normalizeLanguage(this.getAttribute('language'));
+    }
     this._ta.readOnly = this.hasAttribute('readonly');
     this._renderAll({ updateModeOptions: true });
   }
@@ -251,6 +418,11 @@ export class QaEditor extends HTMLElement {
     if (oldVal === newVal) return;
     if (name === 'theme') return void this._syncTheme();
     if (name === 'aria-label') return void this._syncAriaLabel();
+    if (name === 'language') {
+      this._state.language = normalizeLanguage(newVal);
+      if (this._state.hasDocument) this._renderHighlight(this._ta.value);
+      return;
+    }
     if (name === 'search-placeholder') {
       this._state.searchPlaceholder = newVal || 'Buscar...';
       this._searchInput.placeholder = this._state.searchPlaceholder;
@@ -286,12 +458,24 @@ export class QaEditor extends HTMLElement {
     this._ta.readOnly = Boolean(flag);
   }
 
+  get language() { return this._state.language || 'auto'; }
+  set language(val) {
+    const next = normalizeLanguage(val);
+    this._state.language = next;
+    if (next === 'auto') this.removeAttribute('language');
+    else this.setAttribute('language', next);
+    if (this._state.hasDocument) this._renderHighlight(this._ta.value);
+  }
+
   /* ── API pública del elemento ── */
 
   setState(patch = {}) {
     if (!patch || typeof patch !== 'object') return;
     const prev = this._state;
     const next = { ...prev, ...patch };
+    if ('language' in patch) {
+      next.language = normalizeLanguage(patch.language);
+    }
     if (patch.modeDisabled) {
       next.modeDisabled = { ...patch.modeDisabled };
     }
@@ -435,11 +619,20 @@ export class QaEditor extends HTMLElement {
     this._highlight.scrollLeft = this._ta.scrollLeft;
   }
 
+  _resolveLanguage() {
+    const explicit = normalizeLanguage(this._state.language);
+    if (explicit !== 'auto') return explicit;
+    return detectLanguageFromTitle(this._state.fileTitle);
+  }
+
   _renderHighlight(code) {
     const src = String(code ?? '');
-    if (src === this._highlightText) return;
+    const lang = this._resolveLanguage();
+    if (src === this._highlightText && lang === this._highlightLang) return;
     this._highlightText = src;
-    this._highlight.innerHTML = highlightPython(src);
+    this._highlightLang = lang;
+    this._highlight.dataset.lang = lang;
+    this._highlight.innerHTML = highlightCode(src, lang);
   }
 
   _renderGutter(lineCount, offset) {
@@ -644,7 +837,7 @@ export function createEditor(target = null, cfg = {}) {
     onSave = null,
     onModeChange = null,
     onSearchMiss = null,
-    theme, flat, readOnly,
+    theme, flat, readOnly, language,
     ...initialState
   } = cfg;
 
@@ -660,6 +853,7 @@ export function createEditor(target = null, cfg = {}) {
   if (theme !== undefined) editorEl.theme = theme;
   if (flat !== undefined) editorEl.flat = Boolean(flat);
   if (readOnly !== undefined) editorEl.readOnly = Boolean(readOnly);
+  if (language !== undefined) editorEl.language = language;
   editorEl.setState(initialState);
   return editorEl;
 }
