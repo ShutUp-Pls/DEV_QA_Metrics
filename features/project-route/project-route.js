@@ -1197,7 +1197,7 @@ async function pickDirectoryNative(initialDir = '') {
 
 export class QaProjectRoute extends HTMLElement {
   static get observedAttributes() {
-    return ['theme', 'placeholder', 'show-refresh', 'auto-hydrate', 'disabled'];
+    return ['theme', 'placeholder', 'show-refresh', 'auto-hydrate', 'disabled', 'flat'];
   }
 
   constructor() {
@@ -1442,6 +1442,9 @@ export class QaProjectRoute extends HTMLElement {
 
   get showRefresh() { return this.hasAttribute('show-refresh'); }
   set showRefresh(flag) { this.toggleAttribute('show-refresh', Boolean(flag)); }
+
+  get flat() { return this.hasAttribute('flat'); }
+  set flat(flag) { this.toggleAttribute('flat', Boolean(flag)); }
 
   get disabled() { return this.hasAttribute('disabled'); }
   set disabled(flag) {
@@ -2657,6 +2660,7 @@ export function createProjectRoute(target = null, {
   theme,
   placeholder,
   showRefresh,
+  flat,
   disabled,
   onConnect = null,
   onDisconnect = null,
@@ -2684,6 +2688,7 @@ export function createProjectRoute(target = null, {
   if (theme !== undefined) el.theme = theme;
   if (placeholder !== undefined) el.setAttribute('placeholder', String(placeholder));
   if (showRefresh !== undefined) el.showRefresh = Boolean(showRefresh);
+  if (flat !== undefined) el.flat = Boolean(flat);
   if (disabled !== undefined) el.disabled = Boolean(disabled);
   return el;
 }

@@ -18,13 +18,14 @@ import {
 } from './domain.js';
 import {
   getWorkspaceCtrl,
+  flushWorkspaceMdSync,
   autoLoadCodeForCurrentTest,
   renderMdEditorForCurrentTest,
   writeMdToDisk
 } from './workspace.js';
 import {
   $, escapeHtml, fmt, rgb, renderButton, showToast, copiarAlPortapapeles,
-  createLineChart, createBarChart, createEditableLineChart,
+  createTabs, createLineChart, createBarChart, createEditableLineChart,
   absoluteBands, evolutionBands,
   createSectionedTable, createGroupedColumnsTable, createContextMenu,
   createModal, createChecklist
@@ -245,20 +246,57 @@ const isPendingStoryText = v => !String(v || '').trim() || /^pendiente de defini
 
 let diagEditCol = null;
 const chartEditCols = new Set();
+let detailTabsCtrl = null;
 let metricsTableCtrl = null;
 let metricsCtxMenuCtrl = null;
 let metricsTableCollapseState = { sections: {}, inactive: {} };
+
+/** Inicializa el contenedor de pestañas de Análisis detallado (Workspace / Gráficos / Global). */
+export function initDetailTabs() {
+  detailTabsCtrl = createTabs('detailTabs', {
+    theme: 'light',
+    onChange: ({ value, prev }) => {
+      if (prev === 'workspace') flushWorkspaceMdSync();
+      if (prev === 'graficos') closeMetricsMenu();
+      if (value === 'graficos') {
+        renderTestMetricsTable();
+        requestAnimationFrame(() => {
+          try { drawTestMetricCharts(); } catch (e) { console.error('[charts:test]', e); }
+        });
+      } else if (value === 'global') {
+        requestAnimationFrame(() => {
+          try { drawGlobalCharts(); } catch (e) { console.error('[charts:global]', e); }
+        });
+      }
+    }
+  });
+  syncDetailTabsAvailability();
+  return detailTabsCtrl;
+}
+
+/** Sincroniza las pestañas habilitadas en `detailTabs` según haya test individual y datos globales. */
+export function syncDetailTabsAvailability() {
+  if (!detailTabsCtrl) return;
+  const R = state.report.data;
+  const hasTest = Boolean(R && state.ui.testIdx >= 0 && R.tests[state.ui.testIdx]);
+  const hasGlobal = Boolean(R && R.tests.length > 0 && R.commits.length > 0);
+  detailTabsCtrl.setTabDisabled('graficos', !hasTest, { fallback: true, silent: true });
+  detailTabsCtrl.setTabDisabled('global', !hasGlobal, { fallback: true, silent: true });
+}
 
 onTabShow('resumen', () => closeMetricsMenu());
 onTabShow('detalle', () => (state.report.data ? renderDetalleTab() : undefined));
 
 /** Cierra los editores abiertos del panel (ficha + métricas/gráficos) y reinicia plegado del test. */
-export function resetDetalleUiState() {
+export function resetDetalleUiState({ resetTab = false } = {}) {
   diagEditCol = null;
   chartEditCols.clear();
   metricsTableCollapseState = { sections: {}, inactive: {} };
   closeMetricsMenu();
   getWorkspaceCtrl()?.closeSheetEditors({ rerender: false });
+  if (resetTab) {
+    detailTabsCtrl?.setValue('workspace', { silent: true });
+  }
 }
 
 function cerrarEditores() {
@@ -289,6 +327,7 @@ export function refrescarListaTests(keepCurrent = false, preserveUi = false, ren
     });
     renderTestScoreBadge();
     if (renderNow && state.ui.tab === 'detalle') {
+      syncDetailTabsAvailability();
       renderCodeReportPanel({ preserveMdScroll: preserveUi });
       renderTestMetricsTable();
       try { drawTestMetricCharts(); } catch (e) { console.error('[charts:test]', e); }
@@ -332,6 +371,7 @@ export async function seleccionarTest(rawValue = undefined, { preserveUi = false
       return;
     }
     if (!preserveUi) cerrarEditores();
+    syncDetailTabsAvailability();
     renderCodeReportPanel({ preserveMdScroll: preserveUi });
     if (!preserveUi) getWorkspaceCtrl()?.setSheetScrollTop(0);
     renderTestMetricsTable();
@@ -351,6 +391,7 @@ export async function seleccionarTest(rawValue = undefined, { preserveUi = false
   }
 
   if (!preserveUi) cerrarEditores();
+  syncDetailTabsAvailability();
   renderCodeReportPanel({ preserveMdScroll: preserveUi });
   if (!preserveUi) getWorkspaceCtrl()?.setSheetScrollTop(0);
   renderTestMetricsTable();
@@ -371,6 +412,7 @@ export async function renderDetalleTab({ preserveUi = false } = {}) {
   if (!R.tests.length || state.ui.testIdx === -1) {
     state.ui.testIdx = -1;
     if (!preserveUi) cerrarEditores();
+    syncDetailTabsAvailability();
     sel?.setValue('story', { silent: true });
     renderTestScoreBadge();
     renderCodeReportPanel({ preserveMdScroll: preserveUi });
@@ -388,6 +430,7 @@ export async function renderDetalleTab({ preserveUi = false } = {}) {
   }
   sel?.setValue(String(state.ui.testIdx), { silent: true });
   if (!preserveUi) cerrarEditores();
+  syncDetailTabsAvailability();
   renderCodeReportPanel({ preserveMdScroll: preserveUi });
   if (!preserveUi) getWorkspaceCtrl()?.setSheetScrollTop(0);
   renderTestMetricsTable();
@@ -1453,11 +1496,11 @@ export function globalChartSpec(kind, report = state.report.data) {
 export function drawGlobalCharts() {
   charts.global.forEach(c => c?.destroy());
   charts.global = [];
+  syncDetailTabsAvailability();
   const R = state.report.data;
-  const sec = $('secGraficosGlobal');
   const showGlobal = Boolean(R && state.ui.tab === 'detalle' && R.tests.length > 0 && R.commits.length > 0);
-  sec?.classList.toggle('hidden', !showGlobal);
-  if (!showGlobal || !window.Chart) return;
+  const isTabVisible = !detailTabsCtrl || detailTabsCtrl.value === 'global';
+  if (!showGlobal || !isTabVisible || !window.Chart) return;
   for (const [id, kind] of [['gSalud', 'salud'], ['gFallos', 'fallos']]) {
     const spec = globalChartSpec(kind);
     const ch = spec.type === 'bar'
@@ -1471,20 +1514,20 @@ export function drawGlobalCharts() {
 export function drawTestMetricCharts() {
   charts.test.forEach(c => c?.destroy());
   charts.test = [];
+  syncDetailTabsAvailability();
   if (!state.report.data || state.ui.tab !== 'detalle') return;
   const t = state.ui.testIdx >= 0 ? state.report.data.tests[state.ui.testIdx] : null;
   const grid = $('gridM');
-  const sec = $('secGraficosTest');
   const tableCard = $('metricsTableCard');
   [...grid.children].forEach(el => {
     if (el !== tableCard) el.remove();
   });
   if (!t) {
-    sec?.classList.add('hidden');
+    $('grafTestName').textContent = '—';
     return;
   }
-  sec?.classList.remove('hidden');
   $('grafTestName').textContent = `${t.name} (${(t.skipping || t.unexecuted) ? '—' : t.score})`;
+  if (detailTabsCtrl && detailTabsCtrl.value !== 'graficos') return;
   if (!window.Chart) return;
 
   state.report.data.cols.forEach(c => {

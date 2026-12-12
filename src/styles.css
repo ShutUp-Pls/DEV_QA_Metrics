@@ -38,16 +38,19 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
 .legend-label{font-size:.78rem;color:var(--mut);line-height:1.35}
 .legend-dash{font-weight:700;font-size:1.2rem;color:var(--mut)}
 
-/* === ANÁLISIS DETALLADO (TOPBAR) === */
-.code-topbar{display:flex;flex-direction:column;gap:.6rem;padding:.75rem .95rem;margin-bottom:.85rem}
+/* === PESTAÑAS SUPERIORES Y TOPBAR === */
+.top-tabs{margin-bottom:.9rem;--tabs-body-pad:.8rem .95rem}
+.code-topbar{display:flex;flex-direction:column;justify-content:center;gap:.65rem;height:100%}
 .topbar-row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
-.topbar-actions{padding-top:.55rem;border-top:1px dashed var(--bd)}
+.topbar-actions{padding-top:.6rem;border-top:1px dashed var(--n-300)}
 .code-topbar #testSelector{flex:1 1 360px;min-width:260px;max-width:660px;--sel-gap:.5rem;--sel-select-min-w:200px}
 .code-score-pill{--badge-pad:.3rem .65rem;--badge-font-size:.78rem}
 
-/* === GRÁFICOS Y TOAST === */
-.detail-block{margin-top:1.35rem;padding-top:1.15rem;border-top:1px solid #d1d5db}
-.detail-block-title{font-size:1.05rem;font-weight:700;margin:0 0 .75rem;display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+/* === PESTAÑAS DE DETALLE, GRÁFICOS Y TOAST === */
+.detail-tabs{--tabs-body-pad:.85rem .95rem}
+.detail-tabs #testWorkspace{--ws-height:76vh}
+.detail-block{min-width:0}
+.detail-block-title{font-size:1.02rem;font-weight:700;margin:0 0 .75rem;display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
 .detail-block-title code{background:#e0e7ff;color:#1e3a8a;padding:.15rem .5rem;border-radius:.3rem;font-size:.9rem;font-family:var(--mono)}
 .metrics-table-card{grid-column:-3 / -1;grid-row:1;min-width:0;overflow:hidden}
 .metrics-table-head{background:#f9fafb;padding:.55rem .8rem;font-weight:700;font-size:.84rem;border-bottom:1px solid var(--bd);color:var(--txt)}

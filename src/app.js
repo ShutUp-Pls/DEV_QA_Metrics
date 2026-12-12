@@ -9,7 +9,7 @@ import {
   asegurarIntegridadMd, detectarEliminacionesEnMd, restaurarEliminacionesCanceladasEnMd, limpiarSubitemsHuerfanosEnMd
 } from './domain.js';
 import {
-  render, showTab, onTabShow, resetDetalleUiState,
+  render, showTab, onTabShow, initDetailTabs, resetDetalleUiState,
   refrescarListaTests, seleccionarTest, drawGlobalCharts,
   destroyAllCharts, openExportDialog, openAddTestDialog, openCreateStoryDialog,
   sincronizarVistaDesdeMd, guardarMdActualizado, notificarMdGuardado,
@@ -26,7 +26,7 @@ import {
 } from './workspace.js';
 import { buildPDF, buildMarkdown } from './export.js';
 import {
-  $, rgb, createSegmentedSwitch, createSelector, showToast
+  $, rgb, createSegmentedSwitch, createSelector, createTabs, showToast
 } from '../components/index.js';
 import {
   CFG, setCFG, loadConfig,
@@ -47,9 +47,14 @@ const TEXT_CSV_COLS = new Set([
 ]);
 const csvDynamicTyping = col => !TEXT_CSV_COLS.has(col);
 
+let topTabsCtrl = null;
 let projectRouteCtrl = null;
 let runnerCtrl = null;
 let refModeSwitch = null;
+
+function setTopTestsTabEnabled(enabled) {
+  topTabsCtrl?.setTabDisabled('tests', !enabled, { fallback: true, silent: true });
+}
 
 /* ══════════════════════════════════════════════════════════════════════
  * 1 · Datos del par activo: carga y recarga
@@ -172,9 +177,10 @@ async function cargarParesDetectados(pairs = getProjectPairs(), preferredKey = '
     state.report.data = null;
     resetMd();
     resetRegistry();
-    resetDetalleUiState();
+    resetDetalleUiState({ resetTab: true });
     resetWorkspace({ clearFiles: true });
     destroyAllCharts();
+    setTopTestsTabEnabled(false);
     $('res').classList.add('hidden');
     $('err').textContent = 'No se encontraron historias con archivos .csv o .md con formato QA válido en la carpeta seleccionada.';
     syncRunner(true);
@@ -240,9 +246,10 @@ async function cargarParActivo(key, { preserveView = false, forceReloadMd = true
     state.report.data = null;
     resetMd(pair);
     resetRegistry();
-    resetDetalleUiState();
+    resetDetalleUiState({ resetTab: true });
     resetWorkspace({ clearFiles: true });
     destroyAllCharts();
+    setTopTestsTabEnabled(false);
     $('res').classList.add('hidden');
     $('err').textContent = 'La historia seleccionada no tiene un archivo .csv ni .md válido.';
     syncRunner(true);
@@ -251,7 +258,7 @@ async function cargarParActivo(key, { preserveView = false, forceReloadMd = true
 
   try {
     if (!preserveView) {
-      resetDetalleUiState();
+      resetDetalleUiState({ resetTab: true });
       resetRegistry();
       resetWorkspace({ clearFiles: true });
     }
@@ -288,6 +295,7 @@ async function cargarParActivo(key, { preserveView = false, forceReloadMd = true
     }
 
     destroyAllCharts();
+    setTopTestsTabEnabled(true);
     render();
     refrescarListaTests(preserveView, preserveView, false);
 
@@ -304,6 +312,7 @@ async function cargarParActivo(key, { preserveView = false, forceReloadMd = true
   } catch (e) {
     state.report.data = null;
     destroyAllCharts();
+    setTopTestsTabEnabled(false);
     $('res').classList.add('hidden');
     $('err').textContent = 'Error al cargar la historia: ' + e.message;
     showToast('Error al cargar historia: ' + e.message, 'err');
@@ -320,9 +329,10 @@ function alDesconectarProyecto() {
   state.report.data = null;
   resetMd();
   resetRegistry();
-  resetDetalleUiState();
+  resetDetalleUiState({ resetTab: true });
   resetWorkspace({ clearFiles: true });
   destroyAllCharts();
+  setTopTestsTabEnabled(false);
   $('res').classList.add('hidden');
   $('err').textContent = '';
   syncRunner(true);
@@ -416,9 +426,10 @@ async function eliminarHistoriaSeleccionada({ key, story, toDelete = [], shared 
       state.report.data = null;
       resetMd();
       resetRegistry();
-      resetDetalleUiState();
+      resetDetalleUiState({ resetTab: true });
       resetWorkspace({ clearFiles: true });
       destroyAllCharts();
+      setTopTestsTabEnabled(false);
       $('res').classList.add('hidden');
       $('err').textContent = '';
       syncRunner(true);
@@ -1212,10 +1223,17 @@ async function manejarEliminacionesDesdeEditorPy({ content, savedContent, path, 
 
 // En src/app.js — bindEvents() e initApp() completos
 function bindEvents() {
-  // Feature: ruta del proyecto (<qa-project-route>)
+  // Contenedores de pestañas (<qa-tabs>)
+  topTabsCtrl = createTabs('topTabs', {
+    theme: 'light',
+    stableSize: true
+  });
+  initDetailTabs();
+
   // Feature: ruta del proyecto (<qa-project-route>)
   projectRouteCtrl = createProjectRoute('projectRoute', {
     theme: 'light',
+    flat: true,
     showRefresh: true,
     onConnect: detail => alConectarProyecto(detail),
     onDisconnect: () => alDesconectarProyecto(),

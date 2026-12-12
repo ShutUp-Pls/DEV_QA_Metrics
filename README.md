@@ -23,6 +23,7 @@ Toda pieza reutilizable vive autocontenida en su propia carpeta (`components/<no
   - `components/button/` (`<qa-button>`)
   - `components/switch/` (`<qa-switch>`)
   - `components/badge/` (`<qa-badge>`)
+  - `components/tabs/` (`<qa-tabs>`)
 - **Nivel 1** *(heredan al menos un componente de Nivel 0)*:
   - `components/selector/` (`<qa-selector>`) → hereda `<qa-button>`
   - `components/table/` (`<qa-table>`) → hereda `<qa-button>`, `<qa-badge>`
@@ -59,6 +60,7 @@ components/common.js                  → (sin imports) ✓ autónomo
 components/button/button.js           → ../common.js (+ ./button.css)
 components/switch/switch.js           → ../common.js (+ ./switch.css)
 components/badge/badge.js             → ../common.js (+ ./badge.css)
+components/tabs/tabs.js               → ../common.js (+ ./tabs.css)
 
 [Nivel 1 — Componentes compuestos]
 components/selector/selector.js       → ../common.js, ../button/button.js (+ ./selector.css)
@@ -76,7 +78,7 @@ components/sheet/sheet.js             → ../common.js, ../button/button.js, ../
 
 [Puerta única de components/]
 components/index.js                   → ./common.js, ./button/button.js, ./switch/switch.js, ./badge/badge.js,
-                                        ./selector/selector.js, ./modal/modal.js, ./context-menu/context-menu.js,
+                                        ./tabs/tabs.js, ./selector/selector.js, ./modal/modal.js, ./context-menu/context-menu.js,
                                         ./checklist/checklist.js, ./table/table.js, ./editor/editor.js,
                                         ./sheet/sheet.js, ./chart/chart.js
 

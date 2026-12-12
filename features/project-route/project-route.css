@@ -38,6 +38,12 @@
 .pr-panel { background: var(--pr-bg, var(--_pr-card-bg)); color: var(--pr-color, var(--_pr-txt)); border: 1px solid var(--pr-border, var(--_pr-bd)); border-radius: var(--pr-radius, var(--_pr-rad)); padding: 0.85rem 1rem; margin-bottom: 1rem; }
 .pr-box { border: 1px solid var(--_pr-box-bd); border-radius: var(--_pr-box-r); padding: 0.75rem 0.85rem; background: var(--pr-box-bg, var(--_pr-box-bg)); display: flex; flex-direction: column; gap: 0.65rem; transition: var(--_pr-tr); }
 .pr-box.connected { border-color: var(--pr-connected-border, var(--_pr-box-connected-bd)); background: var(--pr-connected-bg, var(--_pr-box-connected-bg)); }
+:host([flat]) { height: 100%; }
+:host([flat]) .pr-root,
+:host([flat]) .pr-panel { height: 100%; }
+:host([flat]) .pr-panel { background: transparent; border: 0; border-radius: 0; padding: 0; margin-bottom: 0; }
+:host([flat]) .pr-box,
+:host([flat]) .pr-box.connected { height: 100%; justify-content: center; border: 0; border-radius: 0; padding: 0; background: transparent; }
 
 .pr-bar-row { display: flex; align-items: stretch; gap: 0.5rem; flex-wrap: wrap; }
 
