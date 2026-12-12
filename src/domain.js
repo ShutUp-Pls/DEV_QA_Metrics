@@ -372,7 +372,10 @@ export function analyze(rows, refMode = state.ui.refMode) {
       const passReps = (!failed && !skipped) ? e.reps.filter(r => !isFail(r) && !isSkip(r)) : [];
       const sampleReps = passReps.length ? passReps : e.reps;
       const vals = Object.fromEntries(cols.map(c => {
-        const nums = sampleReps.map(r => +r[c] || 0);
+        // Una celda vacía significa "no medido en esta repetición", no cero
+        const conValor = rs => rs.filter(r => String(r[c] ?? '').trim() !== '');
+        const medidas = conValor(sampleReps);
+        const nums = (medidas.length ? medidas : conValor(e.reps)).map(r => +r[c] || 0);
         return [c, isTimeMetric(c) ? minVal(nums) : median(nums)];
       }));
       const em = {};

@@ -1489,6 +1489,7 @@ if [[ -n "$VENV" ]]; then
   echo ">> Entorno virtual activado: $VENV"
 fi
 export PYTHONDONTWRITEBYTECODE=1
+export PYTHONHASHSEED=0   # mismo orden de sets y hashes en todas las repeticiones
 "${PYTEST_BASE[@]}" --version >/dev/null 2>&1 || {
   echo "pytest no está disponible con '${PYTEST_BASE[*]}'. Instálalo (pytest, pytest-django) o define VENV." >&2
   exit 1
@@ -1498,6 +1499,7 @@ mkdir -p "$SALIDA/logs"
 CSV="$SALIDA/resultados.csv"
 SNAP="$(mktemp -d)"
 ACUM="$(mktemp -d)"
+PARCIAL="$(mktemp -d)"   # CSV de cada commit entre una repetición y la siguiente
 PLAN_JSON="$SNAP/.test_plan.json"
 
 ORIG_REF="$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)"
@@ -1558,7 +1560,7 @@ cleanup() {
 
     rm -f "$STATE_FILE"
   fi
-  rm -rf "$SNAP" "$ACUM"
+  rm -rf "$SNAP" "$ACUM" "$PARCIAL"
 }
 trap cleanup EXIT
 trap 'INTERRUMPIDO=1; exit 130' INT TERM
@@ -1816,10 +1818,19 @@ fi
 cd "$WORKTREE" || { echo "ERROR: no se pudo acceder al worktree temporal: $WORKTREE" >&2; exit 1; }
 
 # ------------------------------ Bucle principal ------------------------------
-IDX=0
+# Las repeticiones se intercalan entre commits (A B C, C B A, ...): un rato de
+# carga en el equipo se reparte entre todos en vez de caer entero en uno solo.
+# Cada BLOQUE de commits se intercala entre sí y se guarda al terminar.
+BLOQUE="${BLOQUE:-8}"
+[[ "$BLOQUE" =~ ^[1-9][0-9]*$ ]] || { echo "BLOQUE debe ser entero >= 1" >&2; exit 1; }
 WT_DIRTY=0
-for c in "${COMMITS[@]}"; do
-  IDX=$((IDX + 1))
+for ((ini = 0; ini < TOTAL; ini += BLOQUE)); do
+fin=$((ini + BLOQUE < TOTAL ? ini + BLOQUE : TOTAL))
+for ((i = 1; i <= EJECUCIONES; i++)); do
+for ((k = ini; k < fin; k++)); do
+  j=$((i % 2 ? k : ini + fin - 1 - k))
+  c="${COMMITS[$j]}"
+  IDX=$((j + 1))
   IFS=$'\x1f' read -r short fecha autor asunto < <(git -C "$REPO" show -s --format='%h%x1f%cI%x1f%an%x1f%s' "$c")
   autor="${autor//\"/\"\"}"
   asunto="${asunto//\"/\"\"}"
@@ -1846,13 +1857,12 @@ for c in "${COMMITS[@]}"; do
   elif [[ "$CSV_DEST_DIR" == "." && -n "$CSV_DEST_REL" ]]; then
     rm -f "$CSV_DEST_REL"
   fi
+  cp -a "$PARCIAL/$c/"*.csv "$DIRECTORIO_SRC/" 2>/dev/null || true
 
-  last_rc=0
-  last_log=""
-  for ((i = 1; i <= EJECUCIONES; i++)); do
     log="$SALIDA/logs/$(printf '%04d' "$IDX")_${short}_run${i}.log"
     t0=$(date +%s.%N)
-    "${CMD[@]}" > "$log" 2>&1
+    # La memoria se mide solo en la 1.ª repetición; las demás corren sin tracemalloc
+    QA_MEMORIA=$((i == 1)) "${CMD[@]}" > "$log" 2>&1
     rc=$?
     last_rc=$rc
     last_log="$log"
@@ -1876,10 +1886,16 @@ for c in "${COMMITS[@]}"; do
       "$IDX" "$TOTAL" "$short" "$i" "$EJECUCIONES" "$rc" "$passed" "$failed" "$errors" "$skipped" "${ptime:-$wall}"
 
     EJECUTADOS=$((EJECUTADOS + 1))
-  done
 
-  generar_csv_error_si_falta "$c" "$short" "$fecha" "$last_log" "$last_rc"
-  fusionar_commit_en_acumulados "$c" "$short" "$WIPE_COMMIT"
+  if (( i < EJECUCIONES )); then
+    mkdir -p "$PARCIAL/$c"
+    cp -a "$DIRECTORIO_SRC/"*.csv "$PARCIAL/$c/" 2>/dev/null || true
+  else
+    generar_csv_error_si_falta "$c" "$short" "$fecha" "$last_log" "$last_rc"
+    fusionar_commit_en_acumulados "$c" "$short" "$WIPE_COMMIT"
+  fi
+done
+done
 done
 
 if (( INTERRUMPIDO == 0 )); then
