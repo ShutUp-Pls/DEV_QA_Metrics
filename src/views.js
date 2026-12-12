@@ -710,10 +710,12 @@ export function renderTestMetricsTable() {
     ...metricsTableSpec(t, R),
     collapseState: metricsTableCollapseState,
     theme: 'light',
+    stickyHeader: true,
     interactiveRows: true,
     preventContextMenu: true,
     onToggleSection: () => closeMetricsMenu(),
     onToggleInactive: () => closeMetricsMenu(),
+    onScroll: () => closeMetricsMenu(),
     onRowClick: (col, evt) => {
       evt.stopPropagation();
       openMetricsContextMenu(col, evt.clientX, evt.clientY, evt);

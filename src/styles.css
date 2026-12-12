@@ -52,19 +52,20 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
 .detail-block{min-width:0}
 .detail-block-title{font-size:1.02rem;font-weight:700;margin:0 0 .75rem;display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
 .detail-block-title code{background:#e0e7ff;color:#1e3a8a;padding:.15rem .5rem;border-radius:.3rem;font-size:.9rem;font-family:var(--mono)}
-.metrics-table-card{grid-column:-3 / -1;grid-row:1;min-width:0;overflow:hidden}
-.metrics-table-head{background:#f9fafb;padding:.55rem .8rem;font-weight:700;font-size:.84rem;border-bottom:1px solid var(--bd);color:var(--txt)}
-.metrics-table-notices{display:flex;flex-direction:column;gap:.45rem;padding:.55rem .65rem 0}
+.metrics-table-card{grid-column:-3 / -1;grid-row:1;align-self:stretch;display:flex;flex-direction:column;height:290px;min-height:100%;min-width:0;overflow:hidden}
+.metrics-table-head{flex-shrink:0;background:#f9fafb;padding:.55rem .8rem;font-weight:700;font-size:.84rem;border-bottom:1px solid var(--bd);color:var(--txt)}
+.metrics-table-notices{flex-shrink:0;display:flex;flex-direction:column;gap:.45rem;padding:.55rem .65rem 0}
 .metrics-table-notices:empty{display:none}
 .metrics-notice{border-radius:.35rem;padding:.55rem .7rem;font-size:.78rem;line-height:1.45;word-break:break-word}
 .metrics-notice.pass{background:#eff6ff;color:#1e3a8a;border-left:4px solid #3b82f6}
 .metrics-notice.skip{background:#fffbeb;color:#78350f;border-left:4px solid var(--risk)}
-.metrics-table-body{padding:.45rem}
+.metrics-table-body{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding:.45rem;overflow:hidden}
+.metrics-table-body > qa-table{flex:1 1 auto;min-height:0}
 .gg{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:1rem;margin-bottom:1rem}
 .gm{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));grid-auto-flow:dense;gap:1rem;align-items:start;min-width:0;container-type:inline-size}
 .gm > .note{margin:0}
-@container (max-width:720px){
-  .metrics-table-card{grid-column:1 / -1}
+@container (max-width:961px){
+  .metrics-table-card{grid-column:1 / -1;height:auto;min-height:0;max-height:340px}
 }
 
 .toast{position:fixed;right:1.25rem;bottom:1.25rem;background:#111827;color:#fff;padding:.65rem 1rem;border-radius:.45rem;font-size:.85rem;z-index:9999;opacity:0;transform:translateY(10px);transition:opacity .2s,transform .2s;pointer-events:none;border-left:4px solid #22c55e}

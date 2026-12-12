@@ -150,6 +150,7 @@ export class QaTable extends HTMLElement {
     this._wrap = wrap;
     this._table = table;
 
+    wrap.addEventListener('scroll', () => this._emit('table-scroll', {}), { passive: true });
     table.addEventListener('click', e => this._onClick(e));
     table.addEventListener('contextmenu', e => this._onContextMenu(e));
     table.addEventListener('keydown', e => this._onKeyDown(e));
@@ -860,6 +861,7 @@ export function createTable(target = null, cfg = {}) {
     onAction = null,
     onCellEditSave = null,
     onCellEditCancel = null,
+    onScroll = null,
     ...restCfg
   } = cfg;
 
@@ -871,7 +873,8 @@ export function createTable(target = null, cfg = {}) {
     'row-toggle': onToggleRow ? e => onToggleRow(e.detail.rowId, e.detail.expanded) : null,
     'row-action': onAction ? e => onAction(e.detail.action, e.detail.dataset, e.detail.originalEvent) : null,
     'cell-edit-save': onCellEditSave ? e => onCellEditSave(e.detail.rowId, e.detail.colKey, e.detail.value) : null,
-    'cell-edit-cancel': onCellEditCancel ? e => onCellEditCancel(e.detail.rowId, e.detail.colKey) : null
+    'cell-edit-cancel': onCellEditCancel ? e => onCellEditCancel(e.detail.rowId, e.detail.colKey) : null,
+    'table-scroll': onScroll ? () => onScroll() : null
   }, controllers);
   if (!tableEl) return null;
 
