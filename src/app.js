@@ -218,7 +218,7 @@ async function analizarParCsv(pair) {
   const parsed = await parseCsvAsync(csvText);
   const fields = (parsed.meta?.fields || []).map(f => f.trim().toLowerCase());
   if (!CSV_FORMAT.matchesSchema(fields)) {
-    throw new Error('El CSV no coincide con el esquema exacto de 21 columnas de conftest.py.');
+    throw new Error('El CSV no coincide con el esquema exacto de 19 columnas de conftest.py.');
   }
   return analyze(parsed.data);
 }

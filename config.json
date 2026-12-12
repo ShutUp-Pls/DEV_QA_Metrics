@@ -28,10 +28,8 @@
       "title": "Métricas de tiempo",
       "default": true,
       "metricas": [
-        "duracion_setup",
         "duracion_ejecucion",
-        "duracion_verificacion",
-        "duracion_teardown"
+        "duracion_verificacion"
       ]
     },
     {
@@ -57,11 +55,9 @@
     }
   ],
   "SHORT": {
-    "duracion_setup": "Setup",
     "duracion_ejecucion": "Ejecución",
     "duracion_verificacion": "Verificación",
     "duracion_call": "Call",
-    "duracion_teardown": "Teardown",
     "consultas_db": "Consultas DB",
     "consultas_lectura": "Lectura",
     "consultas_escritura": "Escritura",
@@ -76,11 +72,9 @@
   "DUP_RISK": 10,
   "REF_MODE": "mediana",
   "PISO": {
-    "duracion_setup": 0.01,
     "duracion_ejecucion": 0.01,
     "duracion_verificacion": 0.01,
     "duracion_call": 0.01,
-    "duracion_teardown": 0.01,
     "tiempo_db_total_s": 0.005,
     "tiempo_db_promedio_s": 0.001,
     "consulta_mas_lenta_s": 0.005,

@@ -667,7 +667,7 @@ csv_paths = [p for p in sys.argv[3:] if os.path.isfile(p)]
 ESQUEMA_CONFTEST = (
     "fecha_ejecucion", "modulo_archivo", "nombre_caso_prueba",
     "resultado_final", "mensaje_error",
-    "duracion_setup", "duracion_ejecucion", "duracion_verificacion", "duracion_teardown",
+    "duracion_ejecucion", "duracion_verificacion",
     "consultas_db", "consultas_lectura", "consultas_escritura",
     "tiempo_db_total_s", "tiempo_db_promedio_s", "consulta_mas_lenta_s",
     "consultas_duplicadas", "memoria_peak_mb", "memoria_final_mb",
@@ -678,7 +678,7 @@ IDX_TEST = ESQUEMA_CONFTEST.index("nombre_caso_prueba")
 IDX_RUTA = ESQUEMA_CONFTEST.index("ruta_completa")
 IDX_FASES = tuple(
     ESQUEMA_CONFTEST.index(c)
-    for c in ("duracion_setup", "duracion_ejecucion", "duracion_verificacion", "duracion_teardown")
+    for c in ("duracion_ejecucion", "duracion_verificacion")
 )
 
 with open(rama_commits_path, "r", encoding="utf-8") as f:
@@ -866,7 +866,7 @@ strict_tests_raw = sys.argv[7].strip()
 ESQUEMA_CONFTEST = (
     "fecha_ejecucion", "modulo_archivo", "nombre_caso_prueba",
     "resultado_final", "mensaje_error",
-    "duracion_setup", "duracion_ejecucion", "duracion_verificacion", "duracion_teardown",
+    "duracion_ejecucion", "duracion_verificacion",
     "consultas_db", "consultas_lectura", "consultas_escritura",
     "tiempo_db_total_s", "tiempo_db_promedio_s", "consulta_mas_lenta_s",
     "consultas_duplicadas", "memoria_peak_mb", "memoria_final_mb",
@@ -1134,7 +1134,7 @@ else:
 campos = [
     "fecha_ejecucion", "modulo_archivo", "nombre_caso_prueba",
     "resultado_final", "mensaje_error",
-    "duracion_setup", "duracion_ejecucion", "duracion_verificacion", "duracion_teardown",
+    "duracion_ejecucion", "duracion_verificacion",
     "consultas_db", "consultas_lectura", "consultas_escritura",
     "tiempo_db_total_s", "tiempo_db_promedio_s", "consulta_mas_lenta_s",
     "consultas_duplicadas", "memoria_peak_mb", "memoria_final_mb",
@@ -1294,10 +1294,8 @@ for t in faltantes:
             "nombre_caso_prueba": t["name"],
             "resultado_final": resultado,
             "mensaje_error": msg,
-            "duracion_setup": 0.0,
             "duracion_ejecucion": 0.0,
             "duracion_verificacion": 0.0,
-            "duracion_teardown": 0.0,
             "consultas_db": 0,
             "consultas_lectura": 0,
             "consultas_escritura": 0,
@@ -1443,7 +1441,7 @@ fusionar_commit_en_acumulados() {  # fusionar_commit_en_acumulados FULL_SHA SHOR
         echo "!! Aviso [$c_short]: $target_rel no produjo filas nuevas; se conservan los resultados previos." >&2
         ;;
       ERROR_SCHEMA)
-        echo "!! ERROR [$c_short]: el CSV generado no cumple el esquema exacto de 21 columnas de conftest.py; se abortó la escritura." >&2
+        echo "!! ERROR [$c_short]: el CSV generado no cumple el esquema exacto de 19 columnas de conftest.py; se abortó la escritura." >&2
         ;;
       ERROR_ORIG_SCHEMA)
         echo "!! ERROR [$c_short]: $target_rel tiene un esquema obsoleto incompatible con conftest.py; ejecuta con --reemplazar sin filtro --test para regenerarlo." >&2
@@ -1773,7 +1771,7 @@ else
         exit 1
         ;;
       *)
-        echo "ERROR: el CSV no cumple el esquema exacto de 21 columnas de conftest.py ($estado_falt)." >&2
+        echo "ERROR: el CSV no cumple el esquema exacto de 19 columnas de conftest.py ($estado_falt)." >&2
         echo "Regenéralo desde cero ejecutando con --reemplazar (sin filtro --test)." >&2
         exit 1
         ;;

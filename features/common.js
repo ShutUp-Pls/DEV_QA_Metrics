@@ -177,10 +177,8 @@ export const FALLBACK_CFG = {
       title: 'Métricas de tiempo',
       default: true,
       metricas: [
-        'duracion_setup',
         'duracion_ejecucion',
-        'duracion_verificacion',
-        'duracion_teardown'
+        'duracion_verificacion'
       ]
     },
     {

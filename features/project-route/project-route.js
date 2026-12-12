@@ -54,7 +54,7 @@ export const CSV_FORMAT = Object.freeze({
   columns: Object.freeze([
     'fecha_ejecucion', 'modulo_archivo', 'nombre_caso_prueba',
     'resultado_final', 'mensaje_error',
-    'duracion_setup', 'duracion_ejecucion', 'duracion_verificacion', 'duracion_teardown',
+    'duracion_ejecucion', 'duracion_verificacion',
     'consultas_db', 'consultas_lectura', 'consultas_escritura',
     'tiempo_db_total_s', 'tiempo_db_promedio_s', 'consulta_mas_lenta_s',
     'consultas_duplicadas', 'memoria_peak_mb', 'memoria_final_mb',
@@ -570,7 +570,7 @@ function validateFileByExt(ext, text, relPath = '') {
           meta,
           reason: meta.empty ? 'CSV vacío (sin ejecuciones)' : `CSV válido (${meta.rowCount} filas)`
         }
-      : { ok: false, meta: null, reason: 'Esquema CSV inválido (requiere exactamente las 21 columnas de conftest.py)' };
+      : { ok: false, meta: null, reason: 'Esquema CSV inválido (requiere exactamente las 19 columnas de conftest.py)' };
   }
   if (ext === 'md') {
     const meta = inspectMdFormat(text);
