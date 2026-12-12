@@ -1,17 +1,33 @@
 #!/usr/bin/env bash
 # aislar.sh - Ejecuta un comando con núcleos y PostgreSQL reservados para medir.
 #
-#   sudo bash features/runner/aislar.sh bash features/runner/pytest_history_oev.sh --repo <ruta> ...
-#   sudo bash features/runner/aislar.sh --restaurar     # si una corrida quedó a medias
+#   sudo bash features/runner/aislar.sh --instalar   # una vez, y tras cada cambio a este archivo
+#   sudo /usr/local/sbin/oev-aislar --restaurar      # si una corrida quedó a medias
+#
+# pytest_history_oev.sh usa la copia instalada por su cuenta, sin pedir clave.
 #
 # Mientras dura, tus programas usan el resto de los núcleos. Al salir se restaura.
 # Variables: QA_TURBO=1 no desactiva el turbo | QA_PG=postgres:17 imagen de la BD
 set -euo pipefail
 
 (( EUID == 0 )) && [[ -n "${SUDO_USER:-}" ]] || { echo "Ejecuta con sudo desde tu usuario." >&2; exit 1; }
-[[ $# -gt 0 ]] || { echo "Uso: sudo bash $0 <comando...> | --restaurar" >&2; exit 1; }
+[[ $# -gt 0 ]] || { echo "Uso: sudo bash $0 --instalar | --restaurar | <comando...>" >&2; exit 1; }
 [[ "$(stat -fc %T /sys/fs/cgroup)" == cgroup2fs ]] || { echo "Requiere cgroup v2." >&2; exit 1; }
 command -v docker >/dev/null || { echo "Requiere Docker Engine." >&2; exit 1; }
+
+# La copia instalada es de root, para que la regla sin clave no apunte a un
+# archivo que cualquier programa tuyo pueda modificar.
+if [[ "$1" == "--instalar" ]]; then
+  DESTINO=/usr/local/sbin/oev-aislar
+  install -o root -g root -m 0755 "$0" "$DESTINO"
+  regla="$(mktemp)"
+  printf '%s ALL=(root) NOPASSWD: %s\n' "$SUDO_USER" "$DESTINO" > "$regla"
+  visudo -cf "$regla" >/dev/null || { rm -f "$regla"; echo "Regla sudoers inválida." >&2; exit 1; }
+  install -o root -g root -m 0440 "$regla" /etc/sudoers.d/oev-aislar
+  rm -f "$regla"
+  echo ">> Instalado en $DESTINO. Ya puedes ejecutar los tests desde la herramienta."
+  exit 0
+fi
 
 SYS=/sys/devices/system/cpu
 TODAS="$(cat "$SYS/present")"
@@ -112,6 +128,6 @@ echo ">> Aislado: pytest en CPU $CPU_PY, PostgreSQL en CPU $CPU_DB ($IP), tu esc
 CASA="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
 systemd-run --scope --quiet --collect --slice=qa.slice -- \
   setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups -- \
-  env HOME="$CASA" USER="$SUDO_USER" LOGNAME="$SUDO_USER" \
+  env HOME="$CASA" USER="$SUDO_USER" LOGNAME="$SUDO_USER" QA_AISLADO=1 \
       DB_HOST="$IP" POSTGRES_DB=oev POSTGRES_USER=oev POSTGRES_PASSWORD=oev \
   taskset -c "$CPU_PY" "$@"

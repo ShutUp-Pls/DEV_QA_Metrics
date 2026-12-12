@@ -43,6 +43,38 @@
 # =============================================================================
 set -uo pipefail
 
+# ============================ AISLAMIENTO ====================================
+# Toda ejecución que mide pasa por aislar.sh: el script se relanza a través de
+# la copia instalada (sudo bash features/runner/aislar.sh --instalar).
+if [[ -z "${QA_AISLADO:-}" ]]; then
+  aislar=1
+  for a in "$@"; do
+    case "$a" in
+      --) break ;;
+      -h|--help|--listar) aislar=0 ;;
+    esac
+  done
+  if (( aislar )); then
+    AISLADOR=/usr/local/sbin/oev-aislar
+    DIR_RUNNER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    (( EUID != 0 )) || { echo "ERROR: ejecútalo sin sudo; el script pide el aislamiento por su cuenta." >&2; exit 1; }
+    if ! cmp -s "$DIR_RUNNER/aislar.sh" "$AISLADOR"; then
+      echo "ERROR: el aislador no está instalado o está desactualizado. No se ejecutó ningún test." >&2
+      echo "Ejecuta una vez en una terminal:" >&2
+      printf '  sudo bash %q --instalar\n' "$DIR_RUNNER/aislar.sh" >&2
+      exit 1
+    fi
+    # sudo limpia el entorno: se pasan explícitamente las variables que usa la corrida
+    pasar=()
+    for v in PATH VIRTUAL_ENV LANG LC_ALL LC_NUMERIC TMPDIR PYTHONUNBUFFERED DB_ENGINE \
+             REPO RAMA FUENTE VENV EJECUCIONES TIMEOUT SOLO_TEST_ESTRICTO SOLO_PRIMER_PADRE \
+             SALIDA WORKTREE_BASE INSTALAR_CSV MAX_RESULTADOS_TEMPORAL DIRECTORIO_SRC BLOQUE; do
+      [[ -n "${!v+x}" ]] && pasar+=("$v=${!v}")
+    done
+    exec sudo -n "$AISLADOR" env "${pasar[@]}" bash "$DIR_RUNNER/$(basename "${BASH_SOURCE[0]}")" "$@"
+  fi
+fi
+
 # ============================ CONFIGURACIÓN ==================================
 REPO="${REPO:-}"                           # Obligatorio: ruta al repo git (--repo o REPO)
 RAMA="${RAMA:-main}"
