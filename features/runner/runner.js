@@ -8,6 +8,7 @@ import {
   getProjectRouteFsPath,
   getProjectRouteActiveCsv,
   getProjectRouteActivePy,
+  getProjectRouteActiveStory,
   getProjectRouteCommits,
   getProjectRouteGitBranch
 } from '../interactions.js';
@@ -707,7 +708,14 @@ export class QaRunner extends HTMLElement {
 
   _resolveCsvPath() {
     const r = this._linkedCsvRoute || getProjectRouteActiveCsv();
-    return r?.status === 'ok' && r.path ? r.path : '';
+    if (r?.status === 'ok' && r.path) return r.path;
+    if (r?.status !== 'missing') return '';
+    // La historia aún no tiene .csv: se propone uno y el runner lo crea al ejecutar
+    const story = getProjectRouteActiveStory();
+    const stem = story?.storyNum
+      ? `1-us-${String(story.storyNum).padStart(2, '0')}`
+      : String(story?.mdName || '').replace(/\.md$/i, '');
+    return stem ? `docs/tests/${stem}.csv` : '';
   }
 
   _resolvePyPath() {
@@ -988,7 +996,8 @@ export class QaRunner extends HTMLElement {
 
     if (detail) {
       tests = t?.name || '';
-      us = this._context?.usHint || '';
+      // Con el .py basta para ubicar el test; -m descartaría los que no llevan marcador
+      us = py ? '' : (this._context?.usHint || '');
     } else {
       if (this._testMode === 'selected') {
         const orderedTests = (this._context?.tests || [])

@@ -1405,7 +1405,7 @@ fusionar_commit_en_acumulados() {  # fusionar_commit_en_acumulados FULL_SHA SHOR
     orig_csv="$ACUM/$target_rel"
     mkdir -p "$(dirname "$orig_csv")" "$(dirname "$SALIDA/acumulados/$target_rel")"
     res="$(reemplazar_commit_en_csv "$RAMA_COMMITS_FILE" "$orig_csv" "$f" "$c_full" "$wipe_commit" "$FILTRO_TESTS_ACTIVO" "$strict_tests_arg")"
-    read -r est prev_n new_n n_tests <<< "$res"
+    IFS=' ' read -r est prev_n new_n n_tests <<< "$res"   # --estricto deja IFS=, en la función
     case "$est" in
       MERGED)
         cp -a "$orig_csv" "$SALIDA/acumulados/$target_rel"
@@ -1891,6 +1891,12 @@ for ((k = ini; k < fin; k++)); do
     mkdir -p "$PARCIAL/$c"
     cp -a "$DIRECTORIO_SRC/"*.csv "$PARCIAL/$c/" 2>/dev/null || true
   else
+    # Sin marcador usXX, conftest.py escribe en otros.csv: esas filas son del CSV pedido
+    generados=("$DIRECTORIO_SRC/"*.csv)
+    if [[ -n "$CSV_DEST_REL" && ! -f "$CSV_DEST_REL" && ${#generados[@]} -eq 1 && -f "${generados[0]}" ]]; then
+      mkdir -p "$(dirname "$CSV_DEST_REL")"
+      mv "${generados[0]}" "$CSV_DEST_REL"
+    fi
     generar_csv_error_si_falta "$c" "$short" "$fecha" "$last_log" "$last_rc"
     fusionar_commit_en_acumulados "$c" "$short" "$WIPE_COMMIT"
   fi
