@@ -68,7 +68,8 @@ if [[ -z "${QA_AISLADO:-}" ]]; then
     pasar=()
     for v in PATH VIRTUAL_ENV LANG LC_ALL LC_NUMERIC TMPDIR PYTHONUNBUFFERED DB_ENGINE \
              REPO RAMA FUENTE VENV EJECUCIONES TIMEOUT SOLO_TEST_ESTRICTO SOLO_PRIMER_PADRE \
-             SALIDA WORKTREE_BASE INSTALAR_CSV MAX_RESULTADOS_TEMPORAL DIRECTORIO_SRC BLOQUE; do
+             SALIDA WORKTREE_BASE INSTALAR_CSV MAX_RESULTADOS_TEMPORAL DIRECTORIO_SRC BLOQUE \
+             TEST_POR_PROCESO; do
       [[ -n "${!v+x}" ]] && pasar+=("$v=${!v}")
     done
     exec sudo -n "$AISLADOR" env "${pasar[@]}" bash "$DIR_RUNNER/$(basename "${BASH_SOURCE[0]}")" "$@"
@@ -84,6 +85,12 @@ SALIDA="${SALIDA:-$HOME/pytest_history_oev_$(date +%Y%m%d_%H%M%S)}"
 WORKTREE_BASE="${WORKTREE_BASE:-}"         # vacío = /dev/shm si hay espacio, si no /tmp
 TIMEOUT="${TIMEOUT:-0}"                    # segundos máx. por ejecución (0 = sin límite)
 SOLO_PRIMER_PADRE="${SOLO_PRIMER_PADRE:-1}" # 1 = línea principal; 0 = todos los commits
+
+# 1 = cada test corre en su propio proceso pytest: lo que mide un test no depende
+# de qué otros tests se pidieron en el mismo comando ni de su orden (el primero
+# de una sesión paga la carga perezosa de plantillas, vistas, etc.). 0 = una sola
+# sesión por commit y repetición (más rápido, pero sensible a la selección).
+TEST_POR_PROCESO="${TEST_POR_PROCESO:-1}"
 
 # De dónde se toman los archivos fijos (tests, conftest, pytest.ini...):
 #   worktree = tu carpeta tal como está ahora (incluye cambios sin commitear)
@@ -107,7 +114,8 @@ ARCHIVOS_FIJOS=("pytest.ini")
 DIRECTORIO_SRC="${DIRECTORIO_SRC:-docs/tests}"
 
 PYTEST_BASE=(python3 -m pytest)
-PYTEST_ARGS=(-q --tb=no -p no:cacheprovider --continue-on-collection-errors)
+# -p no:randomly: si pytest-randomly está instalado, baraja el orden en cada sesión
+PYTEST_ARGS=(-q --tb=no -p no:cacheprovider -p no:randomly --continue-on-collection-errors)
 # =============================================================================
 
 LISTAR=0
@@ -145,6 +153,7 @@ done
 
 [[ "$FUENTE" == "worktree" || "$FUENTE" == "rama" ]] || { echo "FUENTE debe ser 'worktree' o 'rama'" >&2; exit 1; }
 [[ "$TIMEOUT" =~ ^[0-9]+$ ]] || { echo "TIMEOUT debe ser entero >= 0" >&2; exit 1; }
+[[ "$TEST_POR_PROCESO" == 0 || "$TEST_POR_PROCESO" == 1 ]] || { echo "TEST_POR_PROCESO debe ser 0 o 1" >&2; exit 1; }
 
 if [[ -n "$SOLO_TEST_ESTRICTO" ]]; then
   MODO_ESTRICTO=1
@@ -1670,12 +1679,25 @@ if (( ${#TESTS_OBJETIVO_RAW[@]} > 0 )) || [[ -n "$FINAL_K" ]]; then
   FILTRO_TESTS_ACTIVO=1
 fi
 
-CMD=()
-(( TIMEOUT > 0 )) && CMD+=(timeout "$TIMEOUT")
-CMD+=("${PYTEST_BASE[@]}" "${PYTEST_ARGS[@]}")
-(( ${#EXTRA_CLEAN[@]} > 0 )) && CMD+=("${EXTRA_CLEAN[@]}")
-[[ -n "$FINAL_K" ]] && CMD+=("-k" "$FINAL_K")
+CMD_BASE=()
+(( TIMEOUT > 0 )) && CMD_BASE+=(timeout "$TIMEOUT")
+CMD_BASE+=("${PYTEST_BASE[@]}" "${PYTEST_ARGS[@]}")
+(( ${#EXTRA_CLEAN[@]} > 0 )) && CMD_BASE+=("${EXTRA_CLEAN[@]}")
+[[ -n "$FINAL_K" ]] && CMD_BASE+=("-k" "$FINAL_K")
+CMD=("${CMD_BASE[@]}")
 (( ${#PYTEST_TARGETS[@]} > 0 )) && CMD+=("${PYTEST_TARGETS[@]}")
+
+# Tests concretos (nodeids) que el comando selecciona en un commit, uno por línea.
+# Se calcula una vez por commit con --collect-only, sobre los archivos fijos ya
+# restaurados; si la colección falla queda vacío y se usa la sesión única.
+UNIDADES_DIR="$PARCIAL/.unidades"
+listar_unidades() {  # listar_unidades FULL_SHA
+  local destino="$UNIDADES_DIR/$1"
+  [[ -f "$destino" ]] && return 0
+  mkdir -p "$UNIDADES_DIR"
+  "${CMD[@]}" --collect-only 2>/dev/null \
+    | awk 'NF == 0 { exit } /^[^[:space:]]+\.py::/ { print }' > "$destino"
+}
 
 # 6) Obtener historial de la rama y resolver CSV(s) + commits a ejecutar
 REVARGS=(--reverse)
@@ -1823,6 +1845,7 @@ if (( ${#PYTEST_TARGETS[@]} > 0 )); then
   echo ">> Tests objetivo: ${PYTEST_TARGETS[*]}"
 fi
 [[ -n "$FINAL_K" ]] && echo ">> Filtro -k: $FINAL_K"
+(( TEST_POR_PROCESO == 1 )) && echo ">> Aislamiento: un proceso pytest por test (TEST_POR_PROCESO=0 para desactivarlo)"
 if [[ -n "$CSV_DEST_REL" ]]; then
   echo ">> CSV objetivo: $CSV_DEST_REL"
 elif [[ -n "$CSV_DETECTADO" ]]; then
@@ -1892,23 +1915,39 @@ for ((k = ini; k < fin; k++)); do
   cp -a "$PARCIAL/$c/"*.csv "$DIRECTORIO_SRC/" 2>/dev/null || true
 
     log="$SALIDA/logs/$(printf '%04d' "$IDX")_${short}_run${i}.log"
+    UNIDADES=()
+    if (( TEST_POR_PROCESO == 1 )); then
+      listar_unidades "$c"
+      mapfile -t UNIDADES < "$UNIDADES_DIR/$c"
+    fi
     t0=$(date +%s.%N)
     # La memoria se mide solo en la 1.ª repetición; las demás corren sin tracemalloc
-    QA_MEMORIA=$((i == 1)) "${CMD[@]}" > "$log" 2>&1
-    rc=$?
+    if (( ${#UNIDADES[@]} > 1 )); then
+      : > "$log"
+      rc=0
+      for unidad in "${UNIDADES[@]}"; do
+        QA_MEMORIA=$((i == 1)) "${CMD_BASE[@]}" "$unidad" >> "$log" 2>&1
+        rc_u=$?
+        (( rc == 0 )) && rc=$rc_u
+      done
+    else
+      QA_MEMORIA=$((i == 1)) "${CMD[@]}" > "$log" 2>&1
+      rc=$?
+    fi
     last_rc=$rc
     last_log="$log"
     t1=$(date +%s.%N)
     wall=$(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.3f", b-a}')
 
-    summary="$(grep -E ' in [0-9.]+s' "$log" | tail -1)"
+    # Con un proceso por test hay un resumen por test: se suman
+    summary="$(grep -E ' in [0-9.]+s' "$log")"
     num() {
       local v
-      v="$(printf ' %s\n' "$summary" | sed -nE "s/.*[^0-9]([0-9]+) $1([^a-zA-Z]|$).*/\1/p" | tail -1)"
+      v="$(sed 's/^/ /' <<< "$summary" | sed -nE "s/.*[^0-9]([0-9]+) $1([^a-zA-Z]|$).*/\1/p" | awk '{ s += $1 } END { print s + 0 }')"
       echo "${v:-0}"
     }
     passed=$(num passed); failed=$(num failed); errors=$(num 'errors?'); skipped=$(num skipped)
-    ptime="$(printf ' %s\n' "$summary" | sed -nE 's/.* in ([0-9.]+)s([^a-zA-Z0-9]|$).*/\1/p' | tail -1)"
+    ptime="$(sed 's/^/ /' <<< "$summary" | sed -nE 's/.* in ([0-9.]+)s([^a-zA-Z0-9]|$).*/\1/p' | awk '{ s += $1 } END { if (NR) printf "%.2f", s }')"
 
     printf '%s,%s,%s,"%s","%s",%s,%s,%s,%s,%s,%s,%s,%s\n' \
       "$IDX" "$short" "$fecha" "$autor" "$asunto" "$i" "$rc" \
