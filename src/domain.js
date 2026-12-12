@@ -69,6 +69,8 @@ export const state = {
  * ══════════════════════════════════════════════════════════════════════ */
 
 const minMax = a => a.length ? { min: Math.min(...a), max: Math.max(...a) } : { min: null, max: null };
+const minVal = a => (a?.length ? Math.min(...a) : 0);
+const isTimeMetric = c => /^(?:duracion|tiempo)_|_s$/i.test(String(c || ''));
 const normRefMode = m => (m === 'promedio' ? 'promedio' : 'mediana');
 
 /**
@@ -365,15 +367,22 @@ export function analyze(rows, refMode = state.ui.refMode) {
   for (const name of [...bt.keys()].sort()) {
     const ent = [...bt.get(name).values()].sort((a, b) => a.i - b.i).map(e => {
       const failCount = e.reps.filter(isFail).length, skipCount = e.reps.filter(isSkip).length;
-      const vals = Object.fromEntries(cols.map(c => [c, median(e.reps.map(r => +r[c] || 0))]));
+      const failed = failCount / e.reps.length > 0.5;
+      const skipped = skipCount / e.reps.length > 0.5;
+      const passReps = (!failed && !skipped) ? e.reps.filter(r => !isFail(r) && !isSkip(r)) : [];
+      const sampleReps = passReps.length ? passReps : e.reps;
+      const vals = Object.fromEntries(cols.map(c => {
+        const nums = sampleReps.map(r => +r[c] || 0);
+        return [c, isTimeMetric(c) ? minVal(nums) : median(nums)];
+      }));
       const em = {};
       e.reps.filter(isFail).forEach(r => { const m = String(r.mensaje_error || '').trim(); if (m) em[m] = (em[m] || 0) + 1; });
       const ems = Object.entries(em).sort((a, b) => b[1] - a[1]);
       const sample = e.reps.at(-1) || {};
       return {
         i: e.i,
-        failed: failCount / e.reps.length > 0.5,
-        skipped: skipCount / e.reps.length > 0.5,
+        failed,
+        skipped,
         vals, nf: failCount, ns: skipCount, nr: e.reps.length,
         err: ems[0]?.[0] || '', errN: ems.length,
         rutaCompleta: String(sample.ruta_completa || '').trim(),

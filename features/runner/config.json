@@ -2,7 +2,7 @@
   "script": "features/runner/pytest_history_oev.sh",
   "recoverScript": "features/runner/recover_pytest_history.sh",
   "rama": "main",
-  "ejecuciones": 5,
+  "ejecuciones": 7,
   "fuente": "worktree",
   "venv": "",
   "timeout": 0

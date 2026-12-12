@@ -36,7 +36,7 @@ const DEFAULT_CONFIG = Object.freeze({
   script: 'features/runner/pytest_history_oev.sh',
   recoverScript: 'features/runner/recover_pytest_history.sh',
   rama: 'main',
-  ejecuciones: 5,
+  ejecuciones: 7,
   fuente: 'worktree',
   venv: '',
   timeout: 0
@@ -140,7 +140,7 @@ export class QaRunner extends HTMLElement {
       <div class="rn-quick" part="quick">
         <label class="rn-inline-field">
           <span>Ejecuciones</span>
-          <input type="number" data-ref="execs" min="1" max="50" value="5">
+          <input type="number" data-ref="execs" min="1" max="50" value="7">
         </label>
         <label class="rn-chk-label">
           <input type="checkbox" data-ref="autoRefresh" checked> Actualizar datos al terminar
@@ -658,7 +658,7 @@ export class QaRunner extends HTMLElement {
     const rcfg = this._config;
     const activeBranch = this._projectBranch || getProjectRouteGitBranch();
     this._branch.value = activeBranch || rcfg.rama || 'main';
-    this._execs.value = prefs.execs || rcfg.ejecuciones || 5;
+    this._execs.value = prefs.execs || rcfg.ejecuciones || 7;
     this._fuente.value = prefs.fuente || rcfg.fuente || 'worktree';
     this._venv.value = prefs.venv ?? rcfg.venv ?? '';
     this._timeout.value = prefs.timeout ?? rcfg.timeout ?? 0;
@@ -1019,7 +1019,7 @@ export class QaRunner extends HTMLElement {
       strictTest,
       commits,
       replace,
-      execs: Math.max(1, parseInt(this._execs.value, 10) || 5),
+      execs: Math.max(1, parseInt(this._execs.value, 10) || 7),
       branch: this._branch.value.trim() || this._projectBranch || this._config.rama || 'main',
       fuente: this._fuente.value || 'worktree',
       venv: this._venv.value.trim(),
@@ -1054,7 +1054,7 @@ export class QaRunner extends HTMLElement {
     const parts = [];
     if (p.repo) parts.push(`REPO=${shellQuote(p.repo)}`);
     if (p.branch && p.branch !== 'main') parts.push(`RAMA=${shellQuote(p.branch)}`);
-    if (p.execs !== 5) parts.push(`EJECUCIONES=${p.execs}`);
+    if (p.execs !== 7) parts.push(`EJECUCIONES=${p.execs}`);
     if (p.fuente && p.fuente !== 'worktree') parts.push(`FUENTE=${shellQuote(p.fuente)}`);
     if (p.venv) parts.push(`VENV=${shellQuote(p.venv)}`);
     if (p.timeout > 0) parts.push(`TIMEOUT=${p.timeout}`);
