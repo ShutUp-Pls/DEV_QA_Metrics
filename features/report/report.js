@@ -79,7 +79,6 @@ const REPORT_BLOCKS = Object.freeze([
   { id: 'testError', group: 'test', label: 'Mensaje de error', formats: ['pdf', 'md'], on: true },
   { id: 'testMetrics', group: 'test', label: 'Tabla de métricas del último commit', formats: ['pdf', 'md'], on: true },
   { id: 'testDocs', group: 'test', label: 'Diseño del caso de prueba', formats: ['pdf', 'md'], on: true },
-  { id: 'testNote', group: 'test', label: 'Nota (.md)', formats: ['pdf', 'md'], on: true },
   { id: 'testObservations', group: 'test', label: 'Observaciones QA', formats: ['pdf', 'md'], on: true },
   { id: 'testCode', group: 'test', label: 'Código del test', formats: ['pdf', 'md'], on: false },
   { id: 'testHistory', group: 'test', label: 'Histórico de métricas por commit', formats: ['pdf', 'md'], on: true },
@@ -520,6 +519,7 @@ function testIntroRows(R, t, story, dData) {
   const acName = ac && !isPending(ac.name) ? String(ac.name).trim() : '';
   const acDesc = ac && !isPending(ac.description) ? String(ac.description).trim() : '';
   const caseDesc = !isPending(dData?.titulo) ? String(dData.titulo).trim() : '';
+  const note = String(dData?.descripcion || '').trim();
   const commitTxt = c => (c?.hash ? `${String(c.hash).slice(0, 7)} (${String(c.fecha || '').slice(0, 19)})` : '-');
   const lastC = t.xs.length ? R.commits[t.xs.at(-1)] : null;
   const evaluable = !t.skipping && !t.unexecuted;
@@ -533,7 +533,8 @@ function testIntroRows(R, t, story, dData) {
     ['Archivo de implementación', t.filePath || '-', true],
     ['Criterio de aceptación', acTxt, true],
     ['Descripción del criterio', acDesc || '-', true],
-    ['Descripción del caso de prueba', caseDesc || '-', true]
+    ['Descripción del caso de prueba', caseDesc || '-', true],
+    ...(note ? [['Nota', note, true]] : [])
   ];
 }
 
@@ -562,7 +563,6 @@ async function buildPdf(R, {
   const obsList = on('qaObservations') ? collectObservations(R, getObservations) : [];
   const metricSpec = typeof chartSpecs?.metric === 'function' ? chartSpecs.metric : null;
   const globalSpec = typeof chartSpecs?.global === 'function' ? chartSpecs.global : null;
-  const descOf = t => String(getDoc(t)?.descripcion || '');
   const storyText = String(story?.text || '');
   const S = buildReportSummary(R);
   const scLbl = scopeLabel(R);
@@ -899,13 +899,6 @@ async function buildPdf(R, {
       y = td.lastAutoTable.finalY + 4;
     }
 
-    const tDesc = on('testNote') ? descOf(t) : '';
-    parts.testNote = () => {
-      if (!tDesc) return;
-      td.autoTable({ startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 8.5, fontStyle: 'italic' }, headStyles: { fillColor: [59, 130, 246] }, head: [['Nota (.md)']], body: [[pdfSafe(tDesc)]] });
-      y = td.lastAutoTable.finalY + 4;
-    }
-
     const tObs = on('testObservations') ? sortObs(getObservations(t)) : [];
     parts.testObservations = () => {
       if (!tObs.length) return;
@@ -1007,7 +1000,6 @@ async function buildMarkdown(R, {
   const on = id => blocks.has(id);
   const hasTestBlocks = TEST_BLOCK_IDS.some(on);
   const obsList = on('qaObservations') ? collectObservations(R, getObservations) : [];
-  const descOf = t => String(getDoc(t)?.descripcion || '');
   const storyText = String(story?.text || '');
   const S = buildReportSummary(R);
   const scLbl = scopeLabel(R);
@@ -1150,9 +1142,6 @@ async function buildMarkdown(R, {
       ));
       if (dData.ajustes) out.push('**Ajustes de gráficos**', dData.ajustes.replace(/^•\s*/gm, '- '));
     }
-    rec.mark('testNote');
-    const tDesc = on('testNote') ? descOf(t) : '';
-    if (tDesc) out.push('#### Nota del test', quote(tDesc));
     rec.mark('testObservations');
     const tObs = on('testObservations') ? sortObs(getObservations(t)) : [];
     if (tObs.length) {
