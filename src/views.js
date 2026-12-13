@@ -24,7 +24,7 @@ import {
   writeMdToDisk
 } from './workspace.js';
 import {
-  $, escapeHtml, fmt, rgb, readableTextColor, renderButton, showToast, copiarAlPortapapeles,
+  $, escapeHtml, fmt, rgb, renderButton, showToast, copiarAlPortapapeles,
   createTabs, createLineChart, createBarChart, createEditableLineChart,
   absoluteBands, evolutionBands,
   createSectionedTable, createGroupedColumnsTable, createContextMenu,
@@ -69,7 +69,7 @@ function buildTestSelectorOptions(R = state.report.data) {
     ? `📋 Todos los tests (Resumen · ${R.tests.length})`
     : '📋 Todos los tests (0)';
   return [
-    { value: 'all', label: allLabel, deletable: false },
+    { value: 'all', label: allLabel, deletable: false, score: globalOptionScore(R) },
     {
       value: 'story',
       label: `📋 Historia de Usuario y Criterios (${acCount})`,
@@ -85,14 +85,23 @@ function buildTestSelectorOptions(R = state.report.data) {
   ];
 }
 
-/** Texto y color (degradado de salud) de la opción de un test en el selector. */
+/** Texto y etiqueta de salud (<qa-score>) de la opción de un test en el selector. */
 function testOptionMeta(t) {
-  const c = colorTest(t);
   return {
-    label: `${t.name} (${testScoreLabel(t)})${t.failing ? ' · fallando' : ''}`,
-    bg: rgb(c),
-    color: readableTextColor(c)
+    label: t.name,
+    score: {
+      value: (t.skipping || t.unexecuted) ? null : t.score,
+      label: testScoreLabel(t, { withDenominator: true }),
+      title: t.failing ? 'Test fallando en el último commit' : 'Salud del test en el último commit'
+    }
   };
+}
+
+/** Etiqueta de salud global para la opción "Todos los tests" del selector. */
+function globalOptionScore(R) {
+  return R?.globalEvaluable
+    ? { value: R.global, title: 'Salud global (sin tests omitidos)' }
+    : null;
 }
 
 export function showTab(n) {
@@ -609,6 +618,7 @@ export function sincronizarVistaDesdeMd() {
     state.report.data.tests.forEach((t, i) => {
       sel.updateOption(String(i), testOptionMeta(t));
     });
+    sel.updateOption('all', { score: globalOptionScore(state.report.data) });
   }
 
   renderCodeReportPanel({ skipMdEditor: true });

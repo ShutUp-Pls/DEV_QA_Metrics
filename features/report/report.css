@@ -85,7 +85,7 @@
 }
 .rp-layout.is-adv {
   display: grid;
-  grid-template-columns: minmax(300px, 360px) minmax(0, 1fr);
+  grid-template-columns: minmax(380px, 460px) minmax(0, 1fr);
   gap: .8rem;
   align-items: stretch;
 }
@@ -182,9 +182,15 @@
 }
 .rp-block-list {
   --cl-gap: .35rem;
-  --cl-list-max-h: 220px;
+  --cl-list-max-h: none;
   --cl-item-pad: .34rem .6rem;
   --cl-mono: inherit;
+  --cl-label-white-space: normal;
+}
+.rp-quick {
+  display: flex;
+  flex-direction: column;
+  gap: .45rem;
 }
 .rp-sheet-head {
   display: flex;

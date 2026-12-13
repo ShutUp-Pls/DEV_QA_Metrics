@@ -6,6 +6,8 @@
   --_sel-bg: #fff; --_sel-color: inherit; --_sel-bd: #999; --_sel-rad: 3px;
   --_sel-focus-bd: #555; --_sel-focus-ring: transparent; --_sel-tr: none;
   --_sel-pad: 0.45rem 0.6rem; --_sel-fs: 0.86rem; --_sel-fw: 400;
+  --_sel-pop-bg: #fff; --_sel-pop-bd: #999; --_sel-pop-shadow: 0 4px 12px rgba(0, 0, 0, .15);
+  --_sel-hover: #eee; --_sel-selected: #f2f2f2; --_sel-muted: #666; --_sel-sep: #ccc;
 }
 :host([hidden]), :host(.hidden) { display: none !important; }
 :host([full-width]) { display: flex; width: 100%; }
@@ -20,10 +22,15 @@
 :host([theme="light"]) {
   --_sel-bg: var(--card, #fff); --_sel-color: var(--txt, #1f2937); --_sel-bd: var(--n-300, #d1d5db);
   --_sel-focus-bd: var(--pri, #2563eb); --_sel-focus-ring: rgba(37, 99, 235, .16);
+  --_sel-pop-bg: var(--card, #fff); --_sel-pop-bd: var(--n-300, #d1d5db);
+  --_sel-pop-shadow: 0 10px 24px rgba(15, 23, 42, .14), 0 2px 6px rgba(15, 23, 42, .08);
+  --_sel-hover: #eff6ff; --_sel-selected: #f3f4f6; --_sel-muted: var(--mut, #6b7280); --_sel-sep: var(--bd, #e5e7eb);
 }
 :host([theme="dark"]) {
   --_sel-bg: #18181b; --_sel-color: #f3f4f6; --_sel-bd: #475569;
   --_sel-focus-bd: #3b82f6; --_sel-focus-ring: rgba(59, 130, 246, .24);
+  --_sel-pop-bg: #1f1f23; --_sel-pop-bd: #475569; --_sel-pop-shadow: 0 12px 28px rgba(0, 0, 0, .45);
+  --_sel-hover: #334155; --_sel-selected: #27272a; --_sel-muted: #9ca3af; --_sel-sep: #334155;
 }
 
 * { box-sizing: border-box; }
@@ -36,8 +43,16 @@
 .sel-root qa-button { flex-shrink: 0; }
 :host([variant="plain"]) .sel-root qa-button { display: none !important; }
 
-.sel-select {
-  flex: 1 1 auto; width: 100%; min-width: var(--sel-select-min-w, 0);
+.sel-combo {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: var(--sel-select-min-w, 0);
+}
+
+.sel-trigger {
+  display: flex; align-items: center; gap: 0.45rem;
+  width: 100%; min-width: 0;
   padding: var(--sel-pad, var(--_sel-pad));
   border: 1px solid var(--sel-border, var(--_sel-bd));
   border-radius: var(--sel-radius, var(--_sel-rad));
@@ -46,12 +61,59 @@
   font-family: var(--sel-font-family, inherit);
   font-size: var(--sel-font-size, var(--_sel-fs));
   font-weight: var(--sel-font-weight, var(--_sel-fw));
-  text-overflow: ellipsis;
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
   transition: var(--_sel-tr);
 }
-.sel-select:focus {
+.sel-trigger:focus-visible,
+.sel-trigger[aria-expanded="true"] {
   outline: 0;
   border-color: var(--sel-focus-border, var(--_sel-focus-bd));
   box-shadow: 0 0 0 2px var(--sel-focus-ring, var(--_sel-focus-ring));
 }
-.sel-select:disabled { opacity: 0.55; cursor: not-allowed; }
+.sel-trigger:disabled { opacity: 0.55; cursor: not-allowed; }
+.sel-trigger-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sel-trigger-label.is-placeholder { color: var(--_sel-muted); }
+.sel-trigger-score { display: inline-flex; align-items: center; flex-shrink: 0; }
+.sel-trigger-score:empty { display: none; }
+.sel-caret { flex-shrink: 0; font-size: 0.7em; opacity: 0.7; }
+
+.sel-list {
+  position: fixed;
+  z-index: var(--sel-z, 9400);
+  display: flex; flex-direction: column; gap: 1px;
+  padding: 0.25rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--_sel-pop-bg);
+  color: var(--sel-color, var(--_sel-color));
+  border: 1px solid var(--_sel-pop-bd);
+  border-radius: var(--sel-radius, var(--_sel-rad));
+  box-shadow: var(--_sel-pop-shadow);
+  font-family: var(--sel-font-family, inherit);
+  font-size: var(--sel-font-size, var(--_sel-fs));
+  font-weight: var(--sel-font-weight, var(--_sel-fw));
+  outline: none;
+}
+
+.sel-opt {
+  display: flex; align-items: center; gap: 0.55rem;
+  padding: 0.38rem 0.55rem;
+  border-radius: 0.3rem;
+  line-height: 1.25;
+  cursor: pointer;
+  user-select: none;
+}
+.sel-opt-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sel-opt.is-selected { background: var(--_sel-selected); font-weight: 700; }
+.sel-opt.is-active { background: var(--_sel-hover); }
+.sel-opt.is-disabled { opacity: 0.5; cursor: not-allowed; }
+.sel-opt-add {
+  margin-top: 0.2rem;
+  border-top: 1px dashed var(--_sel-sep);
+  border-radius: 0 0 0.3rem 0.3rem;
+  color: var(--_sel-muted);
+}
+.sel-empty { padding: 0.45rem 0.55rem; color: var(--_sel-muted); font-style: italic; }
+.sel-score { flex-shrink: 0; }

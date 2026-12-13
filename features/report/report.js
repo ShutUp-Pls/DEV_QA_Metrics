@@ -967,12 +967,14 @@ export class QaReport extends HTMLElement {
           ></qa-checklist>
 
           <div class="rp-opts">
-            <label class="rp-chk hidden" data-ref="chartsWrap">
-              <input type="checkbox" data-ref="chartsChk"> Incluir gráficos en el PDF
-            </label>
-            <label class="rp-chk">
-              <input type="checkbox" data-ref="codeChk"> Incluir código de cada test
-            </label>
+            <div class="rp-quick" data-ref="quickOpts">
+              <label class="rp-chk hidden" data-ref="chartsWrap">
+                <input type="checkbox" data-ref="chartsChk"> Incluir gráficos en el PDF
+              </label>
+              <label class="rp-chk">
+                <input type="checkbox" data-ref="codeChk"> Incluir código de cada test
+              </label>
+            </div>
             <qa-button
               class="rp-adv-toggle"
               data-ref="advToggle"
@@ -1029,6 +1031,7 @@ export class QaReport extends HTMLElement {
     this._chartsWrap = q('chartsWrap');
     this._chartsChk = q('chartsChk');
     this._codeChk = q('codeChk');
+    this._quickOpts = q('quickOpts');
     this._advToggle = q('advToggle');
     this._advPanel = q('advPanel');
     this._pvPanel = q('pvPanel');
@@ -1448,6 +1451,7 @@ export class QaReport extends HTMLElement {
     this._layout.classList.toggle('is-adv', next);
     this._advPanel.classList.toggle('hidden', !next);
     this._pvPanel.classList.toggle('hidden', !next);
+    this._quickOpts.classList.toggle('hidden', next);
     this._advToggle.textContent = next ? '⚙ Ocultar opciones avanzadas ‹' : '⚙ Opciones avanzadas ›';
     this._advToggle.setAttribute('aria-expanded', String(next));
 

@@ -26,7 +26,7 @@ Toda pieza reutilizable vive autocontenida en su propia carpeta (`components/<no
   - `components/tabs/` (`<qa-tabs>`)
   - `components/score/` (`<qa-score>`): etiqueta de puntaje agnóstica (valor, rango, color y texto) con degradado continuo
 - **Nivel 1** *(heredan al menos un componente de Nivel 0)*:
-  - `components/selector/` (`<qa-selector>`) → hereda `<qa-button>`
+  - `components/selector/` (`<qa-selector>`) → hereda `<qa-button>`, `<qa-score>`
   - `components/table/` (`<qa-table>`) → hereda `<qa-button>`, `<qa-badge>`
   - `components/editor/` (`<qa-editor>`) → hereda `<qa-switch>`, `<qa-button>`
   - `components/chart/` (`<qa-chart>`) → hereda `<qa-switch>`, `<qa-button>`, `<qa-badge>`, `<qa-score>`
@@ -66,7 +66,7 @@ components/tabs/tabs.js               → ../common.js (+ ./tabs.css)
 components/score/score.js             → ../common.js (+ ./score.css)
 
 [Nivel 1 — Componentes compuestos]
-components/selector/selector.js       → ../common.js, ../button/button.js (+ ./selector.css)
+components/selector/selector.js       → ../common.js, ../button/button.js, ../score/score.js (+ ./selector.css)
 components/table/table.js             → ../common.js, ../button/button.js, ../badge/badge.js (+ ./table.css)
 components/editor/editor.js           → ../common.js, ../switch/switch.js, ../button/button.js (+ ./editor.css)
 components/chart/chart.js             → ../common.js, ../switch/switch.js, ../button/button.js, ../badge/badge.js,

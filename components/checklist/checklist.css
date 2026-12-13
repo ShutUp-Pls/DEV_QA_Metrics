@@ -153,7 +153,7 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: var(--cl-label-white-space, nowrap);
   font-family: var(--cl-mono, var(--_mono));
   font-size: 0.76rem;
   color: var(--cl-item-color, var(--_cl-item-title));
