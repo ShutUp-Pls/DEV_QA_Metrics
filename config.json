@@ -185,8 +185,8 @@
     {
       "title": "6. Contenido del informe y gráficos",
       "items": [
-        "Orden: portada de la Historia de Usuario (si existe .md); resumen con top 10 métricas débiles, duplicadas, descripciones de tests fallando u omitidos y evolución de ejecuciones por commit; mapa de calor; detalle por test con métricas, documentación, histórico de métricas por commit y gráficos; y esta metodología.",
-        "En PDF, cada sección ajusta su altura dinámicamente para evitar cortes de texto en saltos de página.",
+        "El informe tiene tres tipos de hoja: (1) hoja introductoria con el título, los datos del informe y la Historia de Usuario; (2) hoja general con estados y salud global, top 10 métricas débiles, duplicadas, descripciones de tests fallando u omitidos, evolución por commit, observaciones QA, mapa de calor y esta metodología; (3) una hoja por cada test con métricas, documentación, histórico de métricas por commit y gráficos.",
+        "En PDF, la altura de cada hoja se ajusta al alto de su contenido para evitar cortes de texto en saltos de página.",
         "Ajustes de gráficos (parámetros manuales): si el usuario modifica por teclado el objetivo, máximo, mínimo o los umbrales de una métrica, los cambios se guardan individualmente por test en la sección \"7. Ajustes de gráficos (Parámetros manuales)\" del .md junto con su motivo opcional. Al restablecer los valores por defecto, la entrada y la sección se eliminan automáticamente del .md."
       ]
     },
