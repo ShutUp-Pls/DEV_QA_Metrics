@@ -640,8 +640,7 @@ async function buildPdf(R, {
 
     const tDesc = on('testNote') ? descOf(t) : '';
     if (tDesc) {
-      const col = t.skipping ? [245, 158, 11] : t.failing ? [220, 38, 38] : [59, 130, 246];
-      td.autoTable({ startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 8.5, fontStyle: 'italic' }, headStyles: { fillColor: col }, head: [['Nota (.md)']], body: [[pdfSafe(tDesc)]] });
+      td.autoTable({ startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 8.5, fontStyle: 'italic' }, headStyles: { fillColor: [59, 130, 246] }, head: [['Nota (.md)']], body: [[pdfSafe(tDesc)]] });
       y = td.lastAutoTable.finalY + 4;
     }
 
