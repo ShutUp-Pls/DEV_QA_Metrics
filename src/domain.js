@@ -13,7 +13,7 @@ import {
   median, mean, clamp, approxEq, escapeRegExp, fmt
 } from '../components/index.js';
 import {
-  CFG, label, piso, DUP, ABSOLUTE, estadoDe, isFail, isSkip, normalizeRelPath,
+  CFG, label, piso, DUP, ABSOLUTE, isFail, isSkip, normalizeRelPath,
   MD_FORMAT, PY_FORMAT,
   QA_OBS_COLUMN, parseObservacionesQa,
   getProjectRouteActiveStory, getProjectRouteActivePy, getProjectRoutePyFiles,
@@ -73,6 +73,14 @@ const minVal = a => (a?.length ? Math.min(...a) : 0);
 const isTimeMetric = c => /^(?:duracion|tiempo)_|_s$/i.test(String(c || ''));
 const normRefMode = m => (m === 'promedio' ? 'promedio' : 'mediana');
 
+/** Puntaje lineal de una métrica absoluta: 100 con `okLim` o menos, 0 con `riskLim` o más. */
+const absScore = (v, okLim, riskLim) => {
+  if (v == null || !Number.isFinite(v)) return 0;
+  if (v <= okLim) return 100;
+  if (v >= riskLim) return 0;
+  return Math.round(clamp(100 * (riskLim - v) / (riskLim - okLim), 0, 100));
+};
+
 /**
  * Métrica absoluta (no evoluciona): sólo cuenta y umbrales fijos.
  * Se usa para las consultas duplicadas, que no entran en la salud del test.
@@ -82,8 +90,7 @@ function absMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMode)
   const passVals = ok ? vals.filter((_, k) => ok[k]) : vals;
   const okLim = CFG.DUP_OK;
   const riskLim = CFG.DUP_RISK;
-  const score = v <= okLim ? 100 : v <= riskLim ? 50 : 0;
-  const estado = v <= okLim ? 'Ideal' : v <= riskLim ? 'En riesgo' : 'No aceptable';
+  const score = absScore(v, okLim, riskLim);
   return {
     v,
     hMin: passVals.length ? Math.min(...passVals) : null,
@@ -101,7 +108,6 @@ function absMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMode)
     post: minMax(postVals),
     delta: null,
     score,
-    estado,
     ref: 'absoluta',
     vals,
     hasPost: false,
@@ -110,7 +116,7 @@ function absMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMode)
     custom: null,
     isCustom: false,
     customReason: '',
-    auto: { ok: okLim, risk: riskLim, score, estado }
+    auto: { ok: okLim, risk: riskLim, score }
   };
 }
 
@@ -144,7 +150,6 @@ function scoreMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMod
       post: minMax(postVals),
       delta: null,
       score: 0,
-      estado: estadoDe(0),
       ref: mode,
       vals,
       hasPost: false,
@@ -155,7 +160,7 @@ function scoreMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMod
       customReason: '',
       auto: {
         hMin: null, hMax: null, target: null, targetKind: null,
-        score: 0, estado: estadoDe(0), delta: null, band: { min: 0, max: 0 }
+        score: 0, delta: null, band: { min: 0, max: 0 }
       }
     };
   }
@@ -208,7 +213,6 @@ function scoreMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMod
     post: minMax(postVals),
     delta,
     score,
-    estado: estadoDe(score),
     ref: targetKind,
     vals,
     hasPost: false,
@@ -219,7 +223,7 @@ function scoreMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMod
     customReason: '',
     auto: {
       hMin, hMax, target, targetKind,
-      score, estado: estadoDe(score), delta, band: { min: target, max: hMax }
+      score, delta, band: { min: target, max: hMax }
     }
   };
 }
@@ -247,7 +251,6 @@ function unexecutedMetric(col, refMode = state.ui.refMode) {
     post: { min: null, max: null },
     delta: null,
     score: 0,
-    estado: 'Sin ejecuciones',
     ref: abs ? 'absoluta' : mode,
     vals: [],
     hasPost: false,
@@ -257,10 +260,10 @@ function unexecutedMetric(col, refMode = state.ui.refMode) {
     isCustom: false,
     customReason: '',
     auto: abs
-      ? { ok: okLim, risk: riskLim, score: 0, estado: 'Sin ejecuciones' }
+      ? { ok: okLim, risk: riskLim, score: 0 }
       : {
           hMin: null, hMax: null, target: null, targetKind: null,
-          score: 0, estado: 'Sin ejecuciones', delta: null, band: { min: 0, max: 0 }
+          score: 0, delta: null, band: { min: 0, max: 0 }
         }
   };
 }
@@ -422,7 +425,7 @@ export function analyze(rows, refMode = state.ui.refMode) {
     tests.push({
       name, fase, failing, skipping, unexecuted: false,
       errMsg: failing ? lastE.err : '', errRatio: `${lastE.nf}/${lastE.nr}`, errDistinct: lastE.errN,
-      absent: last >= 0 ? lastE.i !== last : false, score: 100, estado: 'Saludable',
+      absent: last >= 0 ? lastE.i !== last : false, score: 100,
       fixCommit: fixPos >= 0 ? commits[ent[fixPos].i] : null, nCommits: ent.length, metrics,
       dup: 0, xs: ent.map(e => e.i),
       states: ent.map(e => e.failed ? 'fail' : e.skipped ? 'skip' : 'pass'),
@@ -456,7 +459,6 @@ export function analyze(rows, refMode = state.ui.refMode) {
       errDistinct: 0,
       absent: commits.length > 0,
       score: 0,
-      estado: 'Sin ejecuciones',
       fixCommit: null,
       nCommits: 0,
       metrics,
@@ -476,7 +478,7 @@ export function analyze(rows, refMode = state.ui.refMode) {
   tests.sort((a, b) => a.name.localeCompare(b.name));
 
   const R = {
-    cols, commits, last: last >= 0 ? commits[last] : null, tests, global: 0, estadoGlobal: '',
+    cols, commits, last: last >= 0 ? commits[last] : null, tests, global: 0, globalEvaluable: false,
     refMode: mode,
     excludedNonMainCommits,
     failing: tests.filter(t => t.failing).length,
@@ -762,7 +764,7 @@ export function ajustesDe(t, cols) {
 /** Aplica (de forma idempotente) ajustes manuales sobre una métrica a partir de `m.auto`. */
 function aplicarAjusteSobreMetrica(m, col, ov) {
   if (m.abs) {
-    const base = m.auto || { ok: CFG.DUP_OK, risk: CFG.DUP_RISK, score: m.score, estado: m.estado };
+    const base = m.auto || { ok: CFG.DUP_OK, risk: CFG.DUP_RISK, score: m.score };
     const hasOk = ov?.ok != null && Number.isFinite(ov.ok);
     const hasRisk = ov?.risk != null && Number.isFinite(ov.risk);
     const okLim = hasOk ? ov.ok : base.ok;
@@ -770,8 +772,7 @@ function aplicarAjusteSobreMetrica(m, col, ov) {
 
     m.ok = okLim;
     m.risk = riskLim;
-    m.score = m.v <= okLim ? 100 : m.v <= riskLim ? 50 : 0;
-    m.estado = m.v <= okLim ? 'Ideal' : m.v <= riskLim ? 'En riesgo' : 'No aceptable';
+    m.score = absScore(m.v, okLim, riskLim);
     m.isCustom = hasOk || hasRisk;
     m.custom = m.isCustom ? { ...(hasOk ? { ok: okLim } : {}), ...(hasRisk ? { risk: riskLim } : {}) } : null;
     m.customReason = m.isCustom ? (ov?.reason || '') : '';
@@ -808,7 +809,6 @@ function aplicarAjusteSobreMetrica(m, col, ov) {
 
   if (!m.isCustom) {
     m.score = base.score;
-    m.estado = base.estado;
     m.delta = base.delta;
     return;
   }
@@ -826,7 +826,6 @@ function aplicarAjusteSobreMetrica(m, col, ov) {
   }
 
   m.score = score;
-  m.estado = estadoDe(score);
   m.delta = target == null
     ? null
     : target !== 0
@@ -925,7 +924,6 @@ export function aplicarAlcanceMetricas(R = state.report.data) {
     }
     if (t.unexecuted) {
       t.score = 0;
-      t.estado = 'Sin ejecuciones';
       t.dup = 0;
       continue;
     }
@@ -933,12 +931,11 @@ export function aplicarAlcanceMetricas(R = state.report.data) {
     let score = sc.length ? Math.round(sc.reduce((s, c) => s + t.metrics[c].score, 0) / sc.length) : 100;
     if (t.failing) score = Math.min(score, 39);
     t.score = score;
-    t.estado = t.skipping ? 'Test omitido' : t.failing ? 'Test fallando' : estadoDe(score);
     t.dup = (!ign.has(DUP) && t.metrics[DUP]?.v) || 0;
   }
   const evaluados = R.tests.filter(t => !t.skipping && !t.unexecuted);
   R.global = evaluados.length ? Math.round(evaluados.reduce((s, t) => s + t.score, 0) / evaluados.length) : 0;
-  R.estadoGlobal = evaluados.length ? estadoDe(R.global) : 'Sin ejecuciones';
+  R.globalEvaluable = evaluados.length > 0;
   R.dupTests = R.tests.filter(t => !t.unexecuted && t.dup > (t.metrics[DUP]?.ok ?? CFG.DUP_OK)).length;
 }
 
@@ -2846,9 +2843,7 @@ export function testStatusIcon(t) {
   return t.unexecuted ? '🆕'
     : t.failing ? '🔴'
     : t.skipping ? '⏸️'
-    : t.score < 60 ? '🟠'
-    : t.score < 80 ? '🟡'
-    : '🟢';
+    : '✅';
 }
 
 /** Deduce el marker de historia (--us) desde los marcadores del test o del par activo. */
@@ -2986,12 +2981,6 @@ export function testScoreLabel(t, { withDenominator = false } = {}) {
   return withDenominator ? `${t.score}/100` : String(t.score);
 }
 
-/** Determina si un test requiere atención (fallo, salud < 80 o duplicadas sobre el límite). */
-export function testNeedsAttention(t) {
-  const dupLim = t.metrics[DUP]?.ok ?? CFG.DUP_OK;
-  return Boolean(t.failing || (!t.skipping && !t.unexecuted && t.score < 80) || t.dup > dupLim);
-}
-
 /**
  * Calcula el siguiente contenido de las secciones 5 (Métricas) y 6 (Diagnóstico)
  * para un test tras cambiar aplicabilidad o texto de diagnóstico.
@@ -3069,7 +3058,7 @@ export function validarAjusteMetrica(m, payload = null) {
     if (effRisk < effOk) {
       return {
         ok: false,
-        error: `El umbral "En riesgo" (${fmt(effRisk)}) no puede ser menor que "Ideal" (${fmt(effOk)}).`
+        error: `El límite de 0 puntos (${fmt(effRisk)}) no puede ser menor que el de 100 puntos (${fmt(effOk)}).`
       };
     }
     if (raw.ok != null && (keepManual.has('ok') || m.custom?.ok != null || !approxEq(raw.ok, autoOk))) params.ok = raw.ok;

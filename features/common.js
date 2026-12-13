@@ -203,26 +203,6 @@ export const FALLBACK_CFG = {
       ]
     }
   ],
-  COLOR: {
-    Ideal: [187, 247, 208],
-    'No aceptable': [254, 202, 202],
-    Saludable: [187, 247, 208],
-    Aceptable: [236, 252, 203],
-    'En riesgo': [254, 215, 170],
-    'Crítica': [254, 202, 202],
-    'Test fallando': [254, 202, 202],
-    'Test omitido': [229, 231, 235],
-    'Sin ejecuciones': [229, 231, 235]
-  },
-  SOLID: {
-    Saludable: '#16a34a',
-    Aceptable: '#84cc16',
-    'En riesgo': '#f59e0b',
-    'Crítica': '#dc2626',
-    'Test fallando': '#7f1d1d',
-    'Test omitido': '#9ca3af',
-    'Sin ejecuciones': '#9ca3af'
-  },
   METODOLOGIA: [],
   PDF_MAP: { '•': '-', '→': '->', '≥': '>=', '≤': '<=', '≠': '!=', '—': '-', '–': '-', '…': '...', '\u00a0': ' ' }
 };
@@ -242,8 +222,6 @@ export function setCFG(cfg = {}) {
     METRIC_SECTIONS: Array.isArray(restCfg.METRIC_SECTIONS) && restCfg.METRIC_SECTIONS.length
       ? restCfg.METRIC_SECTIONS
       : FALLBACK_CFG.METRIC_SECTIONS,
-    COLOR: { ...FALLBACK_CFG.COLOR, ...(restCfg.COLOR || {}) },
-    SOLID: { ...FALLBACK_CFG.SOLID, ...(restCfg.SOLID || {}) },
     PDF_MAP: { ...FALLBACK_CFG.PDF_MAP, ...(restCfg.PDF_MAP || {}) },
     METODOLOGIA: Array.isArray(restCfg.METODOLOGIA) ? restCfg.METODOLOGIA : FALLBACK_CFG.METODOLOGIA
   };
@@ -322,14 +300,43 @@ export const ABSOLUTE = new Set([DUP]);
 
 export const label = c => CFG.SHORT[c] || c.replace(/_/g, ' ');
 export const piso = c => CFG.PISO[c] || 0;
-export const estadoDe = s => (s >= 80 ? 'Saludable' : s >= 60 ? 'Aceptable' : s >= 40 ? 'En riesgo' : 'Crítica');
-
 export const isSkip = r => String(r?.resultado_final || '').trim().toUpperCase() === 'SKIPPED';
 export const isPass = r => String(r?.resultado_final || '').trim().toUpperCase() === 'PASSED';
 export const isFail = r => !isSkip(r) && !isPass(r);
 
 /** ¿La métrica se muestra en gris? (test sin ejecuciones, omitido o métrica no aplicable). */
 export const metricaOculta = (t, m) => Boolean(m.ignored || t.unexecuted || (t.skipping && !m.abs));
+
+/** Resultado del test en el último commit (desenlace de pytest, no una etiqueta de salud). */
+export const resultadoTest = t =>
+  t?.unexecuted ? 'Sin ejecuciones' : t?.skipping ? 'Omitido' : t?.failing ? 'Fallando' : 'Exitoso';
+
+/** Color de fondo para celdas sin salud evaluable (omitidos, sin ejecuciones, no aplica). */
+export const COLOR_SIN_DATOS = Object.freeze([229, 231, 235]);
+const COLOR_SIN_DATOS_SOLIDO = Object.freeze([156, 163, 175]);
+
+const ESCALA_SALUD = Object.freeze({
+  suave: [[254, 202, 202], [254, 240, 138], [187, 247, 208]],
+  solido: [[220, 38, 38], [234, 179, 8], [22, 163, 74]]
+});
+
+/** Color continuo de una salud 0-100: rojo (0) → amarillo (50) → verde (100), sin intervalos ni etiquetas. */
+export function colorSalud(score, { solid = false } = {}) {
+  const n = Number(score);
+  if (score == null || !Number.isFinite(n)) return [...(solid ? COLOR_SIN_DATOS_SOLIDO : COLOR_SIN_DATOS)];
+  const [rojo, amarillo, verde] = solid ? ESCALA_SALUD.solido : ESCALA_SALUD.suave;
+  const s = Math.max(0, Math.min(100, n));
+  const [a, b, f] = s <= 50 ? [rojo, amarillo, s / 50] : [amarillo, verde, (s - 50) / 50];
+  return a.map((c, i) => Math.round(c + (b[i] - c) * f));
+}
+
+/** Color de la salud de un test (gris si está omitido o sin ejecuciones). */
+export const colorTest = (t, opts) =>
+  colorSalud(t && !t.skipping && !t.unexecuted ? t.score : null, opts);
+
+/** Color de la salud de una métrica de un test (gris si está oculta). */
+export const colorMetrica = (t, m, opts) =>
+  colorSalud(m && !metricaOculta(t, m) ? m.score : null, opts);
 
 /* ══════════════════════════════════════════════════════════════════════
  * 7 · Observaciones QA (columna opcional `qa_observacion` del .csv)

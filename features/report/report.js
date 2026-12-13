@@ -8,7 +8,11 @@
 //     llegan mediante hooks (getContext, getTestDoc, chartSpecs, collectCode).
 //   · Administra el estado global `report` en ../interactions.js.
 
-import { CFG, label, DUP, ABSOLUTE, estadoDe, metricaOculta, prioridadQaInfo } from '../common.js';
+import {
+  CFG, label, DUP, ABSOLUTE, metricaOculta, prioridadQaInfo,
+  colorSalud, colorTest, colorMetrica, resultadoTest,
+  readConfigJson, updateConfigJson
+} from '../common.js';
 import {
   REPORT_INITIAL_STATE,
   registerFeatureState,
@@ -39,6 +43,7 @@ const CSS_URL = new URL('./report.css', import.meta.url).href;
 const DOWNLOAD_GAP_MS = 150;
 const PREVIEW_MAX_TESTS = 3;
 const PREVIEW_DEBOUNCE_MS = 450;
+const PREFS_KEY = 'REPORT_PREFS';
 const controllers = new WeakMap();
 
 const FORMATS = Object.freeze({
@@ -61,7 +66,7 @@ registerFeatureState(FEATURE_NAME, REPORT_INITIAL_STATE);
 const REPORT_BLOCKS = Object.freeze([
   { id: 'header', group: 'intro', label: 'Título y datos del informe (commit, fecha, commits, tests y referencia)', formats: ['pdf', 'md'], on: true },
   { id: 'story', group: 'intro', label: 'Historia de Usuario', formats: ['pdf', 'md'], on: true },
-  { id: 'states', group: 'general', label: 'Resumen de estados y salud global', formats: ['pdf', 'md'], on: true },
+  { id: 'states', group: 'general', label: 'Resumen de resultados y salud global', formats: ['pdf', 'md'], on: true },
   { id: 'weakest', group: 'general', label: 'Top 10 métricas más débiles', formats: ['pdf', 'md'], on: true },
   { id: 'duplicates', group: 'general', label: 'Consultas duplicadas (top 10)', formats: ['pdf', 'md'], on: true },
   { id: 'descriptions', group: 'general', label: 'Descripciones de implementación (fallos y omitidos)', formats: ['pdf', 'md'], on: true },
@@ -129,9 +134,6 @@ function scopeReport(R, indices = null, mode = 'all') {
   const global = evaluados.length
     ? Math.round(evaluados.reduce((s, t) => s + t.score, 0) / evaluados.length)
     : 0;
-  const estadoGlobal = evaluados.length
-    ? estadoDe(global)
-    : (tests.every(t => t.unexecuted) ? 'Sin ejecuciones' : 'Test omitido');
   const dupTests = tests.filter(t => !t.unexecuted && t.dup > (t.metrics[DUP]?.ok ?? CFG.DUP_OK)).length;
   const perCommit = R.commits.map((_, i) => {
     let n = 0, f = 0, s = 0;
@@ -156,7 +158,7 @@ function scopeReport(R, indices = null, mode = 'all') {
     ...R,
     tests,
     global,
-    estadoGlobal,
+    globalEvaluable: evaluados.length > 0,
     failing: tests.filter(t => t.failing).length,
     skipping: tests.filter(t => t.skipping && !t.unexecuted).length,
     dupTests,
@@ -173,7 +175,10 @@ function scopeReport(R, indices = null, mode = 'all') {
 /** Datos agregados que consumen los informes (PDF y Markdown). */
 function buildReportSummary(R, descOf) {
   const cnt = {};
-  R.tests.forEach(t => { cnt[t.estado] = (cnt[t.estado] || 0) + 1; });
+  for (const k of ['Exitoso', 'Fallando', 'Omitido', 'Sin ejecuciones']) {
+    const n = R.tests.filter(t => resultadoTest(t) === k).length;
+    if (n) cnt[k] = n;
+  }
   const peores = [];
   R.tests.filter(t => !t.skipping && !t.unexecuted).forEach(t =>
     R.cols.filter(c => !ABSOLUTE.has(c) && !t.metrics[c].ignored).forEach(c => peores.push({ t, c, m: t.metrics[c] }))
@@ -204,8 +209,8 @@ const targetKindLbl = m =>
   : m.targetKind === 'mediana' ? 'Mediana'
   : '-';
 
-/** Aplica el color de estado a la celda de una tabla del PDF. */
-const colorCell = d => { const c = CFG.COLOR[d.cell.raw?.estado]; if (c) d.cell.styles.fillColor = c; };
+/** Aplica a la celda del PDF el color indicado en su propiedad `fill` ([r, g, b]). */
+const colorCell = d => { const c = d.cell.raw?.fill; if (c) d.cell.styles.fillColor = c; };
 
 function pdfSafe(s) {
   if (s == null) return '';
@@ -254,9 +259,9 @@ function exportFileName(R, ext, fileBase = '') {
 }
 
 const histStateMeta = s =>
-  s === 'fail' ? { text: 'Fallo', estado: 'Test fallando' }
-  : s === 'skip' ? { text: 'Omitido', estado: 'Test omitido' }
-  : { text: 'OK', estado: 'Saludable' };
+  s === 'fail' ? { text: 'Fallo', fill: colorSalud(0) }
+  : s === 'skip' ? { text: 'Omitido', fill: colorSalud(null) }
+  : { text: 'OK', fill: colorSalud(100) };
 
 /** Datos tabulares de evolución por commit para un test (excluye métricas no aplicables). */
 function buildTestHistoryData(R, t) {
@@ -418,9 +423,17 @@ async function buildPdf(R, {
     td.text(subLines, 8, y); y += subLines.length * 4 + 4;
 
     if (on('states')) {
-      td.autoTable({ startY: y, margin: SMALL_MARGIN, head: [['Estado', 'Tests']], body: Object.entries(S.cnt).map(([k, n]) => [{ content: k, estado: k }, n]), theme: 'grid', tableWidth: 70, styles: { fontSize: 9 }, headStyles: { fillColor: [55, 65, 81] }, didParseCell: colorCell });
+      td.autoTable({ startY: y, margin: SMALL_MARGIN, head: [['Resultado', 'Tests']], body: Object.entries(S.cnt), theme: 'grid', tableWidth: 70, styles: { fontSize: 9 }, headStyles: { fillColor: [55, 65, 81] } });
       const yS = td.lastAutoTable.finalY;
-      td.autoTable({ startY: y, margin: { ...SMALL_MARGIN, left: 86 }, tableWidth: 62, theme: 'grid', head: [['Salud global (sin omitidos)']], body: [[{ content: `${R.global}/100\n${R.estadoGlobal}`, estado: R.estadoGlobal }]], styles: { halign: 'center', valign: 'middle' }, headStyles: { fillColor: [55, 65, 81], fontSize: 9 }, bodyStyles: { fontSize: 15, fontStyle: 'bold', minCellHeight: Math.max(16, yS - y - 8) }, didParseCell: colorCell });
+      td.autoTable({
+        startY: y, margin: { ...SMALL_MARGIN, left: 86 }, tableWidth: 62, theme: 'grid',
+        head: [['Salud global (sin omitidos)']],
+        body: [[{ content: R.globalEvaluable ? `${R.global}/100` : '-', fill: colorSalud(R.globalEvaluable ? R.global : null) }]],
+        styles: { halign: 'center', valign: 'middle' },
+        headStyles: { fillColor: [55, 65, 81], fontSize: 9 },
+        bodyStyles: { fontSize: 15, fontStyle: 'bold', minCellHeight: Math.max(16, yS - y - 8) },
+        didParseCell: colorCell
+      });
       y = Math.max(yS, td.lastAutoTable.finalY) + 8;
     }
 
@@ -428,7 +441,7 @@ async function buildPdf(R, {
       y = pdfHeading(td, 'Top 10 métricas más débiles (último commit)', y);
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8 }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid',
-        head: [['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Estado', 'Diagnóstico']],
+        head: [['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Diagnóstico']],
         body: S.peores.length
           ? S.peores.slice(0, 10).map(p => [
               p.t.name,
@@ -437,26 +450,41 @@ async function buildPdf(R, {
               fmt(p.m.target),
               targetKindLbl(p.m),
               fmt(p.m.hMax),
-              p.m.score,
-              { content: p.m.estado, estado: p.m.estado },
+              { content: p.m.score, fill: colorSalud(p.m.score) },
               pdfSafe(diagTxt(p.m))
             ])
-          : [['', 'Sin métricas evaluadas (tests omitidos)', '', '', '', '', '', '', '']],
-        didParseCell: d => { if (d.section === 'body' && d.column.index === 7) colorCell(d); }
+          : [['', 'Sin métricas evaluadas (tests omitidos)', '', '', '', '', '', '']],
+        didParseCell: colorCell
       });
       y = td.lastAutoTable.finalY + 8;
     }
 
     if (on('duplicates')) {
       y = pdfHeading(td, 'Consultas duplicadas (top 10)', y);
-      td.autoTable({ startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8 }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid', head: [['#', 'Test', 'Estado', 'Duplicadas', 'Máx. hist.', 'Diagnóstico']], body: S.dups.length ? S.dups.slice(0, 10).map((t, i) => [String(i + 1), t.name, { content: t.estado, estado: t.estado }, { content: fmt(t.metrics[DUP].v), estado: t.metrics[DUP].estado }, fmt(t.metrics[DUP].hMax), pdfSafe(diagTxt(t.metrics[DUP]) === '-' ? '' : diagTxt(t.metrics[DUP]))]) : [['', 'Sin consultas duplicadas', '', '', '', '']], didParseCell: d => { if (d.section === 'body' && d.column.index >= 2 && d.column.index <= 3) colorCell(d); } });
+      td.autoTable({
+        startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8 }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid',
+        head: [['#', 'Test', 'Duplicadas', 'Score', 'Máx. hist.', 'Diagnóstico']],
+        body: S.dups.length
+          ? S.dups.slice(0, 10).map((t, i) => {
+              const dm = t.metrics[DUP];
+              return [String(i + 1), t.name, fmt(dm.v), { content: dm.score, fill: colorSalud(dm.score) }, fmt(dm.hMax), pdfSafe(diagTxt(dm) === '-' ? '' : diagTxt(dm))];
+            })
+          : [['', 'Sin consultas duplicadas', '', '', '', '']],
+        didParseCell: colorCell
+      });
       y = td.lastAutoTable.finalY + 8;
     }
 
     if (showDescs) {
       y = pdfHeading(td, 'Descripciones de implementación (fallos y omitidos)', y);
       if (S.descs.length) {
-        td.autoTable({ startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8, cellPadding: 2, valign: 'middle' }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid', columnStyles: { 0: { cellWidth: 52, fontSize: 7.2 }, 1: { cellWidth: 34 }, 2: { cellWidth: 14, halign: 'center' } }, head: [['Test', 'Estado', 'Salud', 'Descripción']], body: S.descs.map(t => [t.name.replace(/^test_/, ''), { content: t.estado, estado: t.estado }, t.skipping ? '-' : String(t.score), pdfSafe(descOf(t)) || '-']), didParseCell: d => { if (d.section === 'body' && d.column.index === 1) colorCell(d); } });
+        td.autoTable({
+          startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8, cellPadding: 2, valign: 'middle' }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid',
+          columnStyles: { 0: { cellWidth: 52, fontSize: 7.2 }, 1: { cellWidth: 28 }, 2: { cellWidth: 14, halign: 'center' } },
+          head: [['Test', 'Resultado', 'Salud', 'Descripción']],
+          body: S.descs.map(t => [t.name.replace(/^test_/, ''), resultadoTest(t), { content: t.skipping ? '-' : String(t.score), fill: colorTest(t) }, pdfSafe(descOf(t)) || '-']),
+          didParseCell: colorCell
+        });
         y = td.lastAutoTable.finalY + 8;
       } else {
         td.setFontSize(9); td.setTextColor(110); td.text('Sin descripciones para tests fallando u omitidos.', 8, y + 2); y += 8;
@@ -505,7 +533,7 @@ async function buildPdf(R, {
           { content: pdfSafe(o.info.value), fill: o.info.color },
           pdfSafe(o.comment) || '-'
         ]),
-        didParseCell: d => { if (d.section === 'body' && d.column.index === 1 && d.cell.raw?.fill) d.cell.styles.fillColor = d.cell.raw.fill; }
+        didParseCell: colorCell
       });
       y = td.lastAutoTable.finalY + 8;
     }
@@ -517,11 +545,10 @@ async function buildPdf(R, {
         head: [['Test', 'Salud', ...R.cols.map(label)]],
         body: R.tests.map(t => [
           { content: t.name.replace(/^test_/, '') },
-          { content: (t.skipping || t.unexecuted) ? '-' : t.score, estado: t.estado },
+          { content: (t.skipping || t.unexecuted) ? '-' : t.score, fill: colorTest(t) },
           ...R.cols.map(c => {
             const m = t.metrics[c];
-            const hide = metricaOculta(t, m);
-            return { content: hide ? '-' : (m.abs ? fmt(m.v) : m.score), estado: hide ? 'Test omitido' : m.estado };
+            return { content: metricaOculta(t, m) ? '-' : (m.abs ? fmt(m.v) : m.score), fill: colorMetrica(t, m) };
           })
         ]),
         didParseCell: d => { if (d.section === 'body' && d.column.index > 0) colorCell(d); }
@@ -551,7 +578,8 @@ async function buildPdf(R, {
     if (on('testHeader')) {
       td.setFontSize(9); td.setTextColor(60);
       const fx = t.fixCommit ? `solucionado en ${sh(t.fixCommit)} (${t.fixCommit.fecha})` : 'sin punto de solución';
-      td.text(`Estado: ${t.estado}${(t.skipping || t.unexecuted) ? '' : ` (${t.score}/100)`} | Ciclo: ${t.fase}, ${fx} | Commits: ${t.nCommits}`, 8, y); y += 6;
+      const saludTxt = (t.skipping || t.unexecuted) ? '' : ` | Salud: ${t.score}/100`;
+      td.text(`Resultado: ${resultadoTest(t)}${saludTxt} | Ciclo: ${t.fase}, ${fx} | Commits: ${t.nCommits}`, 8, y); y += 6;
     }
 
     if (on('testError') && t.failing && t.errMsg) {
@@ -563,28 +591,27 @@ async function buildPdf(R, {
     if (on('testMetrics')) {
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 8, cellPadding: 1.8 }, headStyles: { fillColor: [55, 65, 81], halign: 'center' },
-        head: [['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Estado', 'Diagnóstico']],
+        head: [['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Diagnóstico']],
         body: R.cols.map(c => {
           const m = t.metrics[c];
           const hide = metricaOculta(t, m);
-          const estado = hide ? 'Test omitido' : m.estado;
           return [
             label(c),
             hide ? '-' : fmt(m.v),
             fmt(m.hMin),
             fmt(m.passMed),
             fmt(m.passAvg),
-            m.abs ? `0-${fmt(m.ok ?? CFG.DUP_OK)}` : fmt(m.target),
+            m.abs ? `<=${fmt(m.ok ?? CFG.DUP_OK)}` : fmt(m.target),
             targetKindLbl(m),
             fmt(m.hMax),
-            (hide || m.abs) ? '-' : m.score,
-            { content: m.ignored ? 'No aplica' : hide ? 'Omitido' : estado, estado },
+            { content: hide ? (m.ignored ? 'No aplica' : 'Omitido') : m.score, fill: colorMetrica(t, m) },
             pdfSafe(diagTxt(m))
           ];
         }),
         didParseCell: d => {
-          if (d.section === 'body' && d.column.index === 9) colorCell(d);
-          if (d.section === 'body' && d.column.index > 0 && d.column.index < 9) d.cell.styles.halign = 'center';
+          if (d.section !== 'body') return;
+          colorCell(d);
+          if (d.column.index > 0 && d.column.index < 9) d.cell.styles.halign = 'center';
         }
       });
       y = td.lastAutoTable.finalY + 4;
@@ -630,7 +657,7 @@ async function buildPdf(R, {
           const info = prioridadQaInfo(o.priority);
           return [{ content: pdfSafe(info.value), fill: info.color }, pdfSafe(o.comment) || '-'];
         }),
-        didParseCell: d => { if (d.section === 'body' && d.column.index === 0 && d.cell.raw?.fill) d.cell.styles.fillColor = d.cell.raw.fill; }
+        didParseCell: colorCell
       });
       y = td.lastAutoTable.finalY + 4;
     }
@@ -668,14 +695,13 @@ async function buildPdf(R, {
         body: hist.rows.map(r => [
           r.hashShort,
           r.fechaShort,
-          { content: r.stMeta.text, estado: r.stMeta.estado },
+          { content: r.stMeta.text, fill: r.stMeta.fill },
           ...r.vals.map(v => v == null ? '-' : fmt(v))
         ]),
         didParseCell: d => {
-          if (d.section === 'body') {
-            if (d.column.index === 2) colorCell(d);
-            if (d.row.index === hist.rows.length - 1) d.cell.styles.fontStyle = 'bold';
-          }
+          if (d.section !== 'body') return;
+          colorCell(d);
+          if (d.row.index === hist.rows.length - 1) d.cell.styles.fontStyle = 'bold';
         }
       });
       y = td.lastAutoTable.finalY + 5;
@@ -737,19 +763,25 @@ async function buildMarkdown(R, {
   // 2) Hoja general
   const general = [];
   if (on('states')) {
-    general.push(`**Salud global (sin omitidos):** **${R.global}/100** (${R.estadoGlobal})`);
-    general.push('### Resumen de estados', tbl(['Estado', 'Tests'], Object.entries(S.cnt)));
+    general.push(`**Salud global (sin omitidos):** **${R.globalEvaluable ? `${R.global}/100` : '—'}**`);
+    general.push('### Resumen de resultados', tbl(['Resultado', 'Tests'], Object.entries(S.cnt)));
   }
   if (on('weakest')) general.push('### Top 10 métricas más débiles', S.peores.length ? tbl(
-    ['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Estado', 'Diagnóstico'],
-    S.peores.slice(0, 10).map(p => [p.t.name, label(p.c), fmt(p.m.v), fmt(p.m.target), targetKindLbl(p.m), fmt(p.m.hMax), p.m.score, p.m.estado, diagTxt(p.m)])
+    ['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Diagnóstico'],
+    S.peores.slice(0, 10).map(p => [p.t.name, label(p.c), fmt(p.m.v), fmt(p.m.target), targetKindLbl(p.m), fmt(p.m.hMax), p.m.score, diagTxt(p.m)])
   ) : '_Sin datos._');
-  if (on('duplicates')) general.push('### Consultas duplicadas (top 10)', S.dups.length ? tbl(['#', 'Test', 'Estado', 'Duplicadas', 'Máx. hist.', 'Diagnóstico'], S.dups.slice(0, 10).map((t, i) => [i + 1, t.name, t.estado, `${fmt(t.metrics[DUP].v)} (${t.metrics[DUP].estado})`, fmt(t.metrics[DUP].hMax), diagTxt(t.metrics[DUP])])) : '_Sin consultas duplicadas._');
+  if (on('duplicates')) general.push('### Consultas duplicadas (top 10)', S.dups.length ? tbl(
+    ['#', 'Test', 'Duplicadas', 'Score', 'Máx. hist.', 'Diagnóstico'],
+    S.dups.slice(0, 10).map((t, i) => {
+      const dm = t.metrics[DUP];
+      return [i + 1, t.name, fmt(dm.v), dm.score, fmt(dm.hMax), diagTxt(dm)];
+    })
+  ) : '_Sin consultas duplicadas._');
   if (on('descriptions') && (R.failing > 0 || R.skipping > 0)) {
     general.push(
       '### Descripciones de implementación (fallos y omitidos)',
       S.descs.length
-        ? tbl(['Test', 'Estado', 'Salud', 'Descripción'], S.descs.map(t => [t.name.replace(/^test_/, ''), t.estado, t.skipping ? '—' : t.score, descOf(t)]))
+        ? tbl(['Test', 'Resultado', 'Salud', 'Descripción'], S.descs.map(t => [t.name.replace(/^test_/, ''), resultadoTest(t), t.skipping ? '—' : t.score, descOf(t)]))
         : '_Sin descripciones para tests fallando u omitidos._'
     );
   }
@@ -771,7 +803,7 @@ async function buildMarkdown(R, {
       ['Test', 'Salud', ...R.cols.map(label)],
       R.tests.map(t => [
         t.name.replace(/^test_/, ''),
-        (t.skipping || t.unexecuted) ? `— (${t.estado})` : `${t.score} (${t.estado})`,
+        (t.skipping || t.unexecuted) ? `— (${resultadoTest(t)})` : `${t.score}${t.failing ? ' (Fallando)' : ''}`,
         ...R.cols.map(c => {
           const m = t.metrics[c];
           return metricaOculta(t, m) ? '—' : (m.abs ? fmt(m.v) : m.score);
@@ -798,10 +830,10 @@ async function buildMarkdown(R, {
   }
   for (const t of (hasTestBlocks ? R.tests : [])) {
     out.push(`### \`${t.name}\``);
-    if (on('testHeader')) out.push(`**Estado:** ${t.estado}${(t.skipping || t.unexecuted) ? '' : ` (${t.score}/100)`} | **Ciclo:** ${t.fase} | **Commits:** ${t.nCommits}`);
+    if (on('testHeader')) out.push(`**Resultado:** ${resultadoTest(t)}${(t.skipping || t.unexecuted) ? '' : ` | **Salud:** ${t.score}/100`} | **Ciclo:** ${t.fase} | **Commits:** ${t.nCommits}`);
     if (on('testError') && t.failing && t.errMsg) out.push(`\`\`\`text\n${t.errMsg}\n\`\`\``);
     if (on('testMetrics')) out.push(tbl(
-      ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Estado', 'Diagnóstico'],
+      ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Diagnóstico'],
       R.cols.map(c => {
         const m = t.metrics[c];
         const hide = metricaOculta(t, m);
@@ -811,11 +843,10 @@ async function buildMarkdown(R, {
           fmt(m.hMin),
           fmt(m.passMed),
           fmt(m.passAvg),
-          m.abs ? `0–${fmt(m.ok ?? CFG.DUP_OK)}` : fmt(m.target),
+          m.abs ? `≤${fmt(m.ok ?? CFG.DUP_OK)}` : fmt(m.target),
           targetKindLbl(m),
           fmt(m.hMax),
-          (hide || m.abs) ? '-' : m.score,
-          m.ignored ? 'No aplica' : hide ? 'Omitido' : m.estado,
+          hide ? (m.ignored ? 'No aplica' : 'Omitido') : m.score,
           diagTxt(m)
         ];
       })
@@ -892,13 +923,13 @@ export class QaReport extends HTMLElement {
     this._format = 'pdf';
     this._selected = new Set();
     this._blocks = defaultBlocks();
-    this._view = 'main';
+    this._advanced = false;
     this._previewTimer = null;
     this._previewSeq = 0;
     this._previewUrl = '';
-    this._separate = false;
     this._context = null;
     this._busy = false;
+    this._prefsPromise = null;
     this._triggers = { pdf: null, md: null };
     this._triggerHandlers = {
       pdf: () => this.open('pdf'),
@@ -923,40 +954,36 @@ export class QaReport extends HTMLElement {
     const modalEl = document.createElement('qa-modal');
     modalEl.setAttribute('part', 'modal');
     modalEl.innerHTML = `
-      <div class="rp-view" data-ref="mainView">
-        <div class="rp-lbl">Selecciona los tests a incluir en el informe</div>
+      <div class="rp-layout" data-ref="layout">
+        <div class="rp-side" data-ref="side">
+          <div class="rp-lbl" data-ref="selLbl">Selecciona los tests a incluir en el informe</div>
 
-        <qa-checklist
-          data-ref="checklist"
-          class="rp-checklist"
-          search-placeholder="Buscar por nombre o AC..."
-          empty-text="No hay tests disponibles."
-          no-match-text="No hay tests que coincidan con la búsqueda."
-        ></qa-checklist>
+          <qa-checklist
+            data-ref="checklist"
+            class="rp-checklist"
+            search-placeholder="Buscar por nombre o AC..."
+            empty-text="No hay tests disponibles."
+            no-match-text="No hay tests que coincidan con la búsqueda."
+          ></qa-checklist>
 
-        <div class="rp-opts">
-          <label class="rp-chk hidden" data-ref="chartsWrap">
-            <input type="checkbox" data-ref="chartsChk"> Incluir gráficos en el PDF
-          </label>
-          <label class="rp-chk">
-            <input type="checkbox" data-ref="codeChk"> Incluir código de cada test
-          </label>
-          <label class="rp-chk" title="Genera y descarga un archivo individual por cada test seleccionado">
-            <input type="checkbox" data-ref="separateChk"> Informes por separado
-          </label>
-          <qa-button
-            class="rp-adv-toggle"
-            data-ref="advOpen"
-            variant="ghost"
-            size="xs"
-            title="Elegir el contenido del informe con vista previa en vivo"
-          >⚙ Opciones avanzadas ›</qa-button>
-        </div>
-      </div>
+          <div class="rp-opts">
+            <label class="rp-chk hidden" data-ref="chartsWrap">
+              <input type="checkbox" data-ref="chartsChk"> Incluir gráficos en el PDF
+            </label>
+            <label class="rp-chk">
+              <input type="checkbox" data-ref="codeChk"> Incluir código de cada test
+            </label>
+            <qa-button
+              class="rp-adv-toggle"
+              data-ref="advToggle"
+              variant="ghost"
+              size="xs"
+              aria-expanded="false"
+              title="Elegir el contenido de cada hoja del informe con vista previa en vivo"
+            >⚙ Opciones avanzadas ›</qa-button>
+          </div>
 
-      <div class="rp-view hidden" data-ref="previewView">
-        <div class="rp-pv-grid">
-          <aside class="rp-pv-side">
+          <div class="rp-adv hidden" data-ref="advPanel">
             <div class="rp-adv-head">
               <span class="rp-adv-title">Contenido del informe</span>
               <qa-button data-ref="advReset" variant="ghost" size="xs" title="Restablecer el contenido por defecto">↺ Por defecto</qa-button>
@@ -972,42 +999,41 @@ export class QaReport extends HTMLElement {
               hide-search
               empty-text="Sin contenido disponible para este formato."
             ></qa-checklist>`).join('')}
-          </aside>
-
-          <section class="rp-pv-main">
-            <div class="rp-pv-bar">
-              <span class="rp-pv-status" data-ref="pvStatus"></span>
-              <qa-button data-ref="pvRefresh" size="xs" title="Volver a generar la vista previa">🔄 Actualizar</qa-button>
-            </div>
-            <div class="rp-pv-stage">
-              <iframe class="rp-pv-frame hidden" data-ref="pvFrame" title="Vista previa del informe PDF"></iframe>
-              <pre class="rp-pv-text hidden" data-ref="pvText"></pre>
-              <div class="rp-pv-msg" data-ref="pvMsg"></div>
-            </div>
-          </section>
+          </div>
         </div>
+
+        <section class="rp-pv-main hidden" data-ref="pvPanel">
+          <div class="rp-pv-bar">
+            <span class="rp-pv-status" data-ref="pvStatus"></span>
+            <qa-button data-ref="pvRefresh" size="xs" title="Volver a generar la vista previa">🔄 Actualizar</qa-button>
+          </div>
+          <div class="rp-pv-stage">
+            <iframe class="rp-pv-frame hidden" data-ref="pvFrame" title="Vista previa del informe PDF"></iframe>
+            <pre class="rp-pv-text hidden" data-ref="pvText"></pre>
+            <div class="rp-pv-msg" data-ref="pvMsg"></div>
+          </div>
+        </section>
       </div>
 
-      <span class="rp-count" data-ref="count" slot="footer-start"></span>
       <div class="rp-row" slot="footer">
-        <qa-button variant="ghost" size="sm" data-ref="cancel" data-modal-close>Cancelar</qa-button>
-        <qa-button variant="ghost" size="sm" class="hidden" data-ref="advBack">‹ Volver</qa-button>
+        <qa-button variant="ghost" size="sm" data-modal-close>Cancelar</qa-button>
+        <qa-button size="sm" data-ref="confirmSeparate">Descargar por separado</qa-button>
         <qa-button variant="primary" size="sm" data-ref="confirm">Descargar</qa-button>
       </div>
     `;
     root.append(modalEl);
 
     const q = ref => modalEl.querySelector(`[data-ref="${ref}"]`);
+    this._layout = q('layout');
+    this._selLbl = q('selLbl');
     this._chartsWrap = q('chartsWrap');
     this._chartsChk = q('chartsChk');
     this._codeChk = q('codeChk');
-    this._separateChk = q('separateChk');
-    this._countEl = q('count');
+    this._advToggle = q('advToggle');
+    this._advPanel = q('advPanel');
+    this._pvPanel = q('pvPanel');
     this._confirmBtn = q('confirm');
-    this._mainView = q('mainView');
-    this._previewView = q('previewView');
-    this._cancelBtn = q('cancel');
-    this._backBtn = q('advBack');
+    this._confirmSepBtn = q('confirmSeparate');
     this._pvStatus = q('pvStatus');
     this._pvFrame = q('pvFrame');
     this._pvText = q('pvText');
@@ -1017,19 +1043,13 @@ export class QaReport extends HTMLElement {
       heading: FORMATS.pdf.heading,
       initialFocus: '[data-ref="confirm"]',
       onClose: () => {
-        this._leavePreview();
+        this._setAdvanced(false);
         this._publishState({ open: false });
       }
     });
 
     this._checklist = createChecklist(q('checklist'), {
-      actions: [
-        { id: 'current', label: 'Actual', title: 'Seleccionar solo el test activo' },
-        { id: 'all', label: 'Todos' },
-        { id: 'none', label: 'Ninguno' },
-        { id: 'fail', label: 'Fallando' },
-        { id: 'attention', label: 'Atención' }
-      ],
+      actions: this._checklistActions(),
       onChange: ({ selected }) => {
         this._selected = new Set(selected.map(Number).filter(Number.isInteger));
         this._renderBody();
@@ -1056,6 +1076,7 @@ export class QaReport extends HTMLElement {
   connectedCallback() {
     this._syncTheme();
     bindFeatureController(FEATURE_NAME, this);
+    this._loadPrefs();
   }
 
   disconnectedCallback() {
@@ -1115,6 +1136,7 @@ export class QaReport extends HTMLElement {
     this._context = ctx;
     this._format = format === 'md' ? 'md' : 'pdf';
     this._selected = new Set(ctx.report.tests.map((_, i) => i));
+    this._setAdvanced(false);
     this._renderBody({ resetItems: true });
     this._modal.show();
     this._publishState({ open: true, format: this._format });
@@ -1208,6 +1230,36 @@ export class QaReport extends HTMLElement {
     }
   }
 
+  /* ── Internos: preferencias persistidas en config.json ── */
+
+  /** Carga (una vez) los bloques de contenido usados en el último informe descargado. */
+  _loadPrefs() {
+    if (!this._prefsPromise) {
+      this._prefsPromise = readConfigJson()
+        .then(res => {
+          const saved = res?.data?.[PREFS_KEY]?.blocks;
+          if (!Array.isArray(saved) || !saved.length) return;
+          const valid = new Set(REPORT_BLOCKS.map(b => b.id));
+          const next = new Set(saved.filter(id => valid.has(id)));
+          if (!next.size) return;
+          this._blocks = next;
+          if (this._modal?.open) this._renderBody();
+        })
+        .catch(() => {});
+    }
+    return this._prefsPromise;
+  }
+
+  /** Guarda en config.json los bloques de contenido del informe recién descargado. */
+  async _savePrefs(blocks) {
+    const ids = REPORT_BLOCKS.map(b => b.id).filter(id => blocks.has(id));
+    if (!ids.length) return;
+    const current = await readConfigJson();
+    if (!current.ok) return;
+    const res = await updateConfigJson(cfg => ({ ...cfg, [PREFS_KEY]: { blocks: ids } }));
+    if (!res.ok) console.warn('[report] No se pudieron guardar las preferencias del informe:', res.error);
+  }
+
   /* ── Internos ── */
 
   _onDestroy() {
@@ -1240,7 +1292,7 @@ export class QaReport extends HTMLElement {
     const list = this._context.tests;
     return Array.isArray(list) && list.length === R.tests.length
       ? list
-      : R.tests.map(t => ({ name: t.name, failing: Boolean(t.failing) }));
+      : R.tests.map(t => ({ name: t.name }));
   }
 
   _buildItems() {
@@ -1256,88 +1308,87 @@ export class QaReport extends HTMLElement {
     }));
   }
 
+  /** Índice del test abierto en la aplicación, o -1 si no hay un test particular seleccionado. */
+  _currentIndex() {
+    const cur = Number(this._context?.currentIndex);
+    return Number.isInteger(cur) && cur >= 0 && this._context?.report?.tests?.[cur] ? cur : -1;
+  }
+
+  _checklistActions() {
+    const cur = this._currentIndex();
+    const actions = [];
+    if (cur >= 0) {
+      actions.push({
+        id: 'current',
+        label: 'Actual',
+        title: `Seleccionar solo el test activo (${this._context.report.tests[cur].name})`
+      });
+    }
+    actions.push({ id: 'all', label: 'Todos' }, { id: 'none', label: 'Ninguno' });
+    return actions;
+  }
+
   _renderBody({ resetItems = false } = {}) {
     const R = this._context?.report;
     if (!R) return;
 
     const meta = FORMATS[this._format];
     const isPdf = this._format === 'pdf';
-    this._modal.setTitle(this._view === 'preview' ? `Vista previa y contenido del ${meta.label}` : meta.heading);
+    this._modal.setTitle(meta.heading);
     this._chartsWrap.classList.toggle('hidden', !isPdf);
     const chartsOn = CHART_BLOCK_IDS.filter(id => this._blocks.has(id)).length;
     this._chartsChk.checked = chartsOn === CHART_BLOCK_IDS.length;
     this._chartsChk.indeterminate = chartsOn > 0 && chartsOn < CHART_BLOCK_IDS.length;
     this._codeChk.checked = this._blocks.has('testCode');
-    this._separateChk.checked = this._separate;
     this._renderBlockLists();
 
     const selectedIds = [...this._selected].map(String);
     if (resetItems) {
-      this._checklist.setState({ items: this._buildItems(), selected: selectedIds, query: '' });
+      this._checklist.setState({
+        items: this._buildItems(),
+        selected: selectedIds,
+        query: '',
+        actions: this._checklistActions()
+      });
     } else {
       this._checklist.setSelected(selectedIds);
     }
 
     const total = R.tests.length;
     const count = this._selected.size;
-    const allSelected = total > 0 && count === total;
-    const separate = this._separate;
-    const available = blocksFor(this._format).length;
-    const contentCount = this._effectiveBlocks().size;
+    const noContent = this._effectiveBlocks().size === 0;
+    this._selLbl.textContent = `Selecciona los tests a incluir en el informe · ${count}/${total} seleccionados`;
 
-    let countTxt;
-    if (count === 0) {
-      countTxt = '0 tests seleccionados';
-    } else if (separate) {
-      countTxt = count === 1
-        ? '1 informe individual'
-        : `${count} informes individuales (${count} archivos)`;
-    } else if (allSelected) {
-      countTxt = `Informe completo (${total} de ${total} tests)`;
-    } else if (count === 1) {
-      countTxt = '1 test seleccionado';
-    } else {
-      countTxt = `${count} de ${total} seleccionados`;
-    }
-    if (contentCount === 0) {
-      countTxt = 'Ningún contenido seleccionado';
-    } else if (contentCount < available) {
-      countTxt += ` · ${contentCount}/${available} bloques`;
-    }
-    this._countEl.textContent = countTxt;
+    this._confirmBtn.disabled = count === 0 || noContent;
+    this._confirmBtn.textContent = count > 0 && count === total
+      ? `Descargar ${meta.label} completo`
+      : `Descargar ${meta.label}${count ? ` (${count})` : ''}`;
+    this._confirmBtn.title = noContent ? 'Activa al menos una sección en las opciones avanzadas' : '';
 
-    this._confirmBtn.disabled = count === 0 || contentCount === 0;
+    this._confirmSepBtn.disabled = count < 2 || noContent;
+    this._confirmSepBtn.textContent = count >= 2
+      ? `Descargar ${count} ${meta.label} por separado`
+      : 'Descargar por separado';
+    this._confirmSepBtn.title = count < 2
+      ? 'Selecciona al menos 2 tests para descargarlos en archivos individuales'
+      : `Genera un archivo ${meta.label} individual por cada uno de los ${count} tests seleccionados`;
+
     this._schedulePreview();
-    if (count === 0) {
-      this._confirmBtn.textContent = `Descargar ${meta.label}`;
-    } else if (separate && count > 1) {
-      this._confirmBtn.textContent = `Descargar ${count} ${meta.label}`;
-    } else if (!separate && allSelected) {
-      this._confirmBtn.textContent = `Descargar ${meta.label} completo`;
-    } else {
-      this._confirmBtn.textContent = `Descargar ${meta.label} (${count})`;
-    }
   }
 
   _onChecklistAction({ actionId, visibleIds = [] }) {
     const R = this._context?.report;
     if (!R) return;
     const visible = visibleIds.map(Number).filter(Number.isInteger);
-    const descs = this._descriptors();
 
     if (actionId === 'current') {
-      this._selected.clear();
-      const cur = Number(this._context.currentIndex);
-      this._selected.add(Number.isInteger(cur) && R.tests[cur] ? cur : 0);
+      const cur = this._currentIndex();
+      if (cur < 0) return;
+      this._selected = new Set([cur]);
     } else if (actionId === 'all') {
       visible.forEach(i => this._selected.add(i));
     } else if (actionId === 'none') {
       visible.forEach(i => this._selected.delete(i));
-    } else if (actionId === 'fail' || actionId === 'attention') {
-      this._selected.clear();
-      descs.forEach((d, i) => {
-        if (actionId === 'fail' ? d.failing : d.attention) this._selected.add(i);
-      });
     }
     this._renderBody();
   }
@@ -1392,39 +1443,28 @@ export class QaReport extends HTMLElement {
     };
   }
 
-  /* ── Vista de contenido con vista previa en vivo ── */
+  /* ── Opciones avanzadas: secciones por hoja y vista previa en vivo ── */
 
-  _setView(view) {
-    const preview = view === 'preview';
-    this._view = preview ? 'preview' : 'main';
-    this._mainView.classList.toggle('hidden', preview);
-    this._previewView.classList.toggle('hidden', !preview);
-    this._cancelBtn.classList.toggle('hidden', preview);
-    this._backBtn.classList.toggle('hidden', !preview);
+  _setAdvanced(open) {
+    const next = Boolean(open);
+    this._advanced = next;
+    this._layout.classList.toggle('is-adv', next);
+    this._advPanel.classList.toggle('hidden', !next);
+    this._pvPanel.classList.toggle('hidden', !next);
+    this._advToggle.textContent = next ? '⚙ Ocultar opciones avanzadas ‹' : '⚙ Opciones avanzadas ›';
+    this._advToggle.setAttribute('aria-expanded', String(next));
 
-    if (preview) {
+    if (next) {
       this._modal.style.setProperty('--mo-width', '1200px');
       this._modal.style.setProperty('--mo-max-h', '94vh');
-    } else {
-      this._modal.style.removeProperty('--mo-width');
-      this._modal.style.removeProperty('--mo-max-h');
-    }
-
-    const meta = FORMATS[this._format];
-    this._modal.setTitle(preview ? `Vista previa y contenido del ${meta.label}` : meta.heading);
-
-    if (preview) {
       this._showPreview('msg', 'Preparando vista previa…');
       this._schedulePreview(0);
     } else {
+      this._modal.style.removeProperty('--mo-width');
+      this._modal.style.removeProperty('--mo-max-h');
       this._cancelPreview();
+      this._revokePreview();
     }
-  }
-
-  _leavePreview() {
-    this._cancelPreview();
-    if (this._previewUrl) this._revokePreview();
-    if (this._view !== 'main') this._setView('main');
   }
 
   _showPreview(kind, text = '') {
@@ -1449,7 +1489,7 @@ export class QaReport extends HTMLElement {
   }
 
   _schedulePreview(delay = PREVIEW_DEBOUNCE_MS) {
-    if (this._view !== 'preview') return;
+    if (!this._advanced) return;
     clearTimeout(this._previewTimer);
     this._pvStatus.textContent = 'Actualizando vista previa…';
     this._previewTimer = setTimeout(() => this._runPreview(), delay);
@@ -1461,7 +1501,7 @@ export class QaReport extends HTMLElement {
     const seq = ++this._previewSeq;
     const ctx = this._context;
     const R = ctx?.report;
-    if (!R || this._view !== 'preview') return;
+    if (!R || !this._advanced) return;
 
     const fmtKey = this._format;
     const meta = FORMATS[fmtKey];
@@ -1472,13 +1512,13 @@ export class QaReport extends HTMLElement {
     if (!picked.length) {
       this._revokePreview();
       this._pvStatus.textContent = 'Sin tests seleccionados';
-      this._showPreview('msg', 'Selecciona al menos un test en la vista anterior para ver la vista previa.');
+      this._showPreview('msg', 'Selecciona al menos un test para ver la vista previa.');
       return;
     }
     if (!blocks.size) {
       this._revokePreview();
       this._pvStatus.textContent = 'Sin contenido seleccionado';
-      this._showPreview('msg', 'Activa al menos un bloque de contenido para ver la vista previa.');
+      this._showPreview('msg', 'Activa al menos una sección para ver la vista previa.');
       return;
     }
 
@@ -1521,17 +1561,20 @@ export class QaReport extends HTMLElement {
     }
   }
 
-  _confirm() {
+  _confirm(separate = false) {
     const indices = [...this._selected].sort((a, b) => a - b);
     if (!indices.length) return;
     const format = this._format;
+    const blocksSnapshot = new Set(this._blocks);
     const opts = {
       indices,
       blocks: this._effectiveBlocks(format),
-      separateReports: this._separate
+      separateReports: Boolean(separate)
     };
     this._modal.close('confirm');
-    this.generate(format, opts);
+    this.generate(format, opts).then(ok => {
+      if (ok) this._savePrefs(blocksSnapshot);
+    });
   }
 
   _setBusy(fmtKey, busy, text = '') {
@@ -1567,11 +1610,11 @@ export class QaReport extends HTMLElement {
       const el = e.target.closest?.('[data-ref]');
       const ref = el?.dataset.ref;
       if (ref === 'confirm') {
-        if (!el.disabled) this._confirm();
-      } else if (ref === 'advOpen') {
-        this._setView('preview');
-      } else if (ref === 'advBack') {
-        this._leavePreview();
+        if (!el.disabled) this._confirm(false);
+      } else if (ref === 'confirmSeparate') {
+        if (!el.disabled) this._confirm(true);
+      } else if (ref === 'advToggle') {
+        this._setAdvanced(!this._advanced);
       } else if (ref === 'pvRefresh') {
         this._schedulePreview(0);
       } else if (ref === 'advReset') {
@@ -1588,9 +1631,6 @@ export class QaReport extends HTMLElement {
       } else if (ref === 'codeChk') {
         if (e.target.checked) this._blocks.add('testCode');
         else this._blocks.delete('testCode');
-        this._renderBody();
-      } else if (ref === 'separateChk') {
-        this._separate = e.target.checked;
         this._renderBody();
       }
     });

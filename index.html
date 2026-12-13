@@ -84,35 +84,6 @@
 
     <!-- === ANÁLISIS RESUMIDO (Todos los tests) === -->
     <div id="tabResumen">
-      <div class="legend card">
-        <div class="legend-title">Cómo leer el mapa de calor</div>
-        <div class="legend-grid">
-          <div class="legend-item">
-            <div class="legend-value">0 – 100</div>
-            <div class="legend-label">Salud de cada métrica en el último commit</div>
-          </div>
-          <div class="legend-item">
-            <div class="row">
-              <qa-badge theme="light" tone="ok" pill>0–2 ideal</qa-badge>
-              <qa-badge theme="light" tone="warn" pill>3–10 riesgo</qa-badge>
-              <qa-badge theme="light" tone="danger" pill>11+ no aceptable</qa-badge>
-            </div>
-            <div class="legend-label">Duplicadas (absolutas, fuera de la salud)</div>
-          </div>
-          <div class="legend-item legend-row">
-            <qa-badge theme="light" size="xs">Docs</qa-badge>
-            <div class="legend-label">Documentación .md encontrada para el test</div>
-          </div>
-          <div class="legend-item legend-row">
-            <qa-badge theme="light" size="xs">📝</qa-badge>
-            <div class="legend-label">Descripción en el .md (clic en el nombre del test para expandir)</div>
-          </div>
-          <div class="legend-item legend-row">
-            <span class="legend-dash">—</span>
-            <div class="legend-label">Métrica no ejecutada (test omitido)</div>
-          </div>
-        </div>
-      </div>
       <qa-table id="heat" class="card" theme="light" variant="grouped-columns"></qa-table>
     </div>
 

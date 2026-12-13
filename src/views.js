@@ -32,6 +32,7 @@ import {
 } from '../components/index.js';
 import {
   CFG, label, DUP, metricaOculta, prioridadQaInfo, isProjectRouteConnected, syncActiveProjectStory,
+  colorSalud, colorTest, colorMetrica,
   getProjectCsvFiles, getProjectMdFiles, getProjectPyFiles, getProjectPairs
 } from '../features/index.js';
 
@@ -146,10 +147,11 @@ export function heatmapTableSpec(R = state.report.data) {
         title: 'No apareció en el último commit; métricas tomadas de su última ejecución'
       });
     }
-    if (!t.unexecuted && dm && !dm.ignored && dm.estado !== 'Ideal') {
+    if (!t.unexecuted && dm && !dm.ignored && t.dup > 0) {
       badges.push({
         text: `Dup ${fmt(t.dup)}`,
-        tone: dm.estado === 'En riesgo' ? 'warn' : 'danger'
+        tone: 'neutral',
+        title: 'Consultas duplicadas en el último commit'
       });
     }
 
@@ -162,14 +164,14 @@ export function heatmapTableSpec(R = state.report.data) {
           : '';
         cells[c] = {
           text: '—',
-          bg: rgb(CFG.COLOR['Test omitido']),
+          bg: rgb(colorMetrica(t, m)),
           title: why,
           inactive: true
         };
       } else {
         cells[c] = {
           text: m.abs ? fmt(m.v) : String(m.score),
-          bg: rgb(CFG.COLOR[m.estado]),
+          bg: rgb(colorMetrica(t, m)),
           title: m.diag || '',
           inactive: false
         };
@@ -195,7 +197,7 @@ export function heatmapTableSpec(R = state.report.data) {
         {
           text: (t.skipping || t.unexecuted) ? '—' : String(t.score),
           bold: true,
-          bg: rgb(CFG.COLOR[t.estado])
+          bg: rgb(colorTest(t))
         }
       ],
       cells
@@ -460,9 +462,9 @@ function renderTestScoreBadge(t) {
 
   if (state.ui.tab === 'resumen' || state.ui.testIdx < 0) {
     const refTxt = R.refMode === 'promedio' ? 'Promedio' : 'Mediana';
-    el.textContent = `Salud global: ${R.global}/100 · ${R.estadoGlobal}`;
+    el.textContent = `Salud global: ${R.globalEvaluable ? `${R.global}/100` : '—'}`;
     el.title = `Salud global sin tests omitidos (referencia: ${refTxt})`;
-    el.bg = rgb(CFG.COLOR[R.estadoGlobal]);
+    el.bg = rgb(colorSalud(R.globalEvaluable ? R.global : null));
     el.classList.remove('hidden');
     return;
   }
@@ -473,9 +475,13 @@ function renderTestScoreBadge(t) {
     el.classList.add('hidden');
     return;
   }
-  el.textContent = `${test.estado}${(test.skipping || test.unexecuted) ? '' : ` (${test.score}/100)`}`;
+  el.textContent = test.unexecuted
+    ? 'Sin ejecuciones'
+    : test.skipping
+      ? 'Omitido'
+      : `Salud: ${test.score}/100${test.failing ? ' · Fallando' : ''}`;
   el.title = 'Puntuación del test en el último commit';
-  el.bg = rgb(CFG.COLOR[test.estado]);
+  el.bg = rgb(colorTest(test));
   el.classList.remove('hidden');
 }
 
@@ -503,24 +509,22 @@ export function metricsTableSpec(t, R = state.report.data) {
     rows: sec.cols.map(c => {
       const m = t.metrics[c];
       const hideBySkip = metricaOculta(t, m);
-      const bg = hideBySkip ? rgb(CFG.COLOR['Test omitido']) : rgb(CFG.COLOR[m.estado]);
+      const bg = rgb(colorMetrica(t, m));
       const okLim = m.ok ?? CFG.DUP_OK;
       const riskLim = m.risk ?? CFG.DUP_RISK;
       const customMark = m.isCustom ? ' ✎' : '';
       const rng = m.abs
-        ? `0–${fmt(okLim)}${customMark}`
+        ? `${fmt(okLim)}–${fmt(riskLim)}${customMark}`
         : (m.target !== null && m.hMax !== null
             ? `${fmt(m.target)}–${fmt(m.hMax)}${m.minEspecial !== null && m.targetKind === 'min_especial' ? ' ★' : ''}${customMark}`
             : '-');
       const reasonNote = m.customReason ? ` | Motivo: ${m.customReason}` : '';
       const rngTitle = m.abs
-        ? `Ideal: 0–${fmt(okLim)} · En riesgo: ≤${fmt(riskLim)}${m.isCustom ? ' (Manual)' : ''}${reasonNote}`
+        ? `100 pts con ≤${fmt(okLim)} · 0 pts con ≥${fmt(riskLim)} (lineal entre ambos)${m.isCustom ? ' (Manual)' : ''}${reasonNote}`
         : (m.target !== null
             ? `Objetivo 100 pts (${m.targetKind === 'manual' ? 'Manual' : m.targetKind === 'min_especial' ? 'Mín. especial' : (m.refMode === 'promedio' ? 'Promedio' : 'Mediana')}): ${fmt(m.target)} | Máx. (OK): ${fmt(m.hMax)} | Mín. (OK): ${fmt(m.hMin)} | Mediana: ${fmt(m.passMed)} | Promedio: ${fmt(m.passAvg)}${reasonNote}`
             : 'Sin commits exitosos');
-      const estadoTxt = m.ignored
-        ? 'No aplica'
-        : hideBySkip ? 'Omitido' : m.estado;
+      const scoreTxt = hideBySkip ? (m.ignored ? 'No aplica' : 'Omitido') : String(m.score);
       const diagTxt = (m.ignored ? m.ignoredReason : m.diag) || '';
       const isEditingDiag = diagEditCol === c;
 
@@ -532,8 +536,7 @@ export function metricsTableSpec(t, R = state.report.data) {
           { text: label(c), bold: true },
           { text: hideBySkip ? '—' : fmt(m.v) },
           { text: rng, title: rngTitle },
-          { text: hideBySkip ? '—' : (m.abs ? fmt(m.v) : String(m.score)), bold: true, bg },
-          { text: estadoTxt, bg },
+          { text: scoreTxt, bold: true, bg },
           {
             text: diagTxt || '-',
             editor: isEditingDiag
@@ -562,8 +565,7 @@ export function metricsTableSpec(t, R = state.report.data) {
         label: 'Obj.–Máx.',
         title: 'Objetivo 100 pts – Máximo histórico exitoso (★ = mínimo especial)'
       },
-      { key: 'score', label: 'Score' },
-      { key: 'state', label: 'Estado' },
+      { key: 'score', label: 'Score', title: 'Salud de la métrica (0-100)' },
       { key: 'diag', label: 'Diagnóstico', align: 'left', wrap: true, minWidth: '210px' }
     ],
     sections,
@@ -1349,7 +1351,7 @@ export function metricChartSpec(t, c, report = state.report.data) {
   if (m.abs) {
     refDatasetIndices.ok = datasets.length;
     datasets.push({
-      label: m.custom?.ok != null ? 'Ideal (manual)' : 'Ideal',
+      label: m.custom?.ok != null ? 'Límite 100 pts (manual)' : 'Límite 100 pts',
       data: fill(okLim),
       borderColor: '#16a34a',
       borderDash: [5, 4],
@@ -1358,7 +1360,7 @@ export function metricChartSpec(t, c, report = state.report.data) {
     });
     refDatasetIndices.risk = datasets.length;
     datasets.push({
-      label: m.custom?.risk != null ? 'En riesgo (manual)' : 'En riesgo',
+      label: m.custom?.risk != null ? 'Límite 0 pts (manual)' : 'Límite 0 pts',
       data: fill(riskLim),
       borderColor: '#f59e0b',
       borderDash: [5, 4],
@@ -1433,10 +1435,10 @@ export function metricChartSpec(t, c, report = state.report.data) {
   let subtitle = '';
   if (!n) {
     subtitle = m.abs
-      ? `Ideal ≤${fmt(okLim)} · Riesgo ≤${fmt(riskLim)} · Sin ejecuciones`
+      ? `100 pts ≤${fmt(okLim)} · 0 pts ≥${fmt(riskLim)} · Sin ejecuciones`
       : 'Sin ejecuciones registradas';
   } else if (m.abs) {
-    const base = `Ideal ≤${fmt(okLim)} · Riesgo ≤${fmt(riskLim)}`;
+    const base = `100 pts ≤${fmt(okLim)} · 0 pts ≥${fmt(riskLim)}`;
     subtitle = passMed !== null ? `${base} · Med: ${fmt(passMed)}` : base;
   } else if (m.target !== null) {
     const objLbl = m.targetKind === 'manual'
@@ -1463,7 +1465,7 @@ export function metricChartSpec(t, c, report = state.report.data) {
     bands,
     actualY: v,
     lastFailIndex: lastFailIdx >= 0 ? lastFailIdx : null,
-    title: `${label(c)}  |  ${m.abs ? fmt(m.v) : m.score} ${m.estado}`,
+    title: `${label(c)}  |  ${m.abs ? `${fmt(m.v)} (${m.score} pts)` : `${m.score} pts`}`,
     subtitle,
     xTicksLimit: 7,
     onPointClick: i => {
@@ -1485,7 +1487,7 @@ export function globalChartSpec(kind, report = state.report.data) {
       type: 'bar',
       labels: R.tests.map(t => t.name.replace(/^test_/, '')),
       values: R.tests.map(t => t.skipping ? 0 : t.score),
-      colors: R.tests.map(t => CFG.SOLID[t.estado] || '#9ca3af'),
+      colors: R.tests.map(t => rgb(colorTest(t, { solid: true }))),
       title: 'Salud por test (0-100) en el último commit',
       horizontal: true,
       min: 0,
@@ -1575,7 +1577,7 @@ export function drawTestMetricCharts() {
       ? [
           {
             key: 'ok',
-            label: 'Umbral Ideal (≤)',
+            label: 'Límite 100 pts (≤)',
             value: m.ok ?? CFG.DUP_OK,
             defaultValue: m.auto?.ok ?? CFG.DUP_OK,
             displayDefault: fmt(m.auto?.ok ?? CFG.DUP_OK),
@@ -1585,7 +1587,7 @@ export function drawTestMetricCharts() {
           },
           {
             key: 'risk',
-            label: 'Umbral En riesgo (≤)',
+            label: 'Límite 0 pts (≥)',
             value: m.risk ?? CFG.DUP_RISK,
             defaultValue: m.auto?.risk ?? CFG.DUP_RISK,
             displayDefault: fmt(m.auto?.risk ?? CFG.DUP_RISK),
@@ -1633,7 +1635,7 @@ export function drawTestMetricCharts() {
         items: [
           {
             key: 'risk',
-            label: 'En riesgo',
+            label: 'Límite 0 pts',
             value: m.risk ?? CFG.DUP_RISK,
             color: '#f59e0b',
             datasetIndex: spec.refDatasetIndices.risk,
@@ -1643,7 +1645,7 @@ export function drawTestMetricCharts() {
           },
           {
             key: 'ok',
-            label: 'Ideal',
+            label: 'Límite 100 pts',
             value: m.ok ?? CFG.DUP_OK,
             color: '#16a34a',
             datasetIndex: spec.refDatasetIndices.ok,
@@ -1709,8 +1711,8 @@ export function drawTestMetricCharts() {
     const ctrl = createEditableLineChart(chartEl, {
       title: label(c),
       badge: {
-        text: t.unexecuted ? 'Sin ejecuciones' : hideBySkip ? 'Omitido' : `${m.abs ? fmt(m.v) : m.score} · ${m.estado}`,
-        bg: hideBySkip ? rgb(CFG.COLOR['Test omitido']) : rgb(CFG.COLOR[m.estado])
+        text: t.unexecuted ? 'Sin ejecuciones' : hideBySkip ? 'Omitido' : `${m.abs ? `${fmt(m.v)} · ` : ''}${m.score} pts`,
+        bg: rgb(colorMetrica(t, m))
       },
       customBadge: m.isCustom
         ? {

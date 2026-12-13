@@ -59,11 +59,6 @@
   cursor: pointer;
   accent-color: var(--rp-pri, var(--_rp-pri));
 }
-.rp-count {
-  font-size: .78rem;
-  color: var(--rp-muted, var(--_rp-mut));
-  font-weight: 600;
-}
 .rp-row {
   display: flex;
   gap: .45rem;
@@ -77,25 +72,34 @@
   --btn-pad: .2rem .45rem;
   --btn-font-size: .76rem;
 }
-.rp-view {
+.rp-layout {
   display: flex;
   flex-direction: column;
   gap: .75rem;
 }
-.rp-pv-grid {
+.rp-side {
+  display: flex;
+  flex-direction: column;
+  gap: .75rem;
+  min-width: 0;
+}
+.rp-layout.is-adv {
   display: grid;
-  grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
+  grid-template-columns: minmax(300px, 360px) minmax(0, 1fr);
   gap: .8rem;
   align-items: stretch;
 }
-.rp-pv-side {
+.rp-layout.is-adv .rp-side {
+  max-height: 70vh;
+  overflow-y: auto;
+  padding-right: .2rem;
+}
+.rp-adv {
   display: flex;
   flex-direction: column;
   gap: .45rem;
-  min-width: 0;
-  max-height: 66vh;
-  overflow-y: auto;
-  padding-right: .2rem;
+  padding-top: .6rem;
+  border-top: 1px dashed var(--rp-border, var(--_rp-bd));
 }
 .rp-pv-main {
   display: flex;
@@ -153,8 +157,8 @@
   pointer-events: none;
 }
 @media (max-width: 860px) {
-  .rp-pv-grid { grid-template-columns: 1fr; }
-  .rp-pv-side { max-height: none; }
+  .rp-layout.is-adv { grid-template-columns: 1fr; }
+  .rp-layout.is-adv .rp-side { max-height: none; }
   .rp-pv-stage { height: 56vh; }
 }
 .rp-adv-head {

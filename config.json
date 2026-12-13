@@ -81,62 +81,6 @@
     "memoria_peak_mb": 0.1,
     "memoria_final_mb": 0.1
   },
-  "COLOR": {
-    "Ideal": [
-      187,
-      247,
-      208
-    ],
-    "No aceptable": [
-      254,
-      202,
-      202
-    ],
-    "Saludable": [
-      187,
-      247,
-      208
-    ],
-    "Aceptable": [
-      236,
-      252,
-      203
-    ],
-    "En riesgo": [
-      254,
-      215,
-      170
-    ],
-    "Crítica": [
-      254,
-      202,
-      202
-    ],
-    "Test fallando": [
-      254,
-      202,
-      202
-    ],
-    "Test omitido": [
-      229,
-      231,
-      235
-    ],
-    "Sin ejecuciones": [
-      229,
-      231,
-      235
-    ]
-  },
-  "SOLID": {
-    "Saludable": "#16a34a",
-    "Aceptable": "#84cc16",
-    "En riesgo": "#f59e0b",
-    "Crítica": "#dc2626",
-    "Test fallando": "#7f1d1d",
-    "Test omitido": "#9ca3af",
-    "Sin ejecuciones": "#9ca3af"
-  },
   "METODOLOGIA": [
     {
       "title": "1. Datos y alcance",
@@ -170,23 +114,24 @@
       "title": "4. Consultas duplicadas: métrica absoluta",
       "items": [
         "No se compara contra su evolución, no entra en la salud del test ni en el puntaje global, y se evalúa igual aunque el test esté fallando u omitido.",
-        "Umbrales sobre el último commit: 0 a 2 = Ideal | 3 a 10 = En riesgo | 11 o más = No aceptable (DUP_OK y DUP_RISK).",
+        "Puntuación sobre el último commit: 100 puntos con DUP_OK (2) o menos, 0 puntos con DUP_RISK (10) o más y lineal entre ambos límites.",
         "En el informe se muestra un top 10 con las mayores cantidades."
       ]
     },
     {
-      "title": "5. Salud del test, global y estados",
+      "title": "5. Salud del test, global y colores",
       "items": [
         "Salud del test = promedio de la salud de sus métricas evaluadas por evolución, sin contar las marcadas como no aplicables. Si falla en el último commit, su salud se limita a 39.",
         "Salud global = promedio de la salud de todos los tests, excluyendo los tests omitidos en el último commit.",
-        "Estados visuales: Saludable / Aceptable / En riesgo / Crítica; Test fallando (rojo); Test omitido (gris)."
+        "Colores: la salud (0-100) se pinta con un degradado continuo de rojo (0) a amarillo (50) y verde (100), sin etiquetas por intervalos; tests omitidos, sin ejecuciones y métricas no aplicables en gris. La única etiqueta de riesgo es la prioridad que el QA registra como observación en la columna qa_observacion del .csv."
       ]
     },
     {
       "title": "6. Contenido del informe y gráficos",
       "items": [
-        "El informe tiene tres tipos de hoja: (1) hoja introductoria con el título, los datos del informe y la Historia de Usuario; (2) hoja general con estados y salud global, top 10 métricas débiles, duplicadas, descripciones de tests fallando u omitidos, evolución por commit, observaciones QA, mapa de calor y esta metodología; (3) una hoja por cada test con métricas, documentación, histórico de métricas por commit y gráficos.",
+        "El informe tiene tres tipos de hoja: (1) hoja introductoria con el título, los datos del informe y la Historia de Usuario; (2) hoja general con resultados y salud global, top 10 métricas débiles, duplicadas, descripciones de tests fallando u omitidos, evolución por commit, observaciones QA, mapa de calor y esta metodología; (3) una hoja por cada test con métricas, documentación, histórico de métricas por commit y gráficos.",
         "En PDF, la altura de cada hoja se ajusta al alto de su contenido para evitar cortes de texto en saltos de página.",
+        "Las opciones de contenido del último informe descargado se recuerdan en config.json (REPORT_PREFS) y se aplican en la siguiente descarga.",
         "Ajustes de gráficos (parámetros manuales): si el usuario modifica por teclado el objetivo, máximo, mínimo o los umbrales de una métrica, los cambios se guardan individualmente por test en la sección \"7. Ajustes de gráficos (Parámetros manuales)\" del .md junto con su motivo opcional. Al restablecer los valores por defecto, la entrada y la sección se eliminan automáticamente del .md."
       ]
     },

@@ -253,9 +253,6 @@ export class QaRunner extends HTMLElement {
         } else if (actionId === 'fail') {
           this._testMode = 'selected';
           this._selectedTests = new Set(tests.filter(t => t.failing).map(t => t.name));
-        } else if (actionId === 'attention') {
-          this._testMode = 'selected';
-          this._selectedTests = new Set(tests.filter(t => t.attention).map(t => t.name));
         }
         this._testsChecklist.setState({
           selected: this._selectedTests,
@@ -793,8 +790,7 @@ export class QaRunner extends HTMLElement {
         title: 'Ejecutar toda la historia (sin filtro --test)'
       },
       { id: 'none', label: 'Ninguno', title: 'Deseleccionar todos' },
-      { id: 'fail', label: 'Fallando', title: 'Seleccionar solo tests fallando' },
-      { id: 'attention', label: 'Atención', title: 'Seleccionar tests con fallo, salud < 80 o duplicadas' }
+      { id: 'fail', label: 'Fallando', title: 'Seleccionar solo tests fallando' }
     ];
   }
 
@@ -823,7 +819,7 @@ export class QaRunner extends HTMLElement {
       icon: t.icon || '',
       label: t.name,
       title: t.name,
-      searchText: `${t.searchExtra || ''} ${t.estado || ''}`.trim(),
+      searchText: String(t.searchExtra || ''),
       badges: [{
         label: t.scoreText || '',
         bg: t.bg || '#e5e7eb',

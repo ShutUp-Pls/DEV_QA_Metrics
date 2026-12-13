@@ -3,7 +3,7 @@ import {
   state, analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
   mdInfoDe, paresValidos, inferUsMarker, testStatusIcon,
   upsertObservacionesEnCsvText, observacionesQaDe,
-  testScoreLabel, testNeedsAttention, resetMd, resetRegistry,
+  testScoreLabel, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
   unregisterAcFromRegistry, acNumDeTest, acNumDeDoc, aplicarAlcanceMetricas,
   addTestCaseToMd, removeTestCaseFromMd, removeAcFromMd, removeAcTestIndexFromMd, removeTestFromCsvText,
@@ -42,7 +42,8 @@ import {
   createReport,
   ensurePermission,
   QA_OBS_COLUMN,
-  serializarObservacionesQa
+  serializarObservacionesQa,
+  colorTest
 } from '../features/index.js';
 
 const TEXT_CSV_COLS = new Set([
@@ -1428,11 +1429,9 @@ function describirTests(R = state.report.data) {
     return {
       name: item.name,
       scoreText: testScoreLabel(item, { withDenominator: true }),
-      estado: item.estado,
-      bg: rgb(CFG.COLOR[item.estado]),
+      bg: rgb(colorTest(item)),
       icon: testStatusIcon(item),
       failing: item.failing,
-      attention: testNeedsAttention(item),
       searchExtra: `${md?.labelId || ''} ${md?.data?.titulo || ''}`.trim()
     };
   }) || [];
@@ -1476,7 +1475,7 @@ function reportContext() {
   return {
     report: R,
     tests: describirTests(R),
-    currentIndex: state.ui.testIdx,
+    currentIndex: (state.ui.tab === 'detalle' && state.ui.testIdx >= 0) ? state.ui.testIdx : -1,
     fileBase: state.pairs.activeKey || 'metricas',
     story: { title: state.md.usTitle, text: state.md.usStory }
   };

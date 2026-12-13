@@ -27,16 +27,6 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
 
 .bar{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap;margin:1rem 0}
 
-/* === LEYENDA === */
-.legend{padding:1rem 1.2rem;margin-bottom:1rem;border-left:4px solid var(--pri)}
-.legend-title{font-weight:700;margin-bottom:.75rem;font-size:.98rem}
-.legend-title::before{content:"🔍 "}
-.legend-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.7rem}
-.legend-item{display:flex;flex-direction:column;gap:.35rem;padding:.55rem .75rem;background:#f9fafb;border-radius:.375rem;border:1px solid var(--bd);justify-content:center}
-.legend-item.legend-row{flex-direction:row;align-items:center;gap:.55rem}
-.legend-value{font-weight:700;color:var(--pri);font-size:1.1rem}
-.legend-label{font-size:.78rem;color:var(--mut);line-height:1.35}
-.legend-dash{font-weight:700;font-size:1.2rem;color:var(--mut)}
 
 /* === PESTAÑAS SUPERIORES Y TOPBAR === */
 .top-tabs{margin-bottom:.9rem;--tabs-body-pad:.8rem .95rem}
