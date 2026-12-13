@@ -187,12 +187,17 @@
       "states",
       "weakest",
       "duplicates",
+      "commitHistory",
       "qaObservations",
+      "heatmap",
+      "methodology",
       "testHeader",
       "testError",
       "testMetrics",
       "testDocs",
       "testObservations",
+      "testCode",
+      "testHistory",
       "testCharts"
     ],
     "order": [
