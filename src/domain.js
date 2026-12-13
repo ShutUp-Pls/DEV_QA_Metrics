@@ -461,8 +461,8 @@ const SEP_RE = /^(.*?)\s*(?::|—|–|\s-\s)\s*([\s\S]*)$/;
 
 /**
  * Formato común de las secciones por métrica ("Métricas (No aplicables)" y "Diagnóstico"):
- * una línea por entrada, `[!]identificador[: texto]`. El prefijo `!` (solo en sección 5)
- * fuerza que la métrica aplique aunque coincida con una regla automática.
+ * una línea por entrada, `identificador[: texto]`. Las líneas con prefijo `!` (heredadas)
+ * se ignoran: la negación vive ahora en las etiquetas del sistema.
  * El identificador es la columna del CSV, su nombre corto o un patrón con `*`.
  */
 export function parseEntradasMetrica(texto) {
@@ -472,12 +472,10 @@ export function parseEntradasMetrica(texto) {
     .filter(Boolean)
     .map(l => {
       const m = l.match(SEP_RE);
-      const rawPatron = (m ? m[1] : l).replace(/`/g, '').trim();
-      const forceApply = rawPatron.startsWith('!');
-      const patron = forceApply ? rawPatron.slice(1).trim() : rawPatron;
-      return { patron, motivo: (m ? m[2] : '').trim(), forceApply };
+      const patron = (m ? m[1] : l).replace(/`/g, '').trim();
+      return { patron, motivo: (m ? m[2] : '').trim() };
     })
-    .filter(x => x.patron && !/^(ninguna?|n\/a|-)\.?$/i.test(x.patron));
+    .filter(x => x.patron && !x.patron.startsWith('!') && !/^(ninguna?|n\/a|-)\.?$/i.test(x.patron));
 }
 
 /** Columnas del CSV a las que apunta un patrón (columna exacta, nombre corto o comodín `*`). */
@@ -494,8 +492,7 @@ function columnasDePatron(patron, cols) {
 /** Map(columna → texto) de una sección (ignora overrides `!`). Una entrada exacta gana sobre un comodín. */
 function resolverEntradas(texto, cols) {
   const out = new Map(), rank = new Map();
-  for (const { patron, motivo, forceApply } of parseEntradasMetrica(texto)) {
-    if (forceApply) continue;
+  for (const { patron, motivo } of parseEntradasMetrica(texto)) {
     const r = patron.includes('*') ? 1 : 2;
     for (const c of columnasDePatron(patron, cols)) {
       if (!out.has(c) || r > rank.get(c) || (r === rank.get(c) && motivo)) { out.set(c, motivo); rank.set(c, r); }
@@ -504,58 +501,88 @@ function resolverEntradas(texto, cols) {
   return out;
 }
 
-/** Resuelve la sección 5 separando exclusiones manuales y overrides positivos (`!`). */
-function resolverAlcanceManual(texto, cols) {
-  const ignored = new Map();
-  const forced = new Set();
-  const rank = new Map();
 
-  for (const { patron, motivo, forceApply } of parseEntradasMetrica(texto)) {
-    const r = patron.includes('*') ? 1 : 2;
-    for (const c of columnasDePatron(patron, cols)) {
-      const prevRank = rank.get(c) ?? 0;
-      if (r < prevRank) continue;
-      if (r === prevRank && !forceApply && ignored.has(c) && !motivo) continue;
-      rank.set(c, r);
-      if (forceApply) {
-        ignored.delete(c);
-        forced.add(c);
-      } else {
-        forced.delete(c);
-        ignored.set(c, motivo);
-      }
-    }
+/* ── Etiquetas del sistema (sección 10 del caso en el .md) ──
+ * Cada etiqueta puede estar ausente, afirmada (`sin_db`) o negada (`!sin_db`).
+ * Verificación y aplicación son procesos independientes y válidos para cualquier etiqueta:
+ *   · verificarEtiquetas: evalúa SOLO las etiquetas que no están escritas y escribe las que correspondan.
+ *   · metricasIgnoradasPorEtiquetasDe: solo lee las etiquetas escritas; una etiqueta negada no se aplica.
+ * Las definiciones (qué se verifica y qué se aplica) viven en CFG.ETIQUETAS.
+ */
+
+const etiquetasDefinidas = () =>
+  (Array.isArray(CFG.ETIQUETAS) ? CFG.ETIQUETAS : []).filter(d => d?.id);
+
+/** Etiquetas escritas en un texto: Map(id → 'on' | 'off'), donde 'off' es la negada con `!`. */
+export function parseEtiquetas(texto) {
+  const out = new Map();
+  for (const raw of String(texto || '').split(/[\n,;]+/)) {
+    const tok = raw.replace(/^\s*(?:[-*•]\s+)/, '').replace(/`/g, '').trim().toLowerCase();
+    if (!tok || /^(ninguna?|n\/a|-)\.?$/.test(tok)) continue;
+    const off = tok.startsWith('!');
+    const id = (off ? tok.slice(1) : tok).trim();
+    if (id) out.set(id, off ? 'off' : 'on');
   }
-  return { ignored, forced };
+  return out;
+}
+
+/** Etiquetas del sistema escritas en la documentación de un test. */
+export const etiquetasDe = t => parseEtiquetas(mdInfoDe(t)?.data?.etiquetas);
+
+const serializarEtiquetas = m => [...m].map(([id, st]) => (st === 'off' ? `!${id}` : id)).join('\n');
+
+/** Verificación de una etiqueta: ¿corresponde al test? Solo evalúa; no escribe nada. */
+function verificarEtiqueta(def, t, cols) {
+  const claves = (def.cuando_cero || []).filter(c => cols.includes(c) && t.metrics?.[c]);
+  if (!claves.length) return false;
+  const passIdx = (t.ok || []).flatMap((flag, k) => (flag ? [k] : []));
+  if (!passIdx.length) return false;
+  return claves.every(c => passIdx.every(k => Number(t.metrics[c].vals[k]) === 0));
 }
 
 /**
- * Detecta métricas no aplicables automáticamente a partir de CFG.AUTO_NO_APLICA.
- * Exige al menos un commit exitoso (PASSED) y que las columnas clave sean 0 en todos ellos.
+ * Verificación de etiquetas: para cada test con caso en el .md evalúa solo las etiquetas que no están
+ * escritas (ni afirmadas ni negadas) y escribe en el .md las que correspondan.
+ * Devuelve la cantidad de tests cuyo caso recibió etiquetas nuevas.
  */
-export function metricasAutoNoAplicablesDe(t, cols) {
-  const out = new Map();
-  const reglas = Array.isArray(CFG.AUTO_NO_APLICA) ? CFG.AUTO_NO_APLICA : [];
-  if (!t || !reglas.length) return out;
-
-  const passIdx = [];
-  (t.ok || []).forEach((flag, k) => { if (flag) passIdx.push(k); });
-  if (!passIdx.length) return out;
-
-  for (const regla of reglas) {
-    const checkCols = (regla?.cuando_cero || []).filter(c => cols.includes(c) && t.metrics?.[c]);
-    if (!checkCols.length) continue;
-
-    const todasCero = checkCols.every(c => {
-      const vals = t.metrics[c].vals || [];
-      return passIdx.every(k => Number(vals[k]) === 0);
+export function verificarEtiquetas(R = state.report.data) {
+  if (!R || !state.md.raw) return 0;
+  let tocados = 0;
+  for (const t of R.tests) {
+    const info = mdInfoDe(t);
+    if (!info?.data || t.unexecuted) continue;
+    const doc = info.data;
+    const tags = parseEtiquetas(doc.etiquetas);
+    const pendientes = etiquetasDefinidas().filter(d => !tags.has(String(d.id).toLowerCase()));
+    let cambio = false;
+    for (const def of pendientes) {
+      if (verificarEtiqueta(def, t, R.cols)) {
+        tags.set(String(def.id).toLowerCase(), 'on');
+        cambio = true;
+      }
+    }
+    if (!cambio) continue;
+    const valor = serializarEtiquetas(tags);
+    state.md.raw = upsertDocCampoEnMd(state.md.raw, {
+      labelId: info.labelId, titulo: doc.titulo || t.name, testName: t.name, campo: 'etiquetas', valor
     });
-    if (!todasCero) continue;
+    doc.etiquetas = normalizeDocDisplay(valor);
+    tocados++;
+  }
+  return tocados;
+}
 
-    const motivo = String(regla.motivo || 'No aplica').trim();
-    for (const pat of (regla.metricas || [])) {
+/** Aplicación de etiquetas: solo lee las del test. Map(columna → { tag, motivo }) de las métricas sin uso. */
+export function metricasIgnoradasPorEtiquetasDe(t, cols) {
+  const out = new Map();
+  if (!t) return out;
+  const tags = etiquetasDe(t);
+  for (const def of etiquetasDefinidas()) {
+    if (tags.get(String(def.id).toLowerCase()) !== 'on') continue;
+    const motivo = String(def.motivo || 'No aplica').trim();
+    for (const pat of (def.metricas || [])) {
       for (const c of columnasDePatron(pat, cols)) {
-        if (!out.has(c)) out.set(c, motivo);
+        if (!out.has(c)) out.set(c, { tag: def.id, motivo });
       }
     }
   }
@@ -605,19 +632,12 @@ export function agruparColumnasPorSeccion(cols = []) {
 
 /** Métricas declaradas manualmente como no aplicables en el .md: Map(columna → motivo). */
 export const metricasIgnoradasManualDe = (t, cols) =>
-  resolverAlcanceManual(mdInfoDe(t)?.data?.metricas, cols).ignored;
-
-/** Métricas forzadas manualmente a aplicar (`!`) en el .md: Set(columna). */
-export const metricasForzadasDe = (t, cols) =>
-  resolverAlcanceManual(mdInfoDe(t)?.data?.metricas, cols).forced;
+  resolverEntradas(mdInfoDe(t)?.data?.metricas, cols);
 
 /** Diagnóstico escrito en el .md para cada métrica del test: Map(columna → detalle). */
 export const diagnosticosDe = (t, cols) => resolverEntradas(mdInfoDe(t)?.data?.diagnostico, cols);
 
-const serializarEntradas = es => es.map(e => {
-  const p = e.forceApply ? `!${e.patron}` : e.patron;
-  return e.motivo ? `${p}: ${e.motivo}` : p;
-}).join('\n');
+const serializarEntradas = es => es.map(e => (e.motivo ? `${e.patron}: ${e.motivo}` : e.patron)).join('\n');
 
 /** Texto de una sección normalizado (una entrada por línea, sin "Ninguna."). */
 export const normalizarEntradas = texto => serializarEntradas(parseEntradasMetrica(texto));
@@ -821,26 +841,25 @@ export function editarAjusteMetrica(seccion, cols, col, ajuste = null) {
 
 /**
  * Devuelve el texto de la sección tras fijar (`texto` = string) o quitar (`texto` = null) la
- * entrada de una métrica. Con `{ forceApply: true }` escribe `!columna` para anular una regla
- * automática. Si la métrica estaba cubierta por un comodín, se despliega en una línea por columna.
+ * entrada de una métrica. Si estaba cubierta por un comodín, se despliega en una línea por columna.
  */
-export function editarEntradaMetrica(seccion, cols, col, texto = null, { forceApply = false } = {}) {
+export function editarEntradaMetrica(seccion, cols, col, texto = null) {
   const nuevas = [];
   let colocada = false;
   for (const e of parseEntradasMetrica(seccion)) {
     const cubiertas = columnasDePatron(e.patron, cols);
     if (!cubiertas.includes(col)) { nuevas.push(e); continue; }
     if (cubiertas.length === 1 && texto !== null && !colocada) {
-      nuevas.push({ patron: e.patron, motivo: texto, forceApply });
+      nuevas.push({ patron: e.patron, motivo: texto });
       colocada = true;
       continue;
     }
     for (const c of cubiertas) {
-      if (c !== col) nuevas.push({ patron: c, motivo: e.motivo, forceApply: e.forceApply });
+      if (c !== col) nuevas.push({ patron: c, motivo: e.motivo });
     }
   }
   if (texto !== null && !colocada) {
-    nuevas.push({ patron: col, motivo: texto, forceApply });
+    nuevas.push({ patron: col, motivo: texto });
   }
   return serializarEntradas(nuevas);
 }
@@ -853,12 +872,12 @@ export function aplicarAlcanceMetricas(R = state.report.data) {
   if (!R) return;
   for (const t of R.tests) {
     t.skipping = esEtiquetaOmitida(mdInfoDe(t)?.data?.etiqueta);
-    const { ignored: manualIgn, forced } = resolverAlcanceManual(mdInfoDe(t)?.data?.metricas, R.cols);
-    const autoIgn = metricasAutoNoAplicablesDe(t, R.cols);
+    const manualIgn = metricasIgnoradasManualDe(t, R.cols);
+    const tagIgn = metricasIgnoradasPorEtiquetasDe(t, R.cols);
     const ign = new Map();
     for (const c of R.cols) {
       if (manualIgn.has(c)) ign.set(c, manualIgn.get(c));
-      else if (autoIgn.has(c) && !forced.has(c)) ign.set(c, autoIgn.get(c));
+      else if (tagIgn.has(c)) ign.set(c, tagIgn.get(c).motivo);
     }
     const dg = diagnosticosDe(t, R.cols);
     const aj = ajustesDe(t, R.cols);
@@ -868,12 +887,11 @@ export function aplicarAlcanceMetricas(R = state.report.data) {
         aplicarAjusteSobreMetrica(t.metrics[c], c, aj.get(c) || null);
       }
       const isManual = manualIgn.has(c);
-      const isAuto = !isManual && autoIgn.has(c) && !forced.has(c);
+      const isAuto = !isManual && tagIgn.has(c);
       t.metrics[c].ignored = isManual || isAuto;
       t.metrics[c].ignoredAuto = isAuto;
-      t.metrics[c].autoCandidate = autoIgn.has(c);
-      t.metrics[c].forcedApply = autoIgn.has(c) && forced.has(c);
-      t.metrics[c].ignoredReason = isManual ? manualIgn.get(c) : (isAuto ? autoIgn.get(c) : '');
+      t.metrics[c].ignoredTag = isAuto ? tagIgn.get(c).tag : '';
+      t.metrics[c].ignoredReason = isManual ? manualIgn.get(c) : (isAuto ? tagIgn.get(c).motivo : '');
       t.metrics[c].diag = dg.get(c) || '';
     }
     if (t.unexecuted) {
@@ -896,7 +914,7 @@ export function aplicarAlcanceMetricas(R = state.report.data) {
  * 2 · Documentación .md: parseo, consulta y escritura de bloques
  * ══════════════════════════════════════════════════════════════════════ */
 
-const DOC_ORDER = ['setup', 'pasos', 'oraculo', 'teardown', 'metricas', 'diagnostico', 'ajustes', 'etiqueta', 'observacion'];
+const DOC_ORDER = ['setup', 'pasos', 'oraculo', 'teardown', 'metricas', 'diagnostico', 'ajustes', 'etiqueta', 'observacion', 'etiquetas'];
 
 const DOC_FIELDS = {
   setup: {
@@ -929,11 +947,15 @@ const DOC_FIELDS = {
   },
   etiqueta: {
     defaultHeader: MD_FORMAT.fieldHeaders.etiqueta,
-    matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*Etiqueta[^:\n]*:\*\*/im
+    matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*Etiqueta(?!s)[^:\n]*:\*\*/im
   },
   observacion: {
     defaultHeader: MD_FORMAT.fieldHeaders.observacion,
     matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*Observaci[oó]n[^:\n]*:\*\*/im
+  },
+  etiquetas: {
+    defaultHeader: MD_FORMAT.fieldHeaders.etiquetas,
+    matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*Etiquetas[^:\n]*:\*\*/im
   }
 };
 
@@ -1341,6 +1363,7 @@ export function parseMd(text, filename, { markClean = true } = {}) {
       ajustes: extract(DOC_FIELDS.ajustes.matchRe),
       etiqueta: plain(extract(DOC_FIELDS.etiqueta.matchRe)),
       observacion: plain(extract(DOC_FIELDS.observacion.matchRe)),
+      etiquetas: extract(DOC_FIELDS.etiquetas.matchRe),
       descripcion: nota.text
     };
   }
@@ -2252,8 +2275,9 @@ const LOOSE_DOC_FIELD_RES = {
   metricas: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*M[eé]tricas[^:\n]*:\*\*|\d+\.\s+M[eé]tricas[^:\n]*:)/im,
   diagnostico: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Diagn[oó]stico[^:\n]*:\*\*|\d+\.\s+Diagn[oó]stico[^:\n]*:)/im,
   ajustes: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*(?:Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:\*\*|\d+\.\s+(?:Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:)/im,
-  etiqueta: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Etiqueta[^:\n]*:\*\*|\d+\.\s+Etiqueta[^:\n]*:)/im,
-  observacion: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Observaci[oó]n[^:\n]*:\*\*|\d+\.\s+Observaci[oó]n[^:\n]*:)/im
+  etiqueta: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Etiqueta(?!s)[^:\n]*:\*\*|\d+\.\s+Etiqueta(?!s)[^:\n]*:)/im,
+  observacion: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Observaci[oó]n[^:\n]*:\*\*|\d+\.\s+Observaci[oó]n[^:\n]*:)/im,
+  etiquetas: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Etiquetas[^:\n]*:\*\*|\d+\.\s+Etiquetas[^:\n]*:)/im
 };
 
 const LOOSE_NEXT_DOC_OR_HEADING = /^[ \t]*(?:(?:(?:\d+\.\s*|[-*]\s*)?\*\*|\d+\.\s+)(?:Setup|Ejecuci[oó]n|Verificaci[oó]n|Teardown|M[eé]tricas|Diagn[oó]stico|Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales|Etiqueta|Observaci[oó]n)[^:\n]*:(?:\*\*)?|#{2,4}\s)/im;
@@ -2305,7 +2329,7 @@ function buildCanonicalCaseBlock({
     lines.push(formatDocBlock(MD_FORMAT.fieldHeaders.ajustes, rawAjustes));
   }
 
-  for (const qaKey of ['etiqueta', 'observacion']) {
+  for (const qaKey of ['etiqueta', 'observacion', 'etiquetas']) {
     const qaVal = String(fields[qaKey] || '').trim();
     if (qaVal) lines.push(formatDocBlock(MD_FORMAT.fieldHeaders[qaKey], qaVal));
   }
@@ -2917,33 +2941,18 @@ export function planificarEstadoDiagnostico(t, cols, col, aplica, texto = '') {
   const doc = (state.md.docs[info.id] ||= {});
   const limpio = String(texto ?? '').replace(/\s*\n\s*/g, ' ').trim();
 
-  const autoMap = metricasAutoNoAplicablesDe(t, cols);
-  const esAutoCandidato = autoMap.has(col);
-  const autoMotivo = autoMap.get(col) || '';
+  const porEtiqueta = metricasIgnoradasPorEtiquetasDe(t, cols).get(col) || null;
   const manualIgn = metricasIgnoradasManualDe(t, cols);
-  const forced = metricasForzadasDe(t, cols);
 
   let nextMetricas;
-  if (aplica) {
-    if (esAutoCandidato) {
-      nextMetricas = (forced.has(col) && !manualIgn.has(col))
-        ? normalizarEntradas(doc.metricas)
-        : editarEntradaMetrica(doc.metricas, cols, col, '', { forceApply: true });
-    } else {
-      nextMetricas = (!manualIgn.has(col) && !forced.has(col))
-        ? normalizarEntradas(doc.metricas)
-        : editarEntradaMetrica(doc.metricas, cols, col, null);
-    }
+  if (aplica || (porEtiqueta && (!limpio || limpio === porEtiqueta.motivo))) {
+    nextMetricas = manualIgn.has(col)
+      ? editarEntradaMetrica(doc.metricas, cols, col, null)
+      : normalizarEntradas(doc.metricas);
   } else {
-    if (esAutoCandidato && (!limpio || limpio === autoMotivo)) {
-      nextMetricas = (!manualIgn.has(col) && !forced.has(col))
-        ? normalizarEntradas(doc.metricas)
-        : editarEntradaMetrica(doc.metricas, cols, col, null);
-    } else {
-      nextMetricas = (manualIgn.has(col) && manualIgn.get(col) === limpio && !forced.has(col))
-        ? normalizarEntradas(doc.metricas)
-        : editarEntradaMetrica(doc.metricas, cols, col, limpio, { forceApply: false });
-    }
+    nextMetricas = (manualIgn.has(col) && manualIgn.get(col) === limpio)
+      ? normalizarEntradas(doc.metricas)
+      : editarEntradaMetrica(doc.metricas, cols, col, limpio);
   }
 
   const quiereDg = (aplica && limpio) ? limpio : null;

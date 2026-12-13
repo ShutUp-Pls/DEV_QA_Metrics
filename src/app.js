@@ -2,7 +2,7 @@
 import {
   state, analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
   mdInfoDe, paresValidos, inferUsMarker,
-  upsertDocCampoEnMd, observacionesQaDe,
+  upsertDocCampoEnMd, observacionesQaDe, verificarEtiquetas,
   testScoreLabel, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
   unregisterAcFromRegistry, acNumDeTest, acNumDeDoc, aplicarAlcanceMetricas,
@@ -77,6 +77,34 @@ function parseCsvAsync(csvText) {
       error: err => reject(err)
     });
   });
+}
+
+/**
+ * Verificación de etiquetas del sistema tras cargar o generar un .csv: evalúa solo las etiquetas
+ * que no están escritas en cada caso, guarda en el .md las que correspondan y vuelve a aplicarlas.
+ */
+async function verificarEtiquetasDelInforme() {
+  const R = state.report.data;
+  if (!R || !state.md.raw || state.md.dirty || !isProjectRouteConnected()) return 0;
+
+  try {
+    const n = verificarEtiquetas(R);
+    if (!n) return 0;
+    state.md.dirty = true;
+    aplicarAlcanceMetricas();
+    await guardarMdActualizado({ silentToast: true });
+    if (state.md.dirty) return 0;
+
+    render();
+    refrescarListaTests(true, true);
+    drawGlobalCharts();
+    renderCodeReportPanel({ skipMdEditor: true, preserveMdScroll: true, preserveMdFocusRange: true });
+    showToast(`🏷 Etiquetas añadidas en ${n} ${n === 1 ? 'test' : 'tests'} tras verificar`, 'ok');
+    return n;
+  } catch (e) {
+    showToast('No se pudieron verificar las etiquetas: ' + e.message, 'warn');
+    return 0;
+  }
 }
 
 /**
@@ -155,6 +183,7 @@ async function actualizarDatosSinReiniciar() {
       requestAnimationFrame(() => restoreWorkspaceScroll(prevScroll));
     }
 
+    await verificarEtiquetasDelInforme();
     syncRunner(false);
     showToast('✔ Datos actualizados sin reiniciar la vista', 'ok');
   } catch (e) {
@@ -315,6 +344,7 @@ async function cargarParActivo(key, { preserveView = false, forceReloadMd = true
       showTab(report.tests.length ? 'resumen' : 'detalle');
     }
 
+    await verificarEtiquetasDelInforme();
     syncRunner(true);
   } catch (e) {
     state.report.data = null;

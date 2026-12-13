@@ -93,7 +93,8 @@ export const MD_FORMAT = Object.freeze({
     diagnostico: '6. **Diagnóstico (Detalle por métrica):**',
     ajustes: '7. **Ajustes de gráficos (Parámetros manuales):**',
     etiqueta: '8. **Etiqueta QA (Prioridad):**',
-    observacion: '9. **Observación QA (Comentario):**'
+    observacion: '9. **Observación QA (Comentario):**',
+    etiquetas: '10. **Etiquetas:**'
   }),
   storyDefaultValue: 'Pendiente de definir.',
   acSectionHeader: '## Criterios de Aceptación',

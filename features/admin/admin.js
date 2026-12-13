@@ -118,7 +118,7 @@ export class QaAdmin extends HTMLElement {
   _render() {
     const t = this.theme;
     const piso = Object.keys(CFG.PISO || {});
-    const auto = Array.isArray(CFG.AUTO_NO_APLICA) ? CFG.AUTO_NO_APLICA : [];
+    const etiquetas = Array.isArray(CFG.ETIQUETAS) ? CFG.ETIQUETAS : [];
     const prefs = CFG.REPORT_PREFS || {};
     const refTxt = CFG.REF_MODE === 'promedio' ? 'Promedio' : 'Mediana';
 
@@ -161,17 +161,15 @@ export class QaAdmin extends HTMLElement {
     ));
 
     sections.push(this._section(
-      'Métricas no aplicables',
-      'Cada test puede forzar el resultado contrario en la sección 5 de su caso del .md (con "!" para que aplique).',
-      [
-        ...(auto.length
-          ? auto.map(r => this._row({
-              name: `Regla automática: ${r.id || 'sin id'}`,
-              desc: `${r.motivo || 'No aplica'}. Se activa cuando ${(r.cuando_cero || []).map(label).join(' y ') || '—'} valen 0 en todos los commits exitosos. Afecta a: ${(r.metricas || []).map(label).join(', ') || '—'}.`,
-              kind: 'file'
-            }))
-          : [this._row({ name: 'Sin reglas automáticas', desc: 'AUTO_NO_APLICA está vacío.', kind: 'file' })]),
-      ]
+      'Métricas no aplicables y etiquetas del sistema',
+      'Una métrica queda sin uso por la sección 5 del caso (manual) o por una etiqueta de la sección 10. Para cada etiqueta, la verificación escribe y la aplicación solo lee; "!etiqueta" evita ambas.',
+      etiquetas.length
+        ? etiquetas.map(r => this._row({
+            name: `Etiqueta: ${r.id}`,
+            desc: `Verificación (al cargar o generar un .csv, solo si la etiqueta no está escrita): se escribe cuando ${(r.cuando_cero || []).map(label).join(' y ') || '—'} valen 0 en todas las repeticiones PASSED. Aplicación (solo lee la etiqueta): deja sin uso ${(r.metricas || []).map(label).join(', ') || '—'}${r.motivo ? ` (${r.motivo})` : ''}.`,
+            kind: 'file'
+          }))
+        : [this._row({ name: 'Sin etiquetas del sistema', desc: 'ETIQUETAS está vacío en config.json.', kind: 'file' })]
     ));
 
     sections.push(this._section(

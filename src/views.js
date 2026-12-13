@@ -244,7 +244,8 @@ const DOC_SECTIONS = [
   ['setup', 'Setup'],
   ['pasos', 'Ejecución'],
   ['oraculo', 'Verificación'],
-  ['teardown', 'Teardown']
+  ['teardown', 'Teardown'],
+  ['etiquetas', 'Etiquetas']
 ];
 
 const STORY_SECTIONS = [
@@ -498,12 +499,9 @@ function renderTestScoreBadge(t) {
 function metricCtxSubText(m) {
   if (!m) return '';
   if (m.ignoredAuto) {
-    return m.ignoredReason
-      ? `Inactiva automáticamente (${m.ignoredReason})`
-      : 'Inactiva automáticamente';
+    return `Inactiva por la etiqueta ${m.ignoredTag}${m.ignoredReason ? ` (${m.ignoredReason})` : ''}`;
   }
   if (m.ignored) return 'Inactiva manualmente (.md)';
-  if (m.forcedApply) return 'Activa manualmente (! en .md)';
   return '';
 }
 
@@ -669,7 +667,15 @@ function openMetricsContextMenu(col, clientX, clientY, originalEvt) {
     context: col,
     title: label(col),
     subtitle: metricCtxSubText(freshM),
-    toggles: [{ id: 'aplica', label: '¿Aplica?', checked: !freshM.ignored }],
+    toggles: [{
+      id: 'aplica',
+      label: '¿Aplica?',
+      checked: !freshM.ignored,
+      disabled: Boolean(freshM.ignoredAuto),
+      title: freshM.ignoredAuto
+        ? `Inactiva por la etiqueta ${freshM.ignoredTag}: edita las Etiquetas del test (!${freshM.ignoredTag} la anula)`
+        : ''
+    }],
     actions: [{ id: 'edit-diag', label: '✏️ Editar diagnóstico' }],
     originalEvent: originalEvt
   });
@@ -969,7 +975,7 @@ async function onMetricTableToggle({ rowId: col, toggleId, checked: aplica, acti
   } else if (aplica) {
     texto = m.ignoredAuto ? (m.diag || '') : (m.ignored ? m.ignoredReason : m.diag);
   } else {
-    texto = m.autoCandidate ? '' : (m.ignored ? m.ignoredReason : m.diag);
+    texto = m.ignored ? m.ignoredReason : m.diag;
   }
 
   return actualizarEstadoDiagnostico(col, aplica, texto);
@@ -1140,7 +1146,14 @@ export async function guardarDocCampoEnInforme(campo, rawVal, { name } = {}) {
 
   state.md.dirty = true;
   diagEditCol = null;
-  render();
+  if (campo === 'etiquetas') {
+    aplicarAlcanceMetricas();
+    render();
+    refrescarListaTests(true, true);
+    drawGlobalCharts();
+  } else {
+    render();
+  }
   await guardarMdActualizado();
 }
 

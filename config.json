@@ -2,7 +2,7 @@
   "RUTAS_DEFECTO": {
     "proyecto": "/home/shutuppls/Documentos/001 - Desarrollo/oev-sala-grabacion"
   },
-  "AUTO_NO_APLICA": [
+  "ETIQUETAS": [
     {
       "id": "sin_db",
       "cuando_cero": [
@@ -87,7 +87,7 @@
         "Entrada: CSV de ejecución y .md de la Historia de Usuario (pares x-us-yy), cuya portada y documentación de cada test se anexan al informe.",
         "Los commits conservan el orden cronológico registrado en el CSV (orden de la rama git). Cada test se analiza por separado: no se promedian métricas entre tests.",
         "Valor de una métrica en un commit = mínimo de las repeticiones PASSED para métricas de tiempo (filtrando picos externos del sistema) y mediana para métricas de conteo y memoria. Un commit sin ninguna repetición PASSED no aporta a los puntos de referencia de la salud.",
-        "Métricas no aplicables: cada caso del .md puede declarar en la sección \"5. Métricas (No aplicables)\" las métricas que no tienen sentido para ese test (o forzar que apliquen anteponiendo \"!\"). Además, si en todos los commits exitosos (PASSED) de un test las métricas clave de BD (consultas_db y tiempo_db_total_s) son 0, las métricas de BD se marcan automáticamente como no aplicables hasta que el test realice alguna consulta. Las métricas no aplicables se muestran en gris como \"—\", no generan gráfico y no entran en ningún cálculo de salud, duplicadas ni ranking.",
+        "Métricas no aplicables: cada caso del .md puede declarar en la sección \"5. Métricas (No aplicables)\" las métricas que no tienen sentido para ese test. Además, las etiquetas del sistema escritas en la sección \"10. Etiquetas\" del caso pueden dejar sin uso grupos de métricas: con la etiqueta sin_db se marcan como no aplicables las métricas de BD. Al cargar o generar un .csv, la herramienta verifica solo las etiquetas que no están escritas (ni afirmadas ni negadas con \"!\") y añade sin_db si consultas_db y tiempo_db_total_s valen 0 en todas las repeticiones PASSED. La aplicación solo lee la etiqueta, y escribir \"!sin_db\" evita tanto la verificación como la aplicación. Las métricas no aplicables se muestran en gris como \"—\", no generan gráfico y no entran en ningún cálculo de salud, duplicadas ni ranking.",
         "Diagnóstico: no se genera automáticamente. Es texto escrito por el equipo en la sección \"6. Diagnóstico\" de cada caso del .md (una línea por métrica) y se edita desde la columna Diagnóstico del análisis detallado.",
         "Todas las métricas numéricas del CSV se analizan; menor valor se asume como mejor (tiempos, consultas, memoria)."
       ]

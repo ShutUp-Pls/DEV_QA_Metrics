@@ -156,7 +156,7 @@ export const FALLBACK_CFG = {
   DUP_RISK: 10,
   REF_MODE: 'mediana',
   PISO: {},
-  AUTO_NO_APLICA: [
+  ETIQUETAS: [
     {
       id: 'sin_db',
       cuando_cero: ['consultas_db', 'tiempo_db_total_s'],
@@ -218,7 +218,7 @@ export function setCFG(cfg = {}) {
     REF_MODE: restCfg.REF_MODE === 'promedio' ? 'promedio' : FALLBACK_CFG.REF_MODE,
     SHORT: { ...FALLBACK_CFG.SHORT, ...(restCfg.SHORT || {}) },
     PISO: { ...FALLBACK_CFG.PISO, ...(restCfg.PISO || {}) },
-    AUTO_NO_APLICA: Array.isArray(restCfg.AUTO_NO_APLICA) ? restCfg.AUTO_NO_APLICA : FALLBACK_CFG.AUTO_NO_APLICA,
+    ETIQUETAS: Array.isArray(restCfg.ETIQUETAS) ? restCfg.ETIQUETAS : FALLBACK_CFG.ETIQUETAS,
     METRIC_SECTIONS: Array.isArray(restCfg.METRIC_SECTIONS) && restCfg.METRIC_SECTIONS.length
       ? restCfg.METRIC_SECTIONS
       : FALLBACK_CFG.METRIC_SECTIONS,
