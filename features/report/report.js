@@ -64,10 +64,10 @@ registerFeatureState(FEATURE_NAME, REPORT_INITIAL_STATE);
  * Activar o desactivar un bloque solo decide si se incluye; nunca altera su contenido.
  */
 const REPORT_BLOCKS = Object.freeze([
-  { id: 'info', group: 'intro', label: 'Información general', formats: ['pdf', 'md'], on: true },
+  { id: 'info', group: 'intro', label: 'Información introductoria', formats: ['pdf', 'md'], on: true },
   { id: 'story', group: 'intro', label: 'Historia de usuario', formats: ['pdf', 'md'], on: true },
   { id: 'criteria', group: 'intro', label: 'Criterios de aceptación', formats: ['pdf', 'md'], on: true },
-  { id: 'states', group: 'general', label: 'Resumen de resultados y salud global', formats: ['pdf', 'md'], on: true },
+  { id: 'states', group: 'general', label: 'Información introductoria (salud global y resultados)', formats: ['pdf', 'md'], on: true },
   { id: 'weakest', group: 'general', label: 'Top 10 métricas más débiles', formats: ['pdf', 'md'], on: true },
   { id: 'duplicates', group: 'general', label: 'Consultas duplicadas (top 10)', formats: ['pdf', 'md'], on: true },
   { id: 'descriptions', group: 'general', label: 'Descripciones de implementación (fallos y omitidos)', formats: ['pdf', 'md'], on: true },
@@ -76,7 +76,7 @@ const REPORT_BLOCKS = Object.freeze([
   { id: 'qaObservations', group: 'general', label: 'Observaciones QA (resumen por prioridad)', formats: ['pdf', 'md'], on: true },
   { id: 'heatmap', group: 'general', label: 'Mapa de calor', formats: ['pdf', 'md'], on: true },
   { id: 'methodology', group: 'general', label: 'Metodología', formats: ['pdf', 'md'], on: true },
-  { id: 'testHeader', group: 'test', label: 'Estado, ciclo de vida y commits', formats: ['pdf', 'md'], on: true },
+  { id: 'testHeader', group: 'test', label: 'Información introductoria (estado, criterio y caso)', formats: ['pdf', 'md'], on: true },
   { id: 'testError', group: 'test', label: 'Mensaje de error (tests fallando)', formats: ['pdf', 'md'], on: true },
   { id: 'testMetrics', group: 'test', label: 'Tabla de métricas del último commit', formats: ['pdf', 'md'], on: true },
   { id: 'testDocs', group: 'test', label: 'Documentación funcional', formats: ['pdf', 'md'], on: true },
@@ -339,8 +339,9 @@ function unifyTables(td) {
 }
 
 /**
- * Cuadrícula campo/valor de dos pares por fila (la estética de "Información general").
- * Cada valor es un texto o `{ content, fill }` para una celda coloreada. Devuelve la posición vertical final.
+ * Cuadrícula campo/valor de dos pares por fila (la estética de "Información introductoria").
+ * Cada fila es `[campo, valor, ancho?]`; el valor es un texto o `{ content, fill }` para una celda coloreada.
+ * Con `ancho = true` la fila ocupa todo el ancho de la tabla. Devuelve la posición vertical final.
  */
 function pdfFieldGrid(td, rows, y, W) {
   const wLabel = 46;
@@ -349,8 +350,15 @@ function pdfFieldGrid(td, rows, y, W) {
     ? { content: pdfSafe(String(v.content ?? '')), styles: { fillColor: v.fill, fontStyle: 'bold' } }
     : pdfSafe(String(v ?? '')));
   const body = [];
-  for (let i = 0; i < rows.length; i += 2) {
-    body.push([pdfSafe(rows[i][0]), cell(rows[i][1]), pdfSafe(rows[i + 1]?.[0] || ''), cell(rows[i + 1]?.[1] ?? '')]);
+  for (let i = 0; i < rows.length; i++) {
+    const [k, v, wide] = rows[i];
+    if (wide) {
+      const c = cell(v);
+      body.push([pdfSafe(k), typeof c === 'object' ? { ...c, colSpan: 3 } : { content: c, colSpan: 3 }]);
+      continue;
+    }
+    const next = rows[i + 1] && !rows[i + 1][2] ? rows[++i] : null;
+    body.push([pdfSafe(k), cell(v), pdfSafe(next?.[0] || ''), cell(next?.[1] ?? '')]);
   }
   td.autoTable({
     startY: y, margin: SMALL_MARGIN, theme: 'grid',
@@ -415,6 +423,61 @@ function pdfHeading(td, text, y, size = 12) {
   return y + (size >= 14 ? 6 : 4);
 }
 
+/** Título principal de una hoja del PDF (azul, igual en todas las hojas); devuelve la siguiente posición vertical. */
+function pdfSheetTitle(td, text, y, W) {
+  td.setFont(undefined, 'normal');
+  td.setFontSize(20);
+  td.setTextColor(37, 99, 235);
+  const lines = td.splitTextToSize(pdfSafe(text), W - 16);
+  td.text(lines, 8, y + 4);
+  return y + 13 + (lines.length - 1) * 8;
+}
+
+/** Pares campo/valor de la información introductoria de la hoja general (sin repetir la hoja introductoria). */
+function generalIntroRows(R, S, withTotal = true) {
+  const cntOf = k => String(S.cnt[k] || 0);
+  return [
+    ['Salud global', { content: R.globalEvaluable ? `${R.global}/100` : '-', fill: colorSalud(R.globalEvaluable ? R.global : null) }],
+    ...(withTotal ? [['Tests totales', String(R.tests.length)]] : []),
+    ['Exitosos', cntOf('Exitoso')],
+    ['Fallando', cntOf('Fallando')],
+    ['Omitidos', cntOf('Omitido')],
+    ['Sin ejecuciones', cntOf('Sin ejecuciones')]
+  ];
+}
+
+/** Pares campo/valor de la información introductoria de un test (estado, commits, criterio y caso de prueba). */
+function testIntroRows(R, t, story, dData) {
+  const m = String(t?.name || '').match(/ac(\d+)[-_](\d+[a-z]?)/i);
+  const acNum = m ? Number(m[1]) : null;
+  const ac = acNum ? (story?.acs || []).find(a => Number(a.num) === acNum) || null : null;
+  const caseId = m ? `AC${acNum}-${m[2].toLowerCase()}` : '';
+  const acName = ac && !isPending(ac.name) ? String(ac.name).trim() : '';
+  const acDesc = ac && !isPending(ac.description) ? String(ac.description).trim() : '';
+  const caseDesc = !isPending(dData?.titulo) ? String(dData.titulo).trim() : '';
+  const commitTxt = c => (c?.hash ? `${String(c.hash).slice(0, 7)} (${String(c.fecha || '').slice(0, 19)})` : '-');
+  const lastC = t.xs.length ? R.commits[t.xs.at(-1)] : null;
+  const evaluable = !t.skipping && !t.unexecuted;
+  const acTxt = ac ? `${ac.label || `AC${acNum}`}${acName ? ': ' + acName : ''}` : (acNum ? `AC${acNum}` : '-');
+  return [
+    ['Resultado', resultadoTest(t)],
+    ['Salud', { content: evaluable ? `${t.score}/100` : '-', fill: colorTest(t) }],
+    ['Ciclo de vida', t.fase],
+    ['Commit de solución', commitTxt(t.fixCommit)],
+    ['Última ejecución', commitTxt(lastC)],
+    ['Commits ejecutados', String(t.nCommits)],
+    ['Repeticiones fallidas (última ejecución)', t.unexecuted ? '-' : t.errRatio],
+    ['Caso de prueba', caseId ? `[${caseId}]` : '-'],
+    ['Archivo de implementación', t.filePath || '-', true],
+    ['Criterio de aceptación', acTxt, true],
+    ['Descripción del criterio', acDesc || '-', true],
+    ['Descripción del caso de prueba', caseDesc || '-', true]
+  ];
+}
+
+/** Convierte pares campo/valor (con celdas coloreadas del PDF) a filas de texto para Markdown. */
+const mdRows = rows => rows.map(([k, v]) => [k, v && typeof v === 'object' ? v.content : v]);
+
 async function buildPdf(R, {
   blocks = defaultBlocks(),
   codeByTest = null,
@@ -469,12 +532,10 @@ async function buildPdf(R, {
     const W = td.internal.pageSize.getWidth();
     let y = startY;
 
-    td.setFont(undefined, 'normal');
-    td.setFontSize(20); td.setTextColor(37, 99, 235);
-    td.text('Informe de salud de métricas de ejecución', 8, y + 4); y += 13;
+    y = pdfSheetTitle(td, 'Informe de salud de métricas de ejecución', y, W);
 
     if (showInfo) {
-      y = pdfHeading(td, 'Información general', y, 13);
+      y = pdfHeading(td, 'Información introductoria', y, 13);
       y = pdfFieldGrid(td, infoRows(R, story, testsTxt), y, W) + 8;
     }
 
@@ -554,25 +615,11 @@ async function buildPdf(R, {
     const W = td.internal.pageSize.getWidth();
     let y = startY;
 
-    y = pdfHeading(td, 'Resumen general de los tests', y + 2, 16);
-    td.setFontSize(9); td.setTextColor(90);
-    const subLines = td.splitTextToSize(
-      pdfSafe(`Tests: ${testsTxt} | Commits: ${R.commits.length} | Referencia: ${refLbl(R.refMode)}`),
-      W - 16
-    );
-    td.text(subLines, 8, y); y += subLines.length * 4 + 4;
+    y = pdfSheetTitle(td, 'Resumen general de los tests', y, W);
 
     if (on('states')) {
-      y = pdfHeading(td, 'Resumen de resultados y salud global', y);
-      const cntOf = k => String(S.cnt[k] || 0);
-      y = pdfFieldGrid(td, [
-        ['Salud global', { content: R.globalEvaluable ? `${R.global}/100` : '-', fill: colorSalud(R.globalEvaluable ? R.global : null) }],
-        ['Tests totales', String(R.tests.length)],
-        ['Exitosos', cntOf('Exitoso')],
-        ['Fallando', cntOf('Fallando')],
-        ['Omitidos', cntOf('Omitido')],
-        ['Sin ejecuciones', cntOf('Sin ejecuciones')]
-      ], y, W) + 8;
+      y = pdfHeading(td, 'Información introductoria', y);
+      y = pdfFieldGrid(td, generalIntroRows(R, S, !showInfo), y, W) + 8;
     }
 
     if (on('weakest')) {
@@ -709,15 +756,11 @@ async function buildPdf(R, {
   // === 3) Hoja por test ===
   if (hasTestBlocks) R.tests.forEach(t => addSheet((td, startY, measure) => {
     const W = td.internal.pageSize.getWidth();
-    let y = startY;
-    td.setFont(undefined, 'normal');
-    td.setFontSize(14); td.setTextColor(0); td.text(t.name, 8, y); y += 6;
+    let y = pdfSheetTitle(td, t.name, startY, W);
 
     if (on('testHeader')) {
-      td.setFontSize(9); td.setTextColor(60);
-      const fx = t.fixCommit ? `solucionado en ${sh(t.fixCommit)} (${t.fixCommit.fecha})` : 'sin punto de solución';
-      const saludTxt = (t.skipping || t.unexecuted) ? '' : ` | Salud: ${t.score}/100`;
-      td.text(`Resultado: ${resultadoTest(t)}${saludTxt} | Ciclo: ${t.fase}, ${fx} | Commits: ${t.nCommits}`, 8, y); y += 6;
+      y = pdfHeading(td, 'Información introductoria', y);
+      y = pdfFieldGrid(td, testIntroRows(R, t, story, getDoc(t)), y, W) + 6;
     }
 
     if (on('testError') && t.failing && t.errMsg) {
@@ -892,7 +935,7 @@ async function buildMarkdown(R, {
   // 1) Hoja introductoria
   if (on('info') || storyOn || criteria.length) out.push('# Informe de salud de métricas');
   if (on('info')) {
-    out.push('## Información general', tbl(['Campo', 'Valor'], infoRows(R, story, testsTxt)));
+    out.push('## Información introductoria', tbl(['Campo', 'Valor'], infoRows(R, story, testsTxt)));
   }
   if (storyOn) {
     out.push('## Historia de usuario');
@@ -913,15 +956,7 @@ async function buildMarkdown(R, {
   // 2) Hoja general
   const general = [];
   if (on('states')) {
-    const cntOf = k => String(S.cnt[k] || 0);
-    general.push('### Resumen de resultados y salud global', tbl(['Campo', 'Valor'], [
-      ['Salud global (sin omitidos)', R.globalEvaluable ? `${R.global}/100` : '—'],
-      ['Tests totales', String(R.tests.length)],
-      ['Exitosos', cntOf('Exitoso')],
-      ['Fallando', cntOf('Fallando')],
-      ['Omitidos', cntOf('Omitido')],
-      ['Sin ejecuciones', cntOf('Sin ejecuciones')]
-    ]));
+    general.push('### Información introductoria', tbl(['Campo', 'Valor'], mdRows(generalIntroRows(R, S, !on('info')))));
   }
   if (on('weakest')) general.push('### Top 10 métricas más débiles', S.peores.length ? tbl(
     ['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Diagnóstico'],
@@ -973,11 +1008,7 @@ async function buildMarkdown(R, {
   }
   if (general.length) {
     if (out.length) out.push('---');
-    out.push(
-      '## Resumen general de los tests',
-      `**Tests:** ${testsTxt} | **Commits:** ${R.commits.length} | **Referencia:** ${refLbl(R.refMode)}`,
-      ...general
-    );
+    out.push('## Resumen general de los tests', ...general);
   }
 
   // 3) Hoja por test
@@ -987,7 +1018,9 @@ async function buildMarkdown(R, {
   }
   for (const t of (hasTestBlocks ? R.tests : [])) {
     out.push(`### \`${t.name}\``);
-    if (on('testHeader')) out.push(`**Resultado:** ${resultadoTest(t)}${(t.skipping || t.unexecuted) ? '' : ` | **Salud:** ${t.score}/100`} | **Ciclo:** ${t.fase} | **Commits:** ${t.nCommits}`);
+    if (on('testHeader')) {
+      out.push('#### Información introductoria', tbl(['Campo', 'Valor'], mdRows(testIntroRows(R, t, story, getDoc(t)))));
+    }
     if (on('testError') && t.failing && t.errMsg) out.push(`\`\`\`text\n${t.errMsg}\n\`\`\``);
     if (on('testMetrics')) out.push(tbl(
       ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Diagnóstico'],
@@ -1525,12 +1558,9 @@ export class QaReport extends HTMLElement {
     this._confirmBtn.title = noContent ? 'Activa al menos una sección en las opciones avanzadas' : '';
 
     this._confirmSepBtn.disabled = count < 2 || noContent;
-    this._confirmSepBtn.textContent = count >= 2
-      ? `Descargar ${count} ${meta.label} por separado`
-      : 'Descargar por separado';
     this._confirmSepBtn.title = count < 2
       ? 'Selecciona al menos 2 tests para descargarlos en archivos individuales'
-      : `Genera un archivo ${meta.label} individual por cada uno de los ${count} tests seleccionados`;
+      : `Genera un archivo ${meta.label} individual por cada test seleccionado`;
 
     this._schedulePreview();
   }

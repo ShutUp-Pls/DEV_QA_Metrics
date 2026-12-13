@@ -190,7 +190,6 @@
       "weakest",
       "duplicates",
       "descriptions",
-      "commitHistory",
       "qaObservations",
       "testHeader",
       "testError",
