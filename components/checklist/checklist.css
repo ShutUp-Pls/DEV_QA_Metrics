@@ -207,3 +207,11 @@
 .cl-item.is-dragging { opacity: 0.45; }
 .cl-item.drop-before { box-shadow: inset 0 2px 0 var(--cl-pri, var(--_cl-pri)); }
 .cl-item.drop-after { box-shadow: inset 0 -2px 0 var(--cl-pri, var(--_cl-pri)); }
+.cl-item.drop-left { box-shadow: inset 3px 0 0 var(--cl-pri, var(--_cl-pri)); }
+.cl-item.drop-right { box-shadow: inset -3px 0 0 var(--cl-pri, var(--_cl-pri)); }
+
+/* Elementos que comparten fila (atributo columns) */
+.cl-row { display: flex; flex-shrink: 0; border-bottom: 1px solid var(--cl-item-border, var(--_cl-item-bd)); }
+.cl-row:last-child { border-bottom: 0; }
+.cl-row .cl-item { flex: 1 1 0; min-width: 0; border-bottom: 0; }
+.cl-row .cl-item + .cl-item { border-left: 1px dashed var(--cl-list-border, var(--_cl-list-bd)); }

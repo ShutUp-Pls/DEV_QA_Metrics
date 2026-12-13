@@ -28,6 +28,7 @@ const normalizeItems = (list = []) => (Array.isArray(list) ? list : [])
     strong: Boolean(item.strong),
     searchText: String(item.searchText ?? ''),
     disabled: Boolean(item.disabled),
+    inline: Boolean(item.inline),
     score: item.score && typeof item.score === 'object' ? { ...item.score } : null,
     badges: Array.isArray(item.badges)
       ? item.badges.filter(b => b && b.label != null && String(b.label) !== '')
@@ -48,7 +49,7 @@ const normalizeActions = (list = []) => (Array.isArray(list) ? list : [])
 
 export class QaChecklist extends HTMLElement {
   static get observedAttributes() {
-    return ['theme', 'search-placeholder', 'empty-text', 'no-match-text', 'aria-label', 'disabled', 'hide-search', 'sortable'];
+    return ['theme', 'search-placeholder', 'empty-text', 'no-match-text', 'aria-label', 'disabled', 'hide-search', 'sortable', 'columns'];
   }
 
   constructor() {
@@ -133,7 +134,7 @@ export class QaChecklist extends HTMLElement {
       this._state.hideSearch = this.hasAttribute('hide-search');
       this._syncToolbarVisibility();
     }
-    if (name === 'sortable' && this.isConnected) this._renderList();
+    if ((name === 'sortable' || name === 'columns') && this.isConnected) this._renderList();
   }
 
   /* ── Propiedades reflejadas ── */
@@ -149,6 +150,13 @@ export class QaChecklist extends HTMLElement {
 
   get sortable() { return this.hasAttribute('sortable'); }
   set sortable(flag) { this.toggleAttribute('sortable', Boolean(flag)); }
+
+  /** Máximo de elementos por fila al reordenar (1 = solo vertical). */
+  get columns() { return Math.max(1, Number(this.getAttribute('columns')) || 1); }
+  set columns(n) {
+    if (Number(n) > 1) this.setAttribute('columns', String(n));
+    else this.removeAttribute('columns');
+  }
 
   get query() { return this._state.query; }
   set query(val) { this.setQuery(val); }
@@ -361,8 +369,11 @@ export class QaChecklist extends HTMLElement {
     const theme = this.theme;
     const allDisabled = this.disabled;
     const drag = this._canSort();
+    const gripTitle = this.columns > 1
+      ? 'Arrastra para reordenar; suelta a un lado de otra para ponerlas en columnas'
+      : 'Arrastra para reordenar';
     const gripHtml = drag
-      ? '<span class="cl-grip" aria-hidden="true" title="Arrastra para reordenar">⠿</span>'
+      ? `<span class="cl-grip" aria-hidden="true" title="${gripTitle}">⠿</span>`
       : '';
 
     if (!allItems.length) {
@@ -376,7 +387,7 @@ export class QaChecklist extends HTMLElement {
       return;
     }
 
-    this._listEl.innerHTML = visible.map(item => {
+    const html = visible.map(item => {
       const checked = this._selected.has(item.id);
       const isDisabled = allDisabled || item.disabled;
       const iconHtml = item.icon
@@ -419,6 +430,11 @@ export class QaChecklist extends HTMLElement {
         ${metaHtml}
         ${badgesHtml}
       </label>`;
+    });
+
+    this._listEl.innerHTML = this._toRows(visible).map(row => {
+      const cells = row.map(item => html[visible.indexOf(item)]).join('');
+      return row.length > 1 ? `<div class="cl-row">${cells}</div>` : cells;
     }).join('');
 
     this._listEl.scrollTop = prevScroll;
@@ -447,20 +463,43 @@ export class QaChecklist extends HTMLElement {
     return this.sortable && !this.disabled && !this._state.query.trim();
   }
 
-  _moveItem(fromId, toId, after) {
-    const items = this._state.items;
-    const from = items.findIndex(i => i.id === fromId);
-    if (from < 0 || fromId === toId) return;
-    const [moved] = items.splice(from, 1);
-    const to = items.findIndex(i => i.id === toId);
-    if (to < 0) {
-      items.splice(from, 0, moved);
-      return;
+  /** Agrupa en filas: un elemento `inline` comparte fila con el anterior. */
+  _toRows(items) {
+    const rows = [];
+    for (const item of items) {
+      if (this.columns > 1 && item.inline && rows.length) rows[rows.length - 1].push(item);
+      else rows.push([item]);
     }
-    items.splice(after ? to + 1 : to, 0, moved);
+    return rows;
+  }
+
+  /** `zone`: 'before' | 'after' (otra fila) o 'left' | 'right' (misma fila). */
+  _moveItem(fromId, toId, zone) {
+    const moved = this._state.items.find(i => i.id === fromId);
+    if (!moved || fromId === toId) return;
+    const rows = this._toRows(this._state.items)
+      .map(row => row.filter(i => i !== moved))
+      .filter(row => row.length);
+    const at = rows.findIndex(row => row.some(i => i.id === toId));
+    if (at < 0) return;
+
+    const row = rows[at];
+    const side = zone === 'left' || zone === 'right';
+    if (side && row.length < this.columns) {
+      const idx = row.findIndex(i => i.id === toId);
+      row.splice(zone === 'right' ? idx + 1 : idx, 0, moved);
+    } else {
+      rows.splice(zone === 'after' || zone === 'right' ? at + 1 : at, 0, [moved]);
+    }
+
+    this._state.items = rows.flatMap(r => r.map((item, i) => Object.assign(item, { inline: i > 0 })));
     this._dragId = null;
     this._renderList();
-    this._emit('checklist-reorder', { ids: items.map(i => i.id), movedId: fromId });
+    this._emit('checklist-reorder', {
+      ids: this._state.items.map(i => i.id),
+      inline: this._state.items.filter(i => i.inline).map(i => i.id),
+      movedId: fromId
+    });
   }
 
   _bindInternalEvents() {
@@ -499,16 +538,24 @@ export class QaChecklist extends HTMLElement {
       });
     });
 
+    const dropClasses = ['drop-before', 'drop-after', 'drop-left', 'drop-right'];
     const clearDrop = () => {
       this._listEl
-        .querySelectorAll('.drop-before, .drop-after, .is-dragging')
-        .forEach(el => el.classList.remove('drop-before', 'drop-after', 'is-dragging'));
+        .querySelectorAll('.cl-item')
+        .forEach(el => el.classList.remove(...dropClasses));
     };
     const dropTarget = e => {
       const el = e.target.closest?.('.cl-item[data-cl-id]');
       if (!el || !this._dragId || el.dataset.clId === this._dragId) return null;
       const r = el.getBoundingClientRect();
-      return { el, after: e.clientY > r.top + r.height / 2 };
+      const rx = (e.clientX - r.left) / r.width;
+      const row = el.closest('.cl-row');
+      const full = row && row.children.length >= this.columns
+        && ![...row.children].some(x => x.dataset.clId === this._dragId);
+      if (this.columns > 1 && !full && (rx < 0.25 || rx > 0.75)) {
+        return { el, zone: rx < 0.25 ? 'left' : 'right' };
+      }
+      return { el, zone: e.clientY > r.top + r.height / 2 ? 'after' : 'before' };
     };
 
     this._listEl.addEventListener('dragstart', e => {
@@ -524,20 +571,19 @@ export class QaChecklist extends HTMLElement {
       if (!t) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
-      this._listEl
-        .querySelectorAll('.drop-before, .drop-after')
-        .forEach(x => x.classList.remove('drop-before', 'drop-after'));
-      t.el.classList.add(t.after ? 'drop-after' : 'drop-before');
+      clearDrop();
+      t.el.classList.add(`drop-${t.zone}`);
     });
     this._listEl.addEventListener('drop', e => {
       const t = dropTarget(e);
       if (!t) return;
       e.preventDefault();
-      this._moveItem(this._dragId, t.el.dataset.clId, t.after);
+      this._moveItem(this._dragId, t.el.dataset.clId, t.zone);
     });
     this._listEl.addEventListener('dragend', () => {
       this._dragId = null;
       clearDrop();
+      this._listEl.querySelector('.is-dragging')?.classList.remove('is-dragging');
     });
   }
 }

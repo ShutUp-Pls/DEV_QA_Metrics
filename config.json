@@ -192,7 +192,8 @@
       "testError",
       "testMetrics",
       "testDocs",
-      "testObservations"
+      "testObservations",
+      "testCharts"
     ],
     "order": [
       "info",

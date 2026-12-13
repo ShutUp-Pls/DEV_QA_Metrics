@@ -216,7 +216,42 @@ function buildReportSummary(R) {
  * 2 · Helpers de formato compartidos (PDF y Markdown)
  * ══════════════════════════════════════════════════════════════════════ */
 
+/** Márgenes de las tablas del PDF; `pdfColumns` ajusta `left` y `right` mientras dibuja cada columna. */
 const SMALL_MARGIN = { top: 5, bottom: 5, left: 8, right: 8 };
+const COL_GAP = 5;
+const MAX_COLUMNS = 3;
+
+/** Agrupa en filas las secciones visibles: una sección `inline` comparte fila con la anterior. */
+function layoutRows(ids, inline, shown) {
+  const rows = [];
+  let row = null;
+  for (const id of ids) {
+    if (!row || !inline.has(id)) rows.push(row = []);
+    if (shown[id]) row.push(id);
+  }
+  return rows.filter(r => r.length);
+}
+
+/**
+ * Dibuja las filas de una hoja repartiendo el ancho entre sus secciones.
+ * `draw(id, top, width)` recibe un ancho de página virtual y devuelve dónde terminó.
+ */
+function pdfColumns(rows, pageW, top, draw) {
+  let y = top;
+  try {
+    for (const row of rows) {
+      const cw = (pageW - 16 - COL_GAP * (row.length - 1)) / row.length;
+      y = Math.max(y, ...row.map((id, i) => {
+        SMALL_MARGIN.left = 8 + i * (cw + COL_GAP);
+        SMALL_MARGIN.right = pageW - SMALL_MARGIN.left - cw;
+        return draw(id, y, cw + 16);
+      }));
+    }
+  } finally {
+    SMALL_MARGIN.left = SMALL_MARGIN.right = 8;
+  }
+  return y;
+}
 
 const refLbl = m => (m === 'promedio' ? 'Promedio' : 'Mediana');
 const targetKindLbl = m =>
@@ -410,7 +445,7 @@ function unifyTables(td) {
  * Con `ancho = true` la fila ocupa todo el ancho de la tabla. Devuelve la posición vertical final.
  */
 function pdfFieldGrid(td, rows, y, W) {
-  const wLabel = 46;
+  const wLabel = Math.min(46, (W - 16) * 0.2);
   const wValue = (W - 16) / 2 - wLabel;
   const cell = v => (v && typeof v === 'object'
     ? { content: pdfSafe(String(v.content ?? '')), styles: { fillColor: v.fill, fontStyle: 'bold' } }
@@ -485,7 +520,7 @@ function pdfHeading(td, text, y, size = 12) {
   td.setFont(undefined, 'normal');
   td.setFontSize(size);
   td.setTextColor(0);
-  td.text(pdfSafe(text), 8, y);
+  td.text(pdfSafe(text), SMALL_MARGIN.left, y);
   return y + (size >= 14 ? 6 : 4);
 }
 
@@ -544,6 +579,7 @@ const mdRows = rows => rows.map(([k, v]) => [k, v && typeof v === 'object' ? v.c
 async function buildPdf(R, {
   blocks = defaultBlocks(),
   order = DEFAULT_ORDER,
+  inline = new Set(),
   codeByTest = null,
   fileBase = '',
   story = null,
@@ -592,7 +628,7 @@ async function buildPdf(R, {
 
   // === 1) Hoja introductoria: información general, historia de usuario y criterios de aceptación ===
   if (showInfo || showStory || showCriteria) addSheet((td, startY) => {
-    const W = td.internal.pageSize.getWidth();
+    let W = td.internal.pageSize.getWidth();
     let y = startY;
 
     y = pdfSheetTitle(td, 'Informe de salud de métricas de ejecución', y, W);
@@ -671,8 +707,13 @@ async function buildPdf(R, {
       });
       y = td.lastAutoTable.finalY + 8;
     }
-    for (const id of idsOf(order, 'intro')) parts[id]?.();
-    return y;
+    const shown = { info: showInfo, story: showStory, criteria: showCriteria };
+    return pdfColumns(layoutRows(idsOf(order, 'intro'), inline, shown), W, y, (id, top, width) => {
+      y = top;
+      W = width;
+      parts[id]();
+      return y;
+    });
   });
 
   // === 2) Hoja general: información de todos los tests ===
@@ -680,7 +721,7 @@ async function buildPdf(R, {
     || showCommitHistory || showGlobalCharts || obsList.length > 0 || showHeatmap || showMethod;
 
   if (generalVisible) addSheet((td, startY, measure) => {
-    const W = td.internal.pageSize.getWidth();
+    let W = td.internal.pageSize.getWidth();
     let y = startY;
 
     y = pdfSheetTitle(td, 'Resumen general de los tests', y, W);
@@ -753,14 +794,15 @@ async function buildPdf(R, {
     parts.globalCharts = () => {
       if (!showGlobalCharts) return;
       y = pdfHeading(td, 'Visión gráfica global', y + 2) + 1;
-      const gw = (W - 22) / 2, gh = gw * 340 / 700;
+      const perRow = W - 16 < 200 ? 1 : 2;
+      const gw = (W - 16 - 6 * (perRow - 1)) / perRow, gh = gw * 340 / 700;
       if (!measure) ['salud', 'fallos'].forEach((k, j) => {
         const cv = document.createElement('canvas');
         const spec = { ...globalSpec(k, R), size: { w: 700, h: 340 } };
         const ch = spec.type === 'bar' ? createBarChart(cv, spec) : createLineChart(cv, spec);
-        if (ch) td.addImage(chartToPng(cv, ch), 'PNG', 8 + j * (gw + 6), y, gw, gh);
+        if (ch) td.addImage(chartToPng(cv, ch), 'PNG', SMALL_MARGIN.left + (j % perRow) * (gw + 6), y + Math.floor(j / perRow) * (gh + 3), gw, gh);
       });
-      y += gh + 8;
+      y += Math.ceil(2 / perRow) * (gh + 3) + 5;
     }
 
     parts.qaObservations = () => {
@@ -805,19 +847,33 @@ async function buildPdf(R, {
       if (!showMethod) return;
       y = pdfHeading(td, 'Metodología', y + 2) + 2;
       for (const sec of CFG.METODOLOGIA) {
-        td.setFont(undefined, 'bold'); td.setFontSize(10.5); td.setTextColor(37, 99, 235); td.text(pdfSafe(sec.title), 8, y); y += 5;
+        td.setFont(undefined, 'bold'); td.setFontSize(10.5); td.setTextColor(37, 99, 235); td.text(pdfSafe(sec.title), SMALL_MARGIN.left, y); y += 5;
         td.setFont(undefined, 'normal'); td.setFontSize(9); td.setTextColor(40);
-        for (const s of sec.items) { const L = td.splitTextToSize('- ' + pdfSafe(s), W - 20); td.text(L, 10, y); y += L.length * 4 + 1; }
+        for (const s of sec.items) { const L = td.splitTextToSize('- ' + pdfSafe(s), W - 20); td.text(L, SMALL_MARGIN.left + 2, y); y += L.length * 4 + 1; }
         y += 2;
       }
     }
-    for (const id of idsOf(order, 'general')) parts[id]?.();
-    return y;
+    const shown = {
+      states: on('states'),
+      weakest: on('weakest'),
+      duplicates: on('duplicates'),
+      commitHistory: showCommitHistory,
+      globalCharts: showGlobalCharts,
+      qaObservations: obsList.length > 0,
+      heatmap: showHeatmap,
+      methodology: showMethod
+    };
+    return pdfColumns(layoutRows(idsOf(order, 'general'), inline, shown), W, y, (id, top, width) => {
+      y = top;
+      W = width;
+      parts[id]();
+      return y;
+    });
   });
 
   // === 3) Hoja por test ===
   if (hasTestBlocks) R.tests.forEach(t => addSheet((td, startY, measure) => {
-    const W = td.internal.pageSize.getWidth();
+    let W = td.internal.pageSize.getWidth();
     let y = pdfSheetTitle(td, t.name, startY, W);
 
     const parts = {};
@@ -831,7 +887,7 @@ async function buildPdf(R, {
       if (!(on('testError') && t.errMsg)) return;
       td.setTextColor(185, 28, 28); td.setFont('courier', 'bold'); td.setFontSize(8.5);
       const L = td.splitTextToSize(pdfSafe(t.errMsg), W - 18).slice(0, 6);
-      td.text(L, 10, y); td.setFont('helvetica', 'normal'); td.setTextColor(0); y += L.length * 3.7 + 3;
+      td.text(L, SMALL_MARGIN.left + 2, y); td.setFont('helvetica', 'normal'); td.setTextColor(0); y += L.length * 3.7 + 3;
     }
 
     parts.testMetrics = () => {
@@ -942,7 +998,7 @@ async function buildPdf(R, {
       if (!hist?.rows.length) return;
       y += 2;
       td.setFont(undefined, 'normal');
-      td.setFontSize(10); td.setTextColor(0); td.text('Histórico de métricas por commit', 8, y); y += 3.5;
+      td.setFontSize(10); td.setTextColor(0); td.text('Histórico de métricas por commit', SMALL_MARGIN.left, y); y += 3.5;
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, theme: 'grid',
         styles: { fontSize: 6.8, halign: 'center', cellPadding: 1.4 },
@@ -968,17 +1024,33 @@ async function buildPdf(R, {
       if (!(withTestCharts && metricSpec && !t.unexecuted && t.xs.length)) return;
       const chartCols = R.cols.filter(c => !t.metrics[c].ignored);
       if (chartCols.length) {
-        const gw = (W - 25) / 4, gh = gw * 230 / 400;
+        const perRow = Math.max(1, Math.round((W - 16) / 70));
+        const gw = (W - 16 - 3 * (perRow - 1)) / perRow, gh = gw * 230 / 400;
         if (!measure) chartCols.forEach((c, k) => {
           const cv = document.createElement('canvas');
           const ch = createLineChart(cv, { ...metricSpec(t, c, R), size: { w: 400, h: 230 } });
-          if (ch) td.addImage(chartToPng(cv, ch), 'PNG', 8 + (k % 4) * (gw + 3), y + Math.floor(k / 4) * (gh + 3), gw, gh);
+          if (ch) td.addImage(chartToPng(cv, ch), 'PNG', SMALL_MARGIN.left + (k % perRow) * (gw + 3), y + Math.floor(k / perRow) * (gh + 3), gw, gh);
         });
-        y += Math.ceil(chartCols.length / 4) * (gh + 3) + 4;
+        y += Math.ceil(chartCols.length / perRow) * (gh + 3) + 4;
       }
     }
-    for (const id of idsOf(order, 'test')) parts[id]?.();
-    return y;
+    const shown = {
+      testHeader: on('testHeader'),
+      testError: Boolean(on('testError') && t.errMsg),
+      testMetrics: on('testMetrics'),
+      testDocs: Boolean(dData && (dData.setup || dData.pasos || dData.oraculo || dData.teardown || dData.ajustes)),
+      testObservations: tObs.length > 0,
+      testCode: on('testCode'),
+      testHistory: Boolean(hist?.rows.length),
+      testCharts: Boolean(withTestCharts && metricSpec && !t.unexecuted && t.xs.length
+        && R.cols.some(c => !t.metrics[c].ignored))
+    };
+    return pdfColumns(layoutRows(idsOf(order, 'test'), inline, shown), W, y, (id, top, width) => {
+      y = top;
+      W = width;
+      parts[id]();
+      return y;
+    });
   }));
 
   if (!doc) throw new Error('El contenido seleccionado no genera ninguna sección para este informe.');
@@ -1205,6 +1277,7 @@ export class QaReport extends HTMLElement {
     this._selected = new Set();
     this._blocks = defaultBlocks();
     this._order = [...DEFAULT_ORDER];
+    this._inline = new Set();
     this._advanced = false;
     this._previewTimer = null;
     this._previewSeq = 0;
@@ -1353,7 +1426,7 @@ export class QaReport extends HTMLElement {
         actions: blockActions,
         onChange: ({ selected }) => this._onBlocksChange(s.id, selected),
         onAction: ({ actionId }) => this._onBlocksAction(s.id, actionId),
-        onReorder: ({ ids }) => this._onBlocksReorder(s.id, ids)
+        onReorder: ({ ids, inline }) => this._onBlocksReorder(s.id, ids, inline)
       })
     ]));
 
@@ -1526,6 +1599,8 @@ export class QaReport extends HTMLElement {
         .then(res => {
           const savedOrder = res?.data?.[PREFS_KEY]?.order;
           if (Array.isArray(savedOrder)) this._order = normalizeOrder(savedOrder);
+          const savedInline = res?.data?.[PREFS_KEY]?.inline;
+          if (Array.isArray(savedInline)) this._inline = new Set(savedInline.filter(id => BLOCK_GROUP.has(id)));
           const saved = res?.data?.[PREFS_KEY]?.blocks;
           if (!Array.isArray(saved) || !saved.length) return void (this._modal?.open && this._renderBody());
           const valid = new Set(REPORT_BLOCKS.map(b => b.id));
@@ -1543,12 +1618,15 @@ export class QaReport extends HTMLElement {
   }
 
   /** Guarda en config.json los bloques de contenido del informe recién descargado. */
-  async _savePrefs(blocks, order = this._order) {
+  async _savePrefs(blocks, order = this._order, inline = this._inline) {
     const ids = REPORT_BLOCKS.map(b => b.id).filter(id => blocks.has(id));
     if (!ids.length) return;
     const current = await readConfigJson();
     if (!current.ok) return;
-    const res = await updateConfigJson(cfg => ({ ...cfg, [PREFS_KEY]: { blocks: ids, order: normalizeOrder(order) } }));
+    const res = await updateConfigJson(cfg => ({
+      ...cfg,
+      [PREFS_KEY]: { blocks: ids, order: normalizeOrder(order), inline: [...inline] }
+    }));
     if (!res.ok) console.warn('[report] No se pudieron guardar las preferencias del informe:', res.error);
   }
 
@@ -1688,11 +1766,13 @@ export class QaReport extends HTMLElement {
     for (const group of Object.keys(this._blockLists)) {
       const list = this._orderedBlocks(group);
       const selected = list.filter(b => this._blocks.has(b.id)).map(b => b.id);
+      this._blockLists[group].columns = this._format === 'pdf' ? MAX_COLUMNS : 1;
       this._blockLists[group].setState({
         items: list.map(b => ({
           id: b.id,
           label: b.label,
           title: b.label,
+          inline: this._inline.has(b.id),
           badges: b.formats.length === 1
             ? [{ label: `Solo ${b.formats[0].toUpperCase()}`, tone: 'info', size: 'xs', pill: true }]
             : []
@@ -1716,7 +1796,11 @@ export class QaReport extends HTMLElement {
   }
 
   /** Aplica un reordenamiento de la lista visible ocupando los mismos huecos del orden global. */
-  _onBlocksReorder(group, ids = []) {
+  _onBlocksReorder(group, ids = [], inline = []) {
+    if (this._format === 'pdf') {
+      ids.forEach(id => this._inline.delete(id));
+      inline.forEach(id => this._inline.add(id));
+    }
     const visible = new Set(ids);
     const queue = [...ids];
     this._order = this._order.map(id => (
@@ -1738,6 +1822,7 @@ export class QaReport extends HTMLElement {
     return {
       blocks,
       order: this._order,
+      inline: this._inline,
       fileBase: ctx?.fileBase || '',
       story: ctx?.story || null,
       getDoc: t => this._hooks.getTestDoc?.(t) || null,
@@ -1872,6 +1957,7 @@ export class QaReport extends HTMLElement {
     const format = this._format;
     const blocksSnapshot = new Set(this._blocks);
     const orderSnapshot = [...this._order];
+    const inlineSnapshot = new Set(this._inline);
     const opts = {
       indices,
       blocks: this._effectiveBlocks(format),
@@ -1879,7 +1965,7 @@ export class QaReport extends HTMLElement {
     };
     this._modal.close('confirm');
     this.generate(format, opts).then(ok => {
-      if (ok) this._savePrefs(blocksSnapshot, orderSnapshot);
+      if (ok) this._savePrefs(blocksSnapshot, orderSnapshot, inlineSnapshot);
     });
   }
 
@@ -1926,6 +2012,7 @@ export class QaReport extends HTMLElement {
       } else if (ref === 'advReset') {
         this._blocks = defaultBlocks();
         this._order = [...DEFAULT_ORDER];
+        this._inline.clear();
         this._renderBody();
       }
     });
