@@ -202,19 +202,22 @@
       "states",
       "weakest",
       "duplicates",
+      "qaObservations",
       "commitHistory",
       "globalCharts",
-      "qaObservations",
       "heatmap",
       "methodology",
       "testHeader",
-      "testError",
       "testMetrics",
+      "testError",
       "testDocs",
       "testObservations",
+      "testCharts",
       "testCode",
-      "testHistory",
-      "testCharts"
+      "testHistory"
+    ],
+    "inline": [
+      "testMetrics"
     ]
   }
 }

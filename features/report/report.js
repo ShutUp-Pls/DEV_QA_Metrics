@@ -444,7 +444,7 @@ function unifyTables(td) {
  * Cada fila es `[campo, valor, ancho?]`; el valor es un texto o `{ content, fill }` para una celda coloreada.
  * Con `ancho = true` la fila ocupa todo el ancho de la tabla. Devuelve la posición vertical final.
  */
-function pdfFieldGrid(td, rows, y, W) {
+function pdfFieldGrid(td, rows, y, W, title) {
   const wLabel = Math.min(46, (W - 16) * 0.2);
   const wValue = (W - 16) / 2 - wLabel;
   const cell = v => (v && typeof v === 'object'
@@ -470,10 +470,14 @@ function pdfFieldGrid(td, rows, y, W) {
       2: { cellWidth: wLabel, ...TBL_LABEL },
       3: { cellWidth: wValue }
     },
+    head: [tableTitle(title, 4)],
     body
   });
   return td.lastAutoTable.finalY;
 }
+
+/** Fila de encabezado que identifica una tabla, a todo su ancho. */
+const tableTitle = (title, colSpan) => [{ content: title, colSpan, styles: { halign: 'center' } }];
 
 const isPending = v => !String(v ?? '').trim() || /^pendiente de definir\.?$/i.test(String(v).trim());
 
@@ -557,14 +561,17 @@ function testIntroRows(R, t, story, dData) {
   const note = String(dData?.descripcion || '').trim();
   const commitTxt = c => (c?.hash ? `${String(c.hash).slice(0, 7)} (${String(c.fecha || '').slice(0, 19)})` : '-');
   const lastC = t.xs.length ? R.commits[t.xs.at(-1)] : null;
+  const firstOk = t.ok.indexOf(true);
+  const firstPassC = firstOk >= 0 ? R.commits[t.xs[firstOk]] : null;
   const evaluable = !t.skipping && !t.unexecuted;
   const acTxt = ac ? `${ac.label || `AC${acNum}`}${acName ? ': ' + acName : ''}` : (acNum ? `AC${acNum}` : '-');
   return [
     ['Salud', { content: evaluable ? `${t.score}/100` : '-', fill: colorTest(t) }],
     ['Última ejecución', commitTxt(lastC)],
     ['Commits ejecutados', String(t.nCommits)],
+    ['Primer commit PASSED', commitTxt(firstPassC)],
     ['Repeticiones PASSED (última ejecución)', t.unexecuted ? '-' : (t.passRatios.at(-1) || '-')],
-    ['Caso de prueba', caseId ? `[${caseId}]` : '-', true],
+    ['Caso de prueba', caseId ? `[${caseId}]` : '-'],
     ['Archivo de implementación', t.filePath || '-', true],
     ['Criterio de aceptación', acTxt, true],
     ['Descripción del criterio', acDesc || '-', true],
@@ -637,12 +644,11 @@ async function buildPdf(R, {
 
     parts.info = () => {
       if (!showInfo) return;
-      y = pdfFieldGrid(td, infoRows(R, story, testsTxt), y, W) + 8;
+      y = pdfFieldGrid(td, infoRows(R, story, testsTxt), y, W, 'Información introductoria') + 8;
     };
 
     parts.story = () => {
       if (!showStory) return;
-      y = pdfHeading(td, 'Historia de usuario', y, 13);
       const heading = storyHeading(story);
       const clauses = storyClauses(story).filter(([, v]) => v);
       if (clauses.length) {
@@ -657,12 +663,14 @@ async function buildPdf(R, {
           startY: y, margin: SMALL_MARGIN, theme: 'grid',
           styles: { fontSize: 10, cellPadding: 2.6 },
           columnStyles: { 0: { cellWidth: 28, ...TBL_LABEL } },
+          head: [tableTitle('Historia de usuario', 2)],
           body: [...titleRow, ...clauses.map(([k, v]) => [k, pdfSafe(v)])]
         });
       } else {
         td.autoTable({
-          startY: y, margin: SMALL_MARGIN, theme: 'plain',
+          startY: y, margin: SMALL_MARGIN, theme: 'grid',
           styles: { fontSize: 10, cellPadding: 2, textColor: [50, 50, 50], fontStyle: 'italic' },
+          head: [tableTitle('Historia de usuario', 1)],
           body: [[pdfSafe(storyText)]]
         });
       }
@@ -671,7 +679,6 @@ async function buildPdf(R, {
 
     parts.criteria = () => {
       if (!showCriteria) return;
-      y = pdfHeading(td, 'Criterios de aceptación', y, 13);
 
       // Anchos: Criterio = ancho de su título; Nombre = el doble; el resto, 1/4 descripción y 3/4 casos.
       td.setFont(undefined, 'bold'); td.setFontSize(8.5);
@@ -702,7 +709,7 @@ async function buildPdf(R, {
           2: { cellWidth: wRest / 4 },
           3: { cellWidth: wRest * 3 / 4 }
         },
-        head: [['Criterio', 'Nombre', 'Descripción', 'Casos de prueba']],
+        head: [tableTitle('Criterios de aceptación', 4), ['Criterio', 'Nombre', 'Descripción', 'Casos de prueba']],
         body: critRows
       });
       y = td.lastAutoTable.finalY + 8;
@@ -730,15 +737,14 @@ async function buildPdf(R, {
 
     parts.states = () => {
       if (!on('states')) return;
-      y = pdfFieldGrid(td, generalIntroRows(R, !showInfo), y, W) + 8;
+      y = pdfFieldGrid(td, generalIntroRows(R, !showInfo), y, W, 'Información introductoria') + 8;
     };
 
     parts.weakest = () => {
       if (!on('weakest')) return;
-      y = pdfHeading(td, 'Top 10 métricas más débiles (último commit)', y);
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8 }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid',
-        head: [['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score']],
+        head: [tableTitle('Top 10 métricas más débiles (último commit)', 7), ['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score']],
         body: S.peores.length
           ? S.peores.slice(0, 10).map(p => [
               p.t.name,
@@ -757,10 +763,9 @@ async function buildPdf(R, {
 
     parts.duplicates = () => {
       if (!on('duplicates')) return;
-      y = pdfHeading(td, 'Consultas duplicadas (top 10)', y);
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8 }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid',
-        head: [['#', 'Test', 'Duplicadas', 'Score', 'Máx. hist.']],
+        head: [tableTitle('Consultas duplicadas (top 10)', 5), ['#', 'Test', 'Duplicadas', 'Score', 'Máx. hist.']],
         body: S.dups.length
           ? S.dups.slice(0, 10).map((t, i) => {
               const dm = t.metrics[DUP];
@@ -776,13 +781,12 @@ async function buildPdf(R, {
     parts.commitHistory = () => {
       if (!showCommitHistory) return;
       const gHist = buildGlobalHistoryRows(R);
-      y = pdfHeading(td, 'Evolución de ejecuciones por commit', y);
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, theme: 'grid',
         styles: { fontSize: 7.5, halign: 'center', cellPadding: 1.5 },
         headStyles: { fillColor: [55, 65, 81] },
         columnStyles: { 0: { halign: 'left', font: 'courier' } },
-        head: [['Commit', 'Fecha', 'Ejecutados']],
+        head: [tableTitle('Evolución de ejecuciones por commit', 3), ['Commit', 'Fecha', 'Ejecutados']],
         body: gHist.map(r => [r.hashShort, r.fechaShort, r.n]),
         didParseCell: d => {
           if (d.section === 'body' && d.row.index === gHist.length - 1) d.cell.styles.fontStyle = 'bold';
@@ -807,13 +811,12 @@ async function buildPdf(R, {
 
     parts.qaObservations = () => {
       if (!obsList.length) return;
-      y = pdfHeading(td, 'Observaciones QA', y);
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, theme: 'grid',
         styles: { fontSize: 8, cellPadding: 2, valign: 'middle' },
         headStyles: { fillColor: [55, 65, 81] },
         columnStyles: { 0: { cellWidth: 56, fontSize: 7.2 }, 1: { cellWidth: 24, halign: 'center' } },
-        head: [['Test', 'Prioridad', 'Comentario']],
+        head: [tableTitle('Observaciones QA', 3), ['Test', 'Prioridad', 'Comentario']],
         body: obsList.map(o => [
           o.t.name.replace(/^test_/, ''),
           { content: pdfSafe(o.info.value), fill: o.info.color },
@@ -826,10 +829,9 @@ async function buildPdf(R, {
 
     parts.heatmap = () => {
       if (!showHeatmap) return;
-      y = pdfHeading(td, 'Mapa de calor: salud por test y métrica', y);
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 7, halign: 'center', cellPadding: 1.6 }, headStyles: { fillColor: [55, 65, 81] }, columnStyles: { 0: { halign: 'left', cellWidth: 48 } },
-        head: [['Test', 'Salud', ...R.cols.map(label)]],
+        head: [tableTitle('Mapa de calor: salud por test y métrica', R.cols.length + 2), ['Test', 'Salud', ...R.cols.map(label)]],
         body: R.tests.map(t => [
           { content: t.name.replace(/^test_/, '') },
           { content: (t.skipping || t.unexecuted) ? '-' : t.score, fill: colorTest(t) },
@@ -880,7 +882,7 @@ async function buildPdf(R, {
 
     parts.testHeader = () => {
       if (!on('testHeader')) return;
-      y = pdfFieldGrid(td, testIntroRows(R, t, story, getDoc(t)), y, W) + 6;
+      y = pdfFieldGrid(td, testIntroRows(R, t, story, getDoc(t)), y, W, 'Información introductoria') + 6;
     };
 
     parts.testError = () => {
@@ -894,7 +896,7 @@ async function buildPdf(R, {
       if (!on('testMetrics')) return;
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 8, cellPadding: 1.8 }, headStyles: { fillColor: [55, 65, 81], halign: 'center' },
-        head: [['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score']],
+        head: [tableTitle('Métricas del último commit', 9), ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score']],
         body: R.cols.map(c => {
           const m = t.metrics[c];
           const hide = metricaOculta(t, m);
@@ -963,7 +965,7 @@ async function buildPdf(R, {
         styles: { fontSize: 8.5, cellPadding: 2 },
         headStyles: { fillColor: [55, 65, 81] },
         columnStyles: { 0: { cellWidth: 28, halign: 'center' } },
-        head: [['Prioridad', 'Observación QA']],
+        head: [tableTitle('Observaciones QA', 2), ['Prioridad', 'Observación QA']],
         body: tObs.map(o => {
           const info = prioridadQaInfo(o.priority);
           return [{ content: pdfSafe(info.value), fill: info.color }, pdfSafe(o.comment) || '-'];
@@ -996,15 +998,12 @@ async function buildPdf(R, {
     const hist = on('testHistory') ? buildTestHistoryData(R, t) : null;
     parts.testHistory = () => {
       if (!hist?.rows.length) return;
-      y += 2;
-      td.setFont(undefined, 'normal');
-      td.setFontSize(10); td.setTextColor(0); td.text('Histórico de métricas por commit', SMALL_MARGIN.left, y); y += 3.5;
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, theme: 'grid',
         styles: { fontSize: 6.8, halign: 'center', cellPadding: 1.4 },
         headStyles: { fillColor: [55, 65, 81], halign: 'center' },
         columnStyles: { 0: { halign: 'left', font: 'courier' } },
-        head: [['Commit', 'Fecha', 'PASSED', ...hist.cols.map(label)]],
+        head: [tableTitle('Histórico de métricas por commit', hist.cols.length + 3), ['Commit', 'Fecha', 'PASSED', ...hist.cols.map(label)]],
         body: hist.rows.map(r => [
           r.hashShort,
           r.fechaShort,

@@ -1107,7 +1107,7 @@ function mkChart(cv, cfg, size, onPointClick, rawOpts = {}) {
   if (!size && rawOpts.panZoom) rawPanZoomOpts.set(cv, rawOpts.panZoom);
   else rawPanZoomOpts.delete(cv);
   const prevFontSize = ChartCtor.defaults.font.size;
-  ChartCtor.defaults.font.size = size ? 10 : 12;
+  ChartCtor.defaults.font.size = size ? 14 : 12;
   if (size) { cv.width = size.w; cv.height = size.h; }
   cfg.plugins = [bgPlugin, metricBandsPlugin, lastFailPlugin, dragLinesPlugin, panZoomPlugin];
   cfg.options = {
@@ -1210,7 +1210,7 @@ function renderLineOnCanvas(canvas, cfg = {}) {
           display: Boolean(subtitle),
           text: subtitle,
           color: subtitleColor,
-          font: { size: size ? 8.5 : 10, weight: 'normal' },
+          font: { size: size ? 12 : 10, weight: 'normal' },
           padding: { bottom: 4 }
         }
       },
