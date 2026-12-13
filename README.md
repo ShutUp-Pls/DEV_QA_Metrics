@@ -49,6 +49,7 @@ Toda pieza reutilizable vive autocontenida en su propia carpeta (`components/<no
 - **`features/runner/`** (`<qa-runner>` / `createRunner()`): orquestación de `pytest_history_oev.sh` y `recover_pytest_history.sh`, su configuración propia (`config.json`), selectores de tests/commits, vista previa CLI y terminal SSE con sus temas integrados en `./runner.css`.
 - **`features/workspace/`** (`<qa-workspace>` / `createWorkspace()`): espacio de trabajo dividido del test que integra la ficha (`<qa-sheet>`), el editor de documentación Markdown (`<qa-editor>`), el switch flotante Ficha/Editor `.md` (`<qa-switch>`), el botón y modal de Etiqueta y observación QA (persistidas por `src/` en los campos `Etiqueta QA` y `Observación QA` del caso de prueba en el `.md`; la etiqueta "Omitido" añade `@pytest.mark.skip` al test), el divisor ajustable y el editor de código Python (`<qa-editor>`), junto con la resolución, localización y persistencia de archivos `.py`/`.md`.
 - **`features/report/`** (`<qa-report>` / `createReport()`): única fuente de verdad del alcance, formato y descarga de informes: diálogo de selección de tests (`<qa-modal>` + `<qa-checklist>`), opciones (gráficos, código, informes por separado), catálogo de bloques activables (sin alterar su contenido) con una vista de contenido que muestra una vista previa en vivo del PDF o Markdown (máx. 3 tests), acotado del informe, generación PDF (jsPDF + autoTable) y Markdown, nombres de archivo y descarga, con sus temas integrados en `./report.css`. Recibe los datos del dominio mediante hooks (`getContext`, `getTestDoc`, `getTestObservations`, `chartSpecs`, `collectCode`).
+- **`features/admin/`** (`<qa-admin>` / `createAdmin()`): panel de administración con los parámetros, reglas y conclusiones propios de la herramienta que no viven en el `.csv`, el `.md` ni el `.py` (ciclo de vida, umbral de fallo, tope de salud, pisos de ruido, límites de duplicadas, reglas de "no aplica", etiquetas QA y omisión automática). Edita en `config.json` los parámetros numéricos y notifica con `admin-config-change`; sus temas integrados están en `./admin.css`.
 - **`features/index.js`**: único punto de salida autorizado hacia `src/`.
 
 ---
@@ -95,8 +96,9 @@ features/project-route/project-route.js
 features/runner/runner.js             → ../common.js, ../interactions.js, ../../components/index.js (+ ./runner.css, ./config.json)
 features/workspace/workspace.js       → ../common.js, ../interactions.js, ../../components/index.js (+ ./workspace.css)
 features/report/report.js             → ../common.js, ../interactions.js, ../../components/index.js (+ ./report.css)
+features/admin/admin.js               → ../common.js, ../../components/index.js (+ ./admin.css)
 features/index.js                     → ./common.js, ./interactions.js, ./project-route/project-route.js,
-                                        ./runner/runner.js, ./workspace/workspace.js, ./report/report.js
+                                        ./runner/runner.js, ./workspace/workspace.js, ./report/report.js, ./admin/admin.js
 
 ## 5. Reglas inviolables
 

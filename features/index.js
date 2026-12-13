@@ -96,3 +96,4 @@ export {
   verifyTestStepsInPython
 } from './workspace/workspace.js';
 export { createReport, getReportState } from './report/report.js';
+export { createAdmin } from './admin/admin.js';

@@ -40,6 +40,7 @@ import {
   ensureCsvIntegrity,
   createRunner,
   createReport,
+  createAdmin,
   ensurePermission,
   QA_OBS_COLUMN,
   QA_ETIQUETA_OMITIDO,
@@ -57,6 +58,7 @@ let topTabsCtrl = null;
 let projectRouteCtrl = null;
 let runnerCtrl = null;
 let refModeSwitch = null;
+let adminCtrl = null;
 
 function setTopTestsTabEnabled(enabled) {
   topTabsCtrl?.setTabDisabled('tests', !enabled, { fallback: true, silent: true });
@@ -84,7 +86,7 @@ function parseCsvAsync(csvText) {
  * Devuelve la cantidad de tests marcados.
  */
 async function omitirTestsFallidosAutomaticamente(R = state.report.data) {
-  if (!R || !state.md.raw || state.md.dirty || !isProjectRouteConnected()) return 0;
+  if (!R || !CFG.OMITIR_AUTO || !state.md.raw || state.md.dirty || !isProjectRouteConnected()) return 0;
 
   const candidatos = R.tests.filter(t =>
     !t.unexecuted
@@ -1336,7 +1338,20 @@ function bindEvents() {
     theme: 'light',
     stableSize: true
   });
+  topTabsCtrl.addEventListener('tab-change', ({ detail }) => {
+    // El panel de administración es más alto: solo las otras pestañas mantienen altura constante
+    topTabsCtrl.stableSize = detail.value !== 'admin';
+    if (detail.value === 'admin') adminCtrl?.refresh();
+  });
   initDetailTabs();
+
+  // Feature: panel de administración (<qa-admin>)
+  adminCtrl = createAdmin('adminPanel', {
+    theme: 'light',
+    onConfigChange: () => {
+      if (state.pairs.activeKey) actualizarDatosSinReiniciar();
+    }
+  });
 
   // Feature: ruta del proyecto (<qa-project-route>)
   projectRouteCtrl = createProjectRoute('projectRoute', {

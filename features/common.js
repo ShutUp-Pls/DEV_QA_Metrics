@@ -156,6 +156,9 @@ export const FALLBACK_CFG = {
   DUP_OK: 2,
   DUP_RISK: 10,
   REF_MODE: 'mediana',
+  FALLO_UMBRAL: 0.5,
+  TOPE_SALUD_FALLANDO: 39,
+  OMITIR_AUTO: true,
   PISO: {},
   AUTO_NO_APLICA: [
     {
@@ -217,6 +220,13 @@ export function setCFG(cfg = {}) {
     ...FALLBACK_CFG,
     ...restCfg,
     REF_MODE: restCfg.REF_MODE === 'promedio' ? 'promedio' : FALLBACK_CFG.REF_MODE,
+    FALLO_UMBRAL: typeof restCfg.FALLO_UMBRAL === 'number' && restCfg.FALLO_UMBRAL >= 0 && restCfg.FALLO_UMBRAL < 1
+      ? restCfg.FALLO_UMBRAL
+      : FALLBACK_CFG.FALLO_UMBRAL,
+    TOPE_SALUD_FALLANDO: typeof restCfg.TOPE_SALUD_FALLANDO === 'number' && restCfg.TOPE_SALUD_FALLANDO >= 0 && restCfg.TOPE_SALUD_FALLANDO <= 100
+      ? restCfg.TOPE_SALUD_FALLANDO
+      : FALLBACK_CFG.TOPE_SALUD_FALLANDO,
+    OMITIR_AUTO: restCfg.OMITIR_AUTO !== false,
     EXCLUDED_COLS: Array.isArray(restCfg.EXCLUDED_COLS) ? restCfg.EXCLUDED_COLS : FALLBACK_CFG.EXCLUDED_COLS,
     SHORT: { ...FALLBACK_CFG.SHORT, ...(restCfg.SHORT || {}) },
     PISO: { ...FALLBACK_CFG.PISO, ...(restCfg.PISO || {}) },
@@ -312,6 +322,24 @@ export const metricaOculta = (t, m) => Boolean(m.ignored || t.unexecuted || (t.s
 /** Resultado del test en el último commit (desenlace de pytest, no una etiqueta de salud). */
 export const resultadoTest = t =>
   t?.unexecuted ? 'Sin ejecuciones' : t?.skipping ? 'Omitido' : t?.failing ? 'Fallando' : 'Exitoso';
+
+/** Ciclo de vida que la herramienta deduce del historial de cada test (se documenta en el panel de administración). */
+export const CICLO_VIDA = Object.freeze([
+  Object.freeze({ value: 'Nunca falló', regla: 'Ningún commit fallido: todo su historial cuenta como "después" del punto de solución.' }),
+  Object.freeze({ value: 'Sin resolver', regla: 'Falló y nunca volvió a pasar: todo su historial cuenta como "antes".' }),
+  Object.freeze({ value: 'Resuelto', regla: 'Falló y después pasó. El punto de solución es el primer commit PASSED posterior a un fallo.' }),
+  Object.freeze({ value: 'Regresión (volvió a fallar)', regla: 'Ya había pasado tras fallar y el último commit vuelve a fallar.' }),
+  Object.freeze({ value: 'Omitido', regla: 'En el último commit la mayoría de las repeticiones fue SKIPPED. Los commits omitidos no cuentan como fallo ni como solución.' }),
+  Object.freeze({ value: 'Sin ejecuciones', regla: 'Existe en el .md o el .py pero no tiene filas en el .csv.' })
+]);
+
+/** Resultado del test en el último commit (desenlace de pytest). */
+export const RESULTADOS_TEST = Object.freeze([
+  Object.freeze({ value: 'Exitoso', regla: 'El último commit no falla ni se omite.' }),
+  Object.freeze({ value: 'Fallando', regla: 'En el último commit falló más del umbral de repeticiones. Limita la salud del test.' }),
+  Object.freeze({ value: 'Omitido', regla: 'En el último commit se omitió más del umbral de repeticiones. No entra en la salud global.' }),
+  Object.freeze({ value: 'Sin ejecuciones', regla: 'Sin filas en el .csv. Se muestra en gris y no entra en ningún cálculo.' })
+]);
 
 /** Color de fondo para celdas sin salud evaluable (omitidos, sin ejecuciones, no aplica). */
 export const COLOR_SIN_DATOS = Object.freeze(scoreColor(null));

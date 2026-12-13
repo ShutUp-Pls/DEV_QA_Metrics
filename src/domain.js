@@ -369,8 +369,8 @@ export function analyze(rows, refMode = state.ui.refMode) {
   for (const name of [...bt.keys()].sort()) {
     const ent = [...bt.get(name).values()].sort((a, b) => a.i - b.i).map(e => {
       const failCount = e.reps.filter(isFail).length, skipCount = e.reps.filter(isSkip).length;
-      const failed = failCount / e.reps.length > 0.5;
-      const skipped = skipCount / e.reps.length > 0.5;
+      const failed = failCount / e.reps.length > CFG.FALLO_UMBRAL;
+      const skipped = skipCount / e.reps.length > CFG.FALLO_UMBRAL;
       const passReps = (!failed && !skipped) ? e.reps.filter(r => !isFail(r) && !isSkip(r)) : [];
       const sampleReps = passReps.length ? passReps : e.reps;
       const vals = Object.fromEntries(cols.map(c => {
@@ -924,7 +924,7 @@ export function aplicarAlcanceMetricas(R = state.report.data) {
     }
     const sc = R.cols.filter(c => !ABSOLUTE.has(c) && !ign.has(c));
     let score = sc.length ? Math.round(sc.reduce((s, c) => s + t.metrics[c].score, 0) / sc.length) : 100;
-    if (t.failing) score = Math.min(score, 39);
+    if (t.failing) score = Math.min(score, CFG.TOPE_SALUD_FALLANDO);
     t.score = score;
     t.dup = (!ign.has(DUP) && t.metrics[DUP]?.v) || 0;
   }
