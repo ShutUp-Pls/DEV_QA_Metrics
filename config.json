@@ -19,6 +19,12 @@
         "consultas_duplicadas"
       ],
       "motivo": "Sin acceso a la BD"
+    },
+    {
+      "id": "sin_passed",
+      "cuando_sin_passed": true,
+      "excluye_test": true,
+      "motivo": "Sin ninguna ejecución PASSED"
     }
   ],
   "METRIC_SECTIONS": [
@@ -88,6 +94,7 @@
         "Los commits conservan el orden cronológico registrado en el CSV (orden de la rama git). Cada test se analiza por separado: no se promedian métricas entre tests.",
         "Valor de una métrica en un commit = mínimo de las repeticiones PASSED para métricas de tiempo (filtrando picos externos del sistema) y mediana para métricas de conteo y memoria. Un commit sin ninguna repetición PASSED no aporta a los puntos de referencia de la salud.",
         "Métricas no aplicables: se definen con las etiquetas del sistema escritas en la sección \"8. Etiquetas\" de cada caso del .md: con la etiqueta sin_db se marcan como no aplicables las métricas de BD. Al cargar o generar un .csv, la herramienta verifica solo las etiquetas que no están escritas (ni afirmadas ni negadas con \"!\") y añade sin_db si consultas_db y tiempo_db_total_s valen 0 en todas las repeticiones PASSED. La aplicación solo lee la etiqueta, y escribir \"!sin_db\" evita tanto la verificación como la aplicación. Las métricas no aplicables se muestran en gris como \"—\", no generan gráfico y no entran en ningún cálculo de salud, duplicadas ni ranking.",
+        "Tests sin ninguna ejecución exitosa: la etiqueta sin_passed se añade cuando el test no tiene ninguna repetición PASSED en todo su historial, y lo excluye de la salud global, los rankings y el informe. Escribir \"!sin_passed\" evita tanto la verificación como la aplicación.",
         "Todas las métricas numéricas del CSV se analizan; menor valor se asume como mejor (tiempos, consultas, memoria)."
       ]
     },

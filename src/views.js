@@ -90,7 +90,7 @@ function testOptionMeta(t) {
   return {
     label: t.name,
     score: {
-      value: (t.skipping || t.unexecuted) ? null : t.score,
+      value: (t.skipping || t.unexecuted || t.excluded) ? null : t.score,
       label: testScoreLabel(t, { withDenominator: true }),
       title: 'Salud del test en el último commit'
     }
@@ -154,6 +154,7 @@ export function heatmapTableSpec(R = state.report.data) {
       });
     }
     if (hasDoc) badges.push({ text: 'Docs', tone: 'neutral' });
+    if (t.excluded) badges.push({ text: 'Excluido', tone: 'neutral', title: t.excluded });
     if (t.absent && !t.unexecuted) {
       badges.push({
         text: 'Ausente',
@@ -203,7 +204,7 @@ export function heatmapTableSpec(R = state.report.data) {
       },
       fixedCells: [
         {
-          text: (t.skipping || t.unexecuted) ? '—' : String(t.score),
+          text: (t.skipping || t.unexecuted || t.excluded) ? '—' : String(t.score),
           bold: true,
           bg: rgb(colorTest(t))
         }
@@ -476,10 +477,12 @@ function renderTestScoreBadge(t) {
     el.classList.add('hidden');
     return;
   }
-  el.value = (test.skipping || test.unexecuted) ? null : test.score;
+  el.value = (test.skipping || test.unexecuted || test.excluded) ? null : test.score;
   el.label = test.unexecuted
     ? 'Sin ejecuciones'
-    : test.skipping
+    : test.excluded
+      ? 'Excluido'
+      : test.skipping
       ? 'Omitido'
       : `Salud: ${test.score}/100`;
   el.title = 'Puntuación del test en el último commit';
@@ -1305,11 +1308,12 @@ export function globalChartSpec(kind, report = state.report.data) {
   const R = report;
 
   if (kind === 'salud') {
+    const tests = R.tests.filter(t => !t.excluded);
     return {
       type: 'bar',
-      labels: R.tests.map(t => t.name.replace(/^test_/, '')),
-      values: R.tests.map(t => t.skipping ? 0 : t.score),
-      colors: R.tests.map(t => rgb(colorTest(t, { solid: true }))),
+      labels: tests.map(t => t.name.replace(/^test_/, '')),
+      values: tests.map(t => t.skipping ? 0 : t.score),
+      colors: tests.map(t => rgb(colorTest(t, { solid: true }))),
       title: 'Salud por test (0-100) en el último commit',
       horizontal: true,
       min: 0,
@@ -1368,7 +1372,7 @@ export function drawTestMetricCharts() {
     $('grafTestName').textContent = '—';
     return;
   }
-  $('grafTestName').textContent = `${t.name} (${(t.skipping || t.unexecuted) ? '—' : t.score})`;
+  $('grafTestName').textContent = `${t.name} (${(t.skipping || t.unexecuted || t.excluded) ? '—' : t.score})`;
   if (detailTabsCtrl && detailTabsCtrl.value !== 'graficos') return;
   if (!window.Chart) return;
 

@@ -170,6 +170,12 @@ export const FALLBACK_CFG = {
         'consultas_duplicadas'
       ],
       motivo: 'Sin acceso a la BD'
+    },
+    {
+      id: 'sin_passed',
+      cuando_sin_passed: true,
+      excluye_test: true,
+      motivo: 'Sin ninguna ejecución PASSED'
     }
   ],
   METRIC_SECTIONS: [
@@ -320,9 +326,9 @@ export function colorSalud(score, { solid = false } = {}) {
   return scoreColor(score, { min: 0, max: 100, solid });
 }
 
-/** Color de la salud de un test (gris si está omitido o sin ejecuciones). */
+/** Color de la salud de un test (gris si está omitido, excluido o sin ejecuciones). */
 export const colorTest = (t, opts) =>
-  colorSalud(t && !t.skipping && !t.unexecuted ? t.score : null, opts);
+  colorSalud(t && !t.skipping && !t.unexecuted && !t.excluded ? t.score : null, opts);
 
 /** Color de la salud de una métrica de un test (gris si está oculta). */
 export const colorMetrica = (t, m, opts) =>

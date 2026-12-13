@@ -164,11 +164,19 @@ export class QaAdmin extends HTMLElement {
       'Métricas no aplicables y etiquetas del sistema',
       'Una métrica queda sin uso por una etiqueta de la sección 8 del caso. Para cada etiqueta, la verificación escribe y la aplicación solo lee; "!etiqueta" evita ambas.',
       etiquetas.length
-        ? etiquetas.map(r => this._row({
-            name: `Etiqueta: ${r.id}`,
-            desc: `Verificación (al cargar o generar un .csv, solo si la etiqueta no está escrita): se escribe cuando ${(r.cuando_cero || []).map(label).join(' y ') || '—'} valen 0 en todas las repeticiones PASSED. Aplicación (solo lee la etiqueta): deja sin uso ${(r.metricas || []).map(label).join(', ') || '—'}${r.motivo ? ` (${r.motivo})` : ''}.`,
-            kind: 'file'
-          }))
+        ? etiquetas.map(r => {
+            const cuando = r.cuando_sin_passed
+              ? 'el test no tiene ninguna repetición PASSED en todo su historial'
+              : `${(r.cuando_cero || []).map(label).join(' y ') || '—'} valen 0 en todas las repeticiones PASSED`;
+            const efecto = r.excluye_test
+              ? 'excluye el test de la salud global, los rankings y el informe'
+              : `deja sin uso ${(r.metricas || []).map(label).join(', ') || '—'}`;
+            return this._row({
+              name: `Etiqueta: ${r.id}`,
+              desc: `Verificación (al cargar o generar un .csv, solo si la etiqueta no está escrita): se escribe cuando ${cuando}. Aplicación (solo lee la etiqueta): ${efecto}${r.motivo ? ` (${r.motivo})` : ''}.`,
+              kind: 'file'
+            });
+          })
         : [this._row({ name: 'Sin etiquetas del sistema', desc: 'ETIQUETAS está vacío en config.json.', kind: 'file' })]
     ));
 

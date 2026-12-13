@@ -1473,7 +1473,7 @@ function describirTests(R = state.report.data) {
     return {
       name: item.name,
       score: {
-        value: (item.skipping || item.unexecuted) ? null : item.score,
+        value: (item.skipping || item.unexecuted || item.excluded) ? null : item.score,
         label: testScoreLabel(item, { withDenominator: true }),
         title: 'Salud del test en el último commit'
       },
@@ -1517,10 +1517,17 @@ function syncRunner(resetPairDefaults = false) {
 /** Datos de dominio que la aplicación entrega a la feature report al abrir el diálogo de descarga. */
 function reportContext() {
   const R = state.report.data;
+  const actual = (state.ui.tab === 'detalle' && state.ui.testIdx >= 0) ? R?.tests?.[state.ui.testIdx] : null;
+  const incluidos = R?.tests?.filter(t => !t.excluded) || [];
+  const report = R && {
+    ...R,
+    tests: incluidos,
+    perCommit: R.commits.map((_, i) => ({ n: incluidos.filter(t => t.xs.includes(i)).length }))
+  };
   return {
-    report: R,
-    tests: describirTests(R),
-    currentIndex: (state.ui.tab === 'detalle' && state.ui.testIdx >= 0) ? state.ui.testIdx : -1,
+    report,
+    tests: describirTests(report),
+    currentIndex: incluidos.indexOf(actual),
     fileBase: state.pairs.activeKey || 'metricas',
     story: {
       title: state.md.usTitle,
