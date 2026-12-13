@@ -19,12 +19,14 @@ export {
   estadoDe,
   isSkip,
   isPass,
-  isFail
+  isFail,
+  metricaOculta
 } from './common.js';
 export {
   PROJECT_ROUTE_INITIAL_STATE,
   RUNNER_INITIAL_STATE,
   WORKSPACE_INITIAL_STATE,
+  REPORT_INITIAL_STATE,
   registerFeatureState,
   getFeatureState,
   setFeatureState,
@@ -84,3 +86,4 @@ export {
   ensurePythonTestsIntegrity,
   verifyTestStepsInPython
 } from './workspace/workspace.js';
+export { createReport, getReportState } from './report/report.js';

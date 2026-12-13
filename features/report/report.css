@@ -1,0 +1,113 @@
+/* features/report/report.css — <qa-report> (default / light / dark) */
+
+:host {
+  display: contents;
+  --_rp-sec: #444;
+  --_rp-mut: #666;
+  --_rp-bd: #ccc;
+  --_rp-pri: #555;
+  --_rp-adv-bg: #fafafa;
+  --_rp-adv-bd: #999;
+}
+:host([theme="light"]) {
+  --_rp-sec: var(--sec, #4b5563);
+  --_rp-mut: var(--mut, #6b7280);
+  --_rp-bd: var(--bd, #e5e7eb);
+  --_rp-pri: var(--pri, #2563eb);
+  --_rp-adv-bg: #f8fafc;
+  --_rp-adv-bd: #cbd5e1;
+}
+:host([theme="dark"]) {
+  --_rp-sec: #cbd5e1;
+  --_rp-mut: #9ca3af;
+  --_rp-bd: #334155;
+  --_rp-pri: #3b82f6;
+  --_rp-adv-bg: #202024;
+  --_rp-adv-bd: #475569;
+}
+
+* { box-sizing: border-box; }
+.hidden { display: none !important; }
+
+.rp-lbl {
+  font-size: .82rem;
+  font-weight: 600;
+  color: var(--rp-sec, var(--_rp-sec));
+}
+.rp-checklist {
+  --cl-gap: .55rem;
+  --cl-list-max-h: 280px;
+  --cl-item-pad: .46rem .65rem;
+  --cl-search-pad: .4rem .6rem;
+}
+.rp-opts {
+  display: flex;
+  flex-direction: column;
+  gap: .45rem;
+  padding-top: .45rem;
+  border-top: 1px dashed var(--rp-border, var(--_rp-bd));
+}
+.rp-chk {
+  font-size: .88rem;
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  cursor: pointer;
+}
+.rp-chk input {
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--rp-pri, var(--_rp-pri));
+}
+.rp-count {
+  font-size: .78rem;
+  color: var(--rp-muted, var(--_rp-mut));
+  font-weight: 600;
+}
+.rp-row {
+  display: flex;
+  gap: .45rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+/* Opciones avanzadas: bloques de contenido del informe */
+.rp-adv-toggle {
+  align-self: flex-start;
+  --btn-pad: .2rem .45rem;
+  --btn-font-size: .76rem;
+}
+.rp-adv {
+  display: flex;
+  flex-direction: column;
+  gap: .45rem;
+  padding: .6rem .7rem;
+  border: 1px dashed var(--rp-adv-border, var(--_rp-adv-bd));
+  border-radius: .45rem;
+  background: var(--rp-adv-bg, var(--_rp-adv-bg));
+}
+.rp-adv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+.rp-adv-title {
+  font-size: .8rem;
+  font-weight: 700;
+  color: var(--rp-sec, var(--_rp-sec));
+}
+.rp-adv-sub {
+  margin-top: .15rem;
+  font-size: .72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .03em;
+  color: var(--rp-muted, var(--_rp-mut));
+}
+.rp-block-list {
+  --cl-gap: .35rem;
+  --cl-list-max-h: 220px;
+  --cl-item-pad: .34rem .6rem;
+  --cl-mono: inherit;
+}

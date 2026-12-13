@@ -85,31 +85,6 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
   qa-editor.code-editor,qa-editor.pane-md-editor{flex:none;height:68vh;max-height:75vh}
 }
 
-/* === CONTENIDO DEL MODAL DE EXPORTACIÓN (ALCANCE DEL INFORME) === */
-.exp-lbl {
-  font-size: .82rem;
-  font-weight: 600;
-  color: var(--sec);
-}
-.exp-checklist {
-  --cl-gap: .55rem;
-  --cl-list-max-h: 280px;
-  --cl-item-pad: .46rem .65rem;
-  --cl-search-pad: .4rem .6rem;
-}
-.exp-opts {
-  display: flex;
-  flex-direction: column;
-  gap: .45rem;
-  padding-top: .45rem;
-  border-top: 1px dashed var(--bd);
-}
-.exp-count {
-  font-size: .78rem;
-  color: var(--mut);
-  font-weight: 600;
-}
-
 /* === CONTENIDO DE MODALES DE FORMULARIO (AÑADIR TEST / CREAR HISTORIA) === */
 .add-form {
   display: flex;

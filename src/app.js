@@ -1,7 +1,7 @@
 // En src/app.js — bloque de imports y variables de módulo completo
 import {
   state, analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
-  filtrarInformePorTests, mdInfoDe, paresValidos, inferUsMarker, testStatusIcon,
+  mdInfoDe, paresValidos, inferUsMarker, testStatusIcon,
   testScoreLabel, testNeedsAttention, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
   unregisterAcFromRegistry, acNumDeTest, acNumDeDoc, aplicarAlcanceMetricas,
@@ -11,10 +11,11 @@ import {
 import {
   render, showTab, onTabShow, initDetailTabs, resetDetalleUiState,
   refrescarListaTests, seleccionarTest, drawGlobalCharts,
-  destroyAllCharts, openExportDialog, openAddTestDialog, openCreateStoryDialog,
+  destroyAllCharts, closeMetricsMenu, openAddTestDialog, openCreateStoryDialog,
   sincronizarVistaDesdeMd, guardarMdActualizado, notificarMdGuardado,
   guardarDocCampoEnInforme, anadirCriterioEnInforme,
-  guardarNotaEnInforme, renderCodeReportPanel
+  guardarNotaEnInforme, renderCodeReportPanel,
+  metricChartSpec, globalChartSpec
 } from './views.js';
 import {
   initWorkspace, resetWorkspace, flushWorkspaceMdSync,
@@ -24,7 +25,6 @@ import {
   asegurarIntegridadPy, detectarEliminacionesEnPy, restaurarEliminacionesCanceladasEnPy,
   writePyContentToDisk
 } from './workspace.js';
-import { buildPDF, buildMarkdown } from './export.js';
 import {
   $, rgb, createSegmentedSwitch, createSelector, createTabs, showToast
 } from '../components/index.js';
@@ -38,6 +38,7 @@ import {
   resolveProjectRoute,
   ensureCsvIntegrity,
   createRunner,
+  createReport,
   ensurePermission
 } from '../features/index.js';
 
@@ -1314,67 +1315,22 @@ function bindEvents() {
     }
   });
 
-  // Exportación: menú previo de selección y opción 1 a 1
-  const esperarDescarga = () => new Promise(resolve => setTimeout(resolve, 150));
-
-  const runExport = (format, btnId, idleLabel, builder, { defer = false } = {}) => {
-    const btn = $(btnId);
-    const fmtUpper = format.toUpperCase();
-
-    btn.addEventListener('click', () => {
-      if (!state.report.data) return;
+  // Feature: alcance, formato y descarga de informes (<qa-report>)
+  createReport('reportExport', {
+    theme: 'light',
+    triggers: { pdf: 'btnPdf', md: 'btnMd' },
+    getContext: () => reportContext(),
+    getTestDoc: t => mdInfoDe(t)?.data || null,
+    chartSpecs: { metric: metricChartSpec, global: globalChartSpec },
+    collectCode: tests => collectTestsCode(tests),
+    onBeforeOpen: () => {
       flushWorkspaceMdSync();
-
-      openExportDialog(format, ({ mode, indices, includeCharts, includeCode, separateReports }) => {
-        const R = state.report.data;
-        if (separateReports && !indices?.length) {
-          return showToast('Selecciona al menos un test para exportar.', 'warn');
-        }
-        const scopedAll = separateReports ? null : filtrarInformePorTests(R, indices, mode);
-        if (!separateReports && !scopedAll) {
-          return showToast('Selecciona al menos un test para exportar.', 'warn');
-        }
-
-        btn.disabled = true;
-        btn.textContent = separateReports
-          ? `Generando ${fmtUpper} (1/${indices.length})...`
-          : `Generando ${fmtUpper}...`;
-
-        const exec = async () => {
-          try {
-            if (separateReports) {
-              const selectedTests = indices.map(i => R.tests[i]).filter(Boolean);
-              const codeByTest = includeCode ? await collectTestsCode(selectedTests) : null;
-              for (let k = 0; k < indices.length; k++) {
-                btn.textContent = `Generando ${fmtUpper} (${k + 1}/${indices.length})...`;
-                const scoped = filtrarInformePorTests(R, [indices[k]], 'multi');
-                if (!scoped) continue;
-                await builder(scoped, { includeCharts, includeCode, codeByTest });
-                if (k < indices.length - 1) await esperarDescarga();
-              }
-              if (indices.length > 1) {
-                showToast(`✔ ${indices.length} informes ${fmtUpper} descargados por separado.`, 'ok');
-              }
-            } else {
-              const codeByTest = includeCode ? await collectTestsCode(scopedAll.tests) : null;
-              await builder(scopedAll, { includeCharts, includeCode, codeByTest });
-            }
-          } catch (x) {
-            $('err').textContent = `Error ${fmtUpper}: ${x.message}`;
-          } finally {
-            btn.disabled = false;
-            btn.textContent = idleLabel;
-          }
-        };
-
-        if (defer) setTimeout(exec, 30);
-        else exec();
-      });
-    });
-  };
-
-  runExport('pdf', 'btnPdf', 'Descargar informe PDF', buildPDF, { defer: true });
-  runExport('md', 'btnMd', 'Descargar informe MD', buildMarkdown);
+      closeMetricsMenu();
+    },
+    onError: msg => {
+      $('err').textContent = msg;
+    }
+  });
 
   // Selector unificado de vista / test con navegación, alta y baja (<qa-selector>)
   createSelector('testSelector', {
@@ -1407,6 +1363,23 @@ function bindEvents() {
  * 5 · Contexto de la feature runner
  * ══════════════════════════════════════════════════════════════════════ */
 
+/** Descriptores de cada test del informe que consumen los selectores de las features runner y report. */
+function describirTests(R = state.report.data) {
+  return R?.tests?.map(item => {
+    const md = mdInfoDe(item);
+    return {
+      name: item.name,
+      scoreText: testScoreLabel(item, { withDenominator: true }),
+      estado: item.estado,
+      bg: rgb(CFG.COLOR[item.estado]),
+      icon: testStatusIcon(item),
+      failing: item.failing,
+      attention: testNeedsAttention(item),
+      searchExtra: `${md?.labelId || ''} ${md?.data?.titulo || ''}`.trim()
+    };
+  }) || [];
+}
+
 /**
  * Datos de dominio que la aplicación entrega a la feature runner.
  * La ruta del repositorio (`repo`) se sincroniza automáticamente mediante la
@@ -1421,19 +1394,7 @@ function runnerContext() {
     ? t.xs.map(i => R.commits[i]?.hash).filter(Boolean)
     : [];
 
-  const tests = R?.tests?.map(item => {
-    const md = mdInfoDe(item);
-    return {
-      name: item.name,
-      scoreText: testScoreLabel(item, { withDenominator: true }),
-      estado: item.estado,
-      bg: rgb(CFG.COLOR[item.estado]),
-      icon: testStatusIcon(item),
-      failing: item.failing,
-      attention: testNeedsAttention(item),
-      searchExtra: `${md?.labelId || ''} ${md?.data?.titulo || ''}`.trim()
-    };
-  }) || [];
+  const tests = describirTests(R);
 
   return {
     tab: (state.ui.tab === 'detalle' && t) ? 'detalle' : 'resumen',
@@ -1449,6 +1410,18 @@ function runnerContext() {
 /** Re-sincroniza la consola con el estado actual de la aplicación. */
 function syncRunner(resetPairDefaults = false) {
   runnerCtrl?.updateContext(runnerContext(), { resetPairDefaults });
+}
+
+/** Datos de dominio que la aplicación entrega a la feature report al abrir el diálogo de descarga. */
+function reportContext() {
+  const R = state.report.data;
+  return {
+    report: R,
+    tests: describirTests(R),
+    currentIndex: state.ui.testIdx,
+    fileBase: state.pairs.activeKey || 'metricas',
+    story: { title: state.md.usTitle, text: state.md.usStory }
+  };
 }
 
 /* ══════════════════════════════════════════════════════════════════════

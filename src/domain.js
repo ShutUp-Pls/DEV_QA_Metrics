@@ -7,8 +7,7 @@
 //   src/domain.js    ──► components/index.js (utilidades puras), features/index.js (config/constantes QA)
 //   src/workspace.js ──► src/domain.js
 //   src/views.js     ──► src/{domain,workspace}.js
-//   src/export.js    ──► src/{domain,views}.js
-//   src/app.js       ──► src/{domain,workspace,views,export}.js
+//   src/app.js       ──► src/{domain,workspace,views}.js
 
 import {
   median, mean, clamp, approxEq, escapeRegExp, fmt
@@ -936,95 +935,6 @@ export function aplicarAlcanceMetricas(R = state.report.data) {
   R.global = evaluados.length ? Math.round(evaluados.reduce((s, t) => s + t.score, 0) / evaluados.length) : 0;
   R.estadoGlobal = evaluados.length ? estadoDe(R.global) : 'Sin ejecuciones';
   R.dupTests = R.tests.filter(t => !t.unexecuted && t.dup > (t.metrics[DUP]?.ok ?? CFG.DUP_OK)).length;
-}
-
-/**
- * Construye un informe acotado a un subconjunto de tests bajo exactamente la misma
- * lógica de agregación que el informe completo, sin mutar `R`.
- */
-export function filtrarInformePorTests(R, indices = null, mode = 'all') {
-  if (!R) return null;
-  if (mode === 'all' || !Array.isArray(indices)) {
-    return {
-      ...R,
-      scope: {
-        mode: 'all',
-        totalTests: R.tests.length,
-        selectedCount: R.tests.length,
-        testName: ''
-      }
-    };
-  }
-
-  const validIdx = [...new Set(indices)]
-    .filter(i => Number.isInteger(i) && i >= 0 && i < R.tests.length)
-    .sort((a, b) => a - b);
-
-  const tests = validIdx.map(i => R.tests[i]);
-  if (!tests.length) return null;
-
-  const evaluados = tests.filter(t => !t.skipping && !t.unexecuted);
-  const global = evaluados.length
-    ? Math.round(evaluados.reduce((s, t) => s + t.score, 0) / evaluados.length)
-    : 0;
-  const estadoGlobal = evaluados.length
-    ? estadoDe(global)
-    : (tests.every(t => t.unexecuted) ? 'Sin ejecuciones' : 'Test omitido');
-  const dupTests = tests.filter(t => !t.unexecuted && t.dup > (t.metrics[DUP]?.ok ?? CFG.DUP_OK)).length;
-  const perCommit = R.commits.map((_, i) => {
-    let n = 0, f = 0, s = 0;
-    tests.forEach(t => {
-      const k = t.xs.indexOf(i);
-      if (k >= 0) {
-        n++;
-        if (t.states[k] === 'fail') f++;
-        else if (t.states[k] === 'skip') s++;
-      }
-    });
-    return { n, f, s };
-  });
-
-  const effMode = tests.length === 1
-    ? 'single'
-    : tests.length === R.tests.length
-      ? 'all'
-      : 'multi';
-
-  return {
-    ...R,
-    tests,
-    global,
-    estadoGlobal,
-    failing: tests.filter(t => t.failing).length,
-    skipping: tests.filter(t => t.skipping && !t.unexecuted).length,
-    dupTests,
-    perCommit,
-    scope: {
-      mode: effMode,
-      totalTests: R.tests.length,
-      selectedCount: tests.length,
-      testName: tests.length === 1 ? tests[0].name : ''
-    }
-  };
-}
-
-/** ¿La métrica se muestra en gris? (test sin ejecuciones, omitido o métrica no aplicable). */
-export const metricaOculta = (t, m) => Boolean(m.ignored || t.unexecuted || (t.skipping && !m.abs));
-
-/** Datos agregados que consumen los informes (PDF y Markdown). */
-export function buildSummaryData(R) {
-  const cnt = {};
-  R.tests.forEach(t => { cnt[t.estado] = (cnt[t.estado] || 0) + 1; });
-  const peores = [];
-  R.tests.filter(t => !t.skipping && !t.unexecuted).forEach(t =>
-    R.cols.filter(c => !ABSOLUTE.has(c) && !t.metrics[c].ignored).forEach(c => peores.push({ t, c, m: t.metrics[c] }))
-  );
-  peores.sort((a, b) => a.m.score - b.m.score);
-  const dups = R.tests.filter(t => !t.unexecuted && t.dup > 0).sort((a, b) => b.dup - a.dup);
-  const descs = R.tests
-    .filter(t => descDe(t) && (t.failing || t.skipping))
-    .sort((a, b) => Number(b.failing) - Number(a.failing) || a.name.localeCompare(b.name));
-  return { cnt, peores, dups, descs };
 }
 
 /* ══════════════════════════════════════════════════════════════════════

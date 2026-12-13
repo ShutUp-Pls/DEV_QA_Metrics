@@ -51,10 +51,18 @@ export const WORKSPACE_INITIAL_STATE = Object.freeze({
   status: 'idle'
 });
 
+export const REPORT_INITIAL_STATE = Object.freeze({
+  open: false,
+  format: 'pdf',
+  generating: false,
+  status: 'idle'
+});
+
 const states = new Map([
   ['projectRoute', { ...PROJECT_ROUTE_INITIAL_STATE }],
   ['runner', { ...RUNNER_INITIAL_STATE }],
-  ['workspace', { ...WORKSPACE_INITIAL_STATE }]
+  ['workspace', { ...WORKSPACE_INITIAL_STATE }],
+  ['report', { ...REPORT_INITIAL_STATE }]
 ]);
 const controllers = new Map();
 const interactions = new Map();
@@ -302,5 +310,13 @@ defineInteraction({
   },
   effect: ({ sourceState, targetController }) => {
     targetController?.setActivePyRoute?.(getProjectRouteActivePy(sourceState));
+  }
+});
+
+onProjectRouteAvailability('report', {
+  id: 'projectRoute:availability->report',
+  runOnBind: false,
+  onUnloaded: ({ targetController }) => {
+    targetController?.close?.();
   }
 });

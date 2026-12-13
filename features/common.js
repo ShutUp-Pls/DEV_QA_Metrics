@@ -327,3 +327,6 @@ export const estadoDe = s => (s >= 80 ? 'Saludable' : s >= 60 ? 'Aceptable' : s 
 export const isSkip = r => String(r?.resultado_final || '').trim().toUpperCase() === 'SKIPPED';
 export const isPass = r => String(r?.resultado_final || '').trim().toUpperCase() === 'PASSED';
 export const isFail = r => !isSkip(r) && !isPass(r);
+
+/** ¿La métrica se muestra en gris? (test sin ejecuciones, omitido o métrica no aplicable). */
+export const metricaOculta = (t, m) => Boolean(m.ignored || t.unexecuted || (t.skipping && !m.abs));

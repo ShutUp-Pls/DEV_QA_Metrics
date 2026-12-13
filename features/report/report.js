@@ -1,0 +1,1321 @@
+// features/report/report.js — FEATURE: alcance, formato y descarga de informes (<qa-report>).
+// Compone <qa-modal> + <qa-checklist> + <qa-button> y genera los informes PDF (jsPDF + autoTable) y Markdown.
+//
+// Reglas:
+//   · Bebe solo de ../common.js, ../interactions.js y ../../components/index.js.
+//   · Nunca importa de src/, de features/index.js ni de otras features.
+//   · Única fuente de verdad del formato y la descarga de informes: los datos del dominio
+//     llegan mediante hooks (getContext, getTestDoc, chartSpecs, collectCode).
+//   · Administra el estado global `report` en ../interactions.js.
+
+import { CFG, label, DUP, ABSOLUTE, estadoDe, metricaOculta } from '../common.js';
+import {
+  REPORT_INITIAL_STATE,
+  registerFeatureState,
+  getFeatureState,
+  setFeatureState,
+  bindFeatureController,
+  unbindFeatureController
+} from '../interactions.js';
+import {
+  $,
+  fmt,
+  createStyleManager,
+  setupFactory,
+  getThemeAttr,
+  setThemeAttr,
+  createModal,
+  createChecklist,
+  showToast,
+  descargarBlob,
+  createLineChart,
+  createBarChart,
+  chartToPng
+} from '../../components/index.js';
+
+const TAG_NAME = 'qa-report';
+const FEATURE_NAME = 'report';
+const CSS_URL = new URL('./report.css', import.meta.url).href;
+const DOWNLOAD_GAP_MS = 150;
+const controllers = new WeakMap();
+
+const FORMATS = Object.freeze({
+  pdf: Object.freeze({ label: 'PDF', heading: 'Descargar informe PDF', idle: 'Descargar informe PDF', defer: true }),
+  md: Object.freeze({ label: 'MD', heading: 'Descargar informe Markdown', idle: 'Descargar informe MD', defer: false })
+});
+
+registerFeatureState(FEATURE_NAME, REPORT_INITIAL_STATE);
+
+/**
+ * Catálogo de bloques de contenido del informe (única fuente de verdad de lo que puede activarse).
+ *   · group: 'general' (secciones del informe) | 'test' (contenido de cada test).
+ *   · formats: formatos que soportan el bloque.
+ *   · on: activado por defecto.
+ * Activar o desactivar un bloque solo decide si se incluye; nunca altera su contenido.
+ */
+const REPORT_BLOCKS = Object.freeze([
+  { id: 'story', group: 'general', label: 'Portada de la Historia de Usuario', formats: ['pdf', 'md'], on: true },
+  { id: 'header', group: 'general', label: 'Encabezado (commit, fecha, commits, tests y referencia)', formats: ['pdf', 'md'], on: true },
+  { id: 'states', group: 'general', label: 'Resumen de estados y salud global', formats: ['pdf', 'md'], on: true },
+  { id: 'weakest', group: 'general', label: 'Top 10 métricas más débiles', formats: ['pdf', 'md'], on: true },
+  { id: 'duplicates', group: 'general', label: 'Consultas duplicadas (top 10)', formats: ['pdf', 'md'], on: true },
+  { id: 'descriptions', group: 'general', label: 'Descripciones de implementación (fallos y omitidos)', formats: ['pdf', 'md'], on: true },
+  { id: 'commitHistory', group: 'general', label: 'Evolución de ejecuciones por commit', formats: ['pdf', 'md'], on: true },
+  { id: 'globalCharts', group: 'general', label: 'Visión gráfica global', formats: ['pdf'], on: false },
+  { id: 'heatmap', group: 'general', label: 'Mapa de calor', formats: ['pdf', 'md'], on: true },
+  { id: 'methodology', group: 'general', label: 'Metodología', formats: ['pdf', 'md'], on: true },
+  { id: 'testHeader', group: 'test', label: 'Estado, ciclo de vida y commits', formats: ['pdf', 'md'], on: true },
+  { id: 'testError', group: 'test', label: 'Mensaje de error (tests fallando)', formats: ['pdf', 'md'], on: true },
+  { id: 'testMetrics', group: 'test', label: 'Tabla de métricas del último commit', formats: ['pdf', 'md'], on: true },
+  { id: 'testDocs', group: 'test', label: 'Documentación funcional', formats: ['pdf', 'md'], on: true },
+  { id: 'testNote', group: 'test', label: 'Nota (.md)', formats: ['pdf', 'md'], on: true },
+  { id: 'testCode', group: 'test', label: 'Código del test', formats: ['pdf', 'md'], on: false },
+  { id: 'testHistory', group: 'test', label: 'Histórico de métricas por commit', formats: ['pdf', 'md'], on: true },
+  { id: 'testCharts', group: 'test', label: 'Gráficos de evolución por métrica', formats: ['pdf'], on: false }
+]);
+
+const TEST_BLOCK_IDS = REPORT_BLOCKS.filter(b => b.group === 'test').map(b => b.id);
+const CHART_BLOCK_IDS = ['globalCharts', 'testCharts'];
+const defaultBlocks = () => new Set(REPORT_BLOCKS.filter(b => b.on).map(b => b.id));
+const blocksFor = (format, group = null) =>
+  REPORT_BLOCKS.filter(b => b.formats.includes(format) && (!group || b.group === group));
+
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 1 · Alcance y agregación del informe
+ * ══════════════════════════════════════════════════════════════════════ */
+
+/**
+ * Construye un informe acotado a un subconjunto de tests bajo exactamente la misma
+ * lógica de agregación que el informe completo, sin mutar `R`.
+ */
+function scopeReport(R, indices = null, mode = 'all') {
+  if (!R) return null;
+  if (mode === 'all' || !Array.isArray(indices)) {
+    return {
+      ...R,
+      scope: {
+        mode: 'all',
+        totalTests: R.tests.length,
+        selectedCount: R.tests.length,
+        testName: ''
+      }
+    };
+  }
+
+  const validIdx = [...new Set(indices)]
+    .filter(i => Number.isInteger(i) && i >= 0 && i < R.tests.length)
+    .sort((a, b) => a - b);
+
+  const tests = validIdx.map(i => R.tests[i]);
+  if (!tests.length) return null;
+
+  const evaluados = tests.filter(t => !t.skipping && !t.unexecuted);
+  const global = evaluados.length
+    ? Math.round(evaluados.reduce((s, t) => s + t.score, 0) / evaluados.length)
+    : 0;
+  const estadoGlobal = evaluados.length
+    ? estadoDe(global)
+    : (tests.every(t => t.unexecuted) ? 'Sin ejecuciones' : 'Test omitido');
+  const dupTests = tests.filter(t => !t.unexecuted && t.dup > (t.metrics[DUP]?.ok ?? CFG.DUP_OK)).length;
+  const perCommit = R.commits.map((_, i) => {
+    let n = 0, f = 0, s = 0;
+    tests.forEach(t => {
+      const k = t.xs.indexOf(i);
+      if (k >= 0) {
+        n++;
+        if (t.states[k] === 'fail') f++;
+        else if (t.states[k] === 'skip') s++;
+      }
+    });
+    return { n, f, s };
+  });
+
+  const effMode = tests.length === 1
+    ? 'single'
+    : tests.length === R.tests.length
+      ? 'all'
+      : 'multi';
+
+  return {
+    ...R,
+    tests,
+    global,
+    estadoGlobal,
+    failing: tests.filter(t => t.failing).length,
+    skipping: tests.filter(t => t.skipping && !t.unexecuted).length,
+    dupTests,
+    perCommit,
+    scope: {
+      mode: effMode,
+      totalTests: R.tests.length,
+      selectedCount: tests.length,
+      testName: tests.length === 1 ? tests[0].name : ''
+    }
+  };
+}
+
+/** Datos agregados que consumen los informes (PDF y Markdown). */
+function buildReportSummary(R, descOf) {
+  const cnt = {};
+  R.tests.forEach(t => { cnt[t.estado] = (cnt[t.estado] || 0) + 1; });
+  const peores = [];
+  R.tests.filter(t => !t.skipping && !t.unexecuted).forEach(t =>
+    R.cols.filter(c => !ABSOLUTE.has(c) && !t.metrics[c].ignored).forEach(c => peores.push({ t, c, m: t.metrics[c] }))
+  );
+  peores.sort((a, b) => a.m.score - b.m.score);
+  const dups = R.tests.filter(t => !t.unexecuted && t.dup > 0).sort((a, b) => b.dup - a.dup);
+  const descs = R.tests
+    .filter(t => descOf(t) && (t.failing || t.skipping))
+    .sort((a, b) => Number(b.failing) - Number(a.failing) || a.name.localeCompare(b.name));
+  return { cnt, peores, dups, descs };
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 2 · Helpers de formato compartidos (PDF y Markdown)
+ * ══════════════════════════════════════════════════════════════════════ */
+
+const SMALL_MARGIN = { top: 5, bottom: 5, left: 8, right: 8 };
+
+/** Diagnóstico de una métrica tal como se escribió en el .md (el estado "No aplica" ya va en su columna). */
+const diagTxt = m => (m.ignored ? m.ignoredReason : m.diag) || '-';
+
+const refLbl = m => (m === 'promedio' ? 'Promedio' : 'Mediana');
+const targetKindLbl = m =>
+  m.abs ? 'Absoluta'
+  : m.targetKind === 'manual' ? 'Manual'
+  : m.targetKind === 'min_especial' ? 'Mín. especial'
+  : m.targetKind === 'promedio' ? 'Promedio'
+  : m.targetKind === 'mediana' ? 'Mediana'
+  : '-';
+
+/** Aplica el color de estado a la celda de una tabla del PDF. */
+const colorCell = d => { const c = CFG.COLOR[d.cell.raw?.estado]; if (c) d.cell.styles.fillColor = c; };
+
+function pdfSafe(s) {
+  if (s == null) return '';
+  return String(s).normalize('NFC').replace(/\*\*|__|`/g, '')
+    .replace(/[^\x00-\x7F\xA0-\xFF]|\t|\r/g, ch => CFG.PDF_MAP[ch] ?? '')
+    .replace(/ {2,}/g, ' ').trim();
+}
+
+function pdfSafeCode(s) {
+  if (s == null) return '';
+  return String(s)
+    .normalize('NFC')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\t/g, '    ')
+    .replace(/[^\x00-\x7F\xA0-\xFF]/g, ch => CFG.PDF_MAP[ch] ?? '');
+}
+
+function mdCodeBlock(code, lang = 'python') {
+  const clean = String(code ?? '').replace(/\r\n?/g, '\n');
+  const runs = clean.match(/`+/g) || [];
+  const maxLen = runs.reduce((m, r) => Math.max(m, r.length), 2);
+  const fence = '`'.repeat(Math.max(3, maxLen + 1));
+  return `${fence}${lang}\n${clean}\n${fence}`;
+}
+
+function scopeLabel(R) {
+  const sc = R.scope;
+  if (!sc || sc.mode === 'all') return '';
+  if (sc.mode === 'single') return `1/${sc.totalTests} · ${sc.testName}`;
+  return `${sc.selectedCount}/${sc.totalTests} seleccionados`;
+}
+
+function exportFileName(R, ext, fileBase = '') {
+  const base = fileBase || 'metricas';
+  const sh = R.last?.hash ? R.last.hash.slice(0, 7) : 'sin_commits';
+  const sc = R.scope;
+  if (!sc || sc.mode === 'all') return `informe_${base}_${sh}.${ext}`;
+  if (sc.mode === 'single') {
+    const slug = String(sc.testName || 'test')
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 60);
+    return `informe_${base}_${slug || 'test'}_${sh}.${ext}`;
+  }
+  return `informe_${base}_${sc.selectedCount}tests_${sh}.${ext}`;
+}
+
+const histStateMeta = s =>
+  s === 'fail' ? { text: 'Fallo', estado: 'Test fallando' }
+  : s === 'skip' ? { text: 'Omitido', estado: 'Test omitido' }
+  : { text: 'OK', estado: 'Saludable' };
+
+/** Datos tabulares de evolución por commit para un test (excluye métricas no aplicables). */
+function buildTestHistoryData(R, t) {
+  const cols = R.cols.filter(c => !t.metrics[c].ignored);
+  const rows = t.xs.map((ci, k) => {
+    const cObj = R.commits[ci] || { hash: '', fecha: '' };
+    const st = t.states[k];
+    const stMeta = histStateMeta(st);
+    const hashShort = String(cObj.hash || '').slice(0, 7) + (t.fixK === k ? ' (fix)' : '');
+    const fechaShort = String(cObj.fecha || '').slice(0, 10);
+    const vals = cols.map(c => {
+      const m = t.metrics[c];
+      if (st === 'skip' && !m.abs) return null;
+      return m.vals[k];
+    });
+    return { hashShort, fechaShort, st, stMeta, vals };
+  });
+  return { cols, rows };
+}
+
+/** Datos tabulares de evolución global por commit (equivalente tabular del gráfico global). */
+function buildGlobalHistoryRows(R) {
+  return R.commits.map((c, i) => {
+    const p = R.perCommit[i] || { n: 0, f: 0, s: 0 };
+    const ok = Math.max(0, p.n - p.f - p.s);
+    return {
+      hashShort: String(c.hash || '').slice(0, 7),
+      fechaShort: String(c.fecha || '').slice(0, 10),
+      n: p.n,
+      ok,
+      f: p.f,
+      s: p.s
+    };
+  });
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 3 · Generadores de informe (PDF y Markdown)
+ * ══════════════════════════════════════════════════════════════════════ */
+
+async function buildPdf(R, {
+  blocks = defaultBlocks(),
+  codeByTest = null,
+  fileBase = '',
+  story = null,
+  getDoc = () => null,
+  chartSpecs = null
+} = {}) {
+  const jsPDF = window.jspdf?.jsPDF;
+  if (!jsPDF) throw new Error('jsPDF no está disponible.');
+
+  const A4_W = 297, A4_H = 210, sh = c => c.hash.slice(0, 7);
+  const on = id => blocks.has(id);
+  const withGlobalCharts = Boolean(on('globalCharts') && window.Chart);
+  const withTestCharts = Boolean(on('testCharts') && window.Chart);
+  const hasTestBlocks = TEST_BLOCK_IDS.some(on);
+  const metricSpec = typeof chartSpecs?.metric === 'function' ? chartSpecs.metric : null;
+  const globalSpec = typeof chartSpecs?.global === 'function' ? chartSpecs.global : null;
+  const descOf = t => String(getDoc(t)?.descripcion || '');
+  const storyText = String(story?.text || '');
+  const S = buildReportSummary(R, descOf);
+  const scLbl = scopeLabel(R);
+  const testsTxt = scLbl ? `${R.tests.length} (${scLbl})` : `${R.tests.length}`;
+  let doc = null;
+
+  function addFitted(renderFn, isCover = false) {
+    const scratch = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [A4_W, 5000] });
+    const pageH = Math.max(isCover ? 60 : A4_H, Math.ceil(renderFn(scratch, 14, true)) + 20);
+    const orient = A4_W > pageH ? 'landscape' : 'portrait';
+    doc ? doc.addPage([A4_W, pageH], orient) : (doc = new jsPDF({ orientation: orient, unit: 'mm', format: [A4_W, pageH] }));
+    renderFn(doc, 14, false);
+  }
+
+  if (on('story') && storyText) addFitted((td, y) => {
+    td.setFontSize(22); td.setTextColor(37, 99, 235); td.text(pdfSafe(story?.title) || 'Historia de Usuario', 8, y + 10);
+    td.setFontSize(12); td.setTextColor(0); td.text('Descripción funcional vinculada a los tests analizados:', 8, y + 22);
+    td.autoTable({ startY: y + 28, margin: SMALL_MARGIN, theme: 'plain', styles: { fontSize: 12, cellPadding: 2, textColor: [50, 50, 50], fontStyle: 'italic' }, body: [[pdfSafe(storyText)]] });
+    return td.lastAutoTable.finalY + 10;
+  }, true);
+
+  // === Sección resumen ===
+  const summaryVisible = on('header') || on('states') || on('weakest') || on('duplicates')
+    || (on('descriptions') && (R.failing > 0 || R.skipping > 0))
+    || (on('commitHistory') && R.tests.length > 1 && R.commits.length > 0)
+    || Boolean(withGlobalCharts && globalSpec);
+
+  if (summaryVisible) addFitted((td, startY, measure) => {
+    const W = td.internal.pageSize.getWidth();
+    let y = startY;
+
+    if (on('header')) {
+      td.setFontSize(20); td.setTextColor(37, 99, 235); td.text('Informe de salud de métricas de ejecución', 8, y); y += 8;
+      td.setFontSize(10); td.setTextColor(60);
+      const metaLines = td.splitTextToSize(
+        pdfSafe(`Commit: ${R.last?.hash || '-'} | Fecha: ${R.last?.fecha || '-'} | Commits: ${R.commits.length} | Tests: ${testsTxt} | Ref.: ${refLbl(R.refMode)}`),
+        W - 16
+      );
+      td.text(metaLines, 8, y); y += metaLines.length * 4.5 + 3.5;
+    }
+
+    if (on('states')) {
+      td.autoTable({ startY: y, margin: SMALL_MARGIN, head: [['Estado', 'Tests']], body: Object.entries(S.cnt).map(([k, n]) => [{ content: k, estado: k }, n]), theme: 'grid', tableWidth: 70, styles: { fontSize: 9 }, headStyles: { fillColor: [55, 65, 81] }, didParseCell: colorCell });
+      const yS = td.lastAutoTable.finalY;
+      td.autoTable({ startY: y, margin: { ...SMALL_MARGIN, left: 86 }, tableWidth: 62, theme: 'grid', head: [['Salud global (sin omitidos)']], body: [[{ content: `${R.global}/100\n${R.estadoGlobal}`, estado: R.estadoGlobal }]], styles: { halign: 'center', valign: 'middle' }, headStyles: { fillColor: [55, 65, 81], fontSize: 9 }, bodyStyles: { fontSize: 15, fontStyle: 'bold', minCellHeight: Math.max(16, yS - y - 8) }, didParseCell: colorCell });
+      y = Math.max(yS, td.lastAutoTable.finalY) + 6;
+    }
+
+    if (on('weakest')) {
+      td.setFontSize(12); td.setTextColor(0); td.text('Top 10 métricas más débiles (último commit)', 8, y); y += 4;
+      td.autoTable({
+        startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8 }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid',
+        head: [['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Estado', 'Diagnóstico']],
+        body: S.peores.length
+          ? S.peores.slice(0, 10).map(p => [
+              p.t.name,
+              label(p.c),
+              fmt(p.m.v),
+              fmt(p.m.target),
+              targetKindLbl(p.m),
+              fmt(p.m.hMax),
+              p.m.score,
+              { content: p.m.estado, estado: p.m.estado },
+              pdfSafe(diagTxt(p.m))
+            ])
+          : [['', 'Sin métricas evaluadas (tests omitidos)', '', '', '', '', '', '', '']],
+        didParseCell: d => { if (d.section === 'body' && d.column.index === 7) colorCell(d); }
+      });
+      y = td.lastAutoTable.finalY + 10;
+    }
+
+    if (on('duplicates')) {
+      td.setFontSize(12); td.setTextColor(0); td.text('Consultas duplicadas (top 10)', 8, y); y += 4;
+      td.autoTable({ startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8 }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid', head: [['#', 'Test', 'Estado', 'Duplicadas', 'Máx. hist.', 'Diagnóstico']], body: S.dups.length ? S.dups.slice(0, 10).map((t, i) => [String(i + 1), t.name, { content: t.estado, estado: t.estado }, { content: fmt(t.metrics[DUP].v), estado: t.metrics[DUP].estado }, fmt(t.metrics[DUP].hMax), pdfSafe(diagTxt(t.metrics[DUP]) === '-' ? '' : diagTxt(t.metrics[DUP]))]) : [['', 'Sin consultas duplicadas', '', '', '', '']], didParseCell: d => { if (d.section === 'body' && d.column.index >= 2 && d.column.index <= 3) colorCell(d); } });
+      y = td.lastAutoTable.finalY + 10;
+    }
+
+    if (on('descriptions') && (R.failing > 0 || R.skipping > 0)) {
+      td.setFontSize(12); td.setTextColor(0); td.text('Descripciones de implementación (fallos y omitidos)', 8, y); y += 4;
+      if (S.descs.length) {
+        td.autoTable({ startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8, cellPadding: 2, valign: 'middle' }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid', columnStyles: { 0: { cellWidth: 52, fontSize: 7.2 }, 1: { cellWidth: 34 }, 2: { cellWidth: 14, halign: 'center' } }, head: [['Test', 'Estado', 'Salud', 'Descripción']], body: S.descs.map(t => [t.name.replace(/^test_/, ''), { content: t.estado, estado: t.estado }, t.skipping ? '-' : String(t.score), pdfSafe(descOf(t)) || '-']), didParseCell: d => { if (d.section === 'body' && d.column.index === 1) colorCell(d); } });
+        y = td.lastAutoTable.finalY + 8;
+      } else {
+        td.setFontSize(9); td.setTextColor(110); td.text('Sin descripciones para tests fallando u omitidos.', 8, y); y += 8;
+      }
+    }
+
+    if (on('commitHistory') && R.tests.length > 1 && R.commits.length) {
+      const gHist = buildGlobalHistoryRows(R);
+      td.setFontSize(12); td.setTextColor(0); td.text('Evolución de ejecuciones por commit', 8, y); y += 4;
+      td.autoTable({
+        startY: y, margin: SMALL_MARGIN, theme: 'grid',
+        styles: { fontSize: 7.5, halign: 'center', cellPadding: 1.5 },
+        headStyles: { fillColor: [55, 65, 81] },
+        columnStyles: { 0: { halign: 'left', font: 'courier' } },
+        head: [['Commit', 'Fecha', 'Ejecutados', 'Exitosos', 'Fallando', 'Omitidos']],
+        body: gHist.map(r => [r.hashShort, r.fechaShort, r.n, r.ok, r.f, r.s]),
+        didParseCell: d => {
+          if (d.section === 'body' && d.row.index === gHist.length - 1) d.cell.styles.fontStyle = 'bold';
+        }
+      });
+      y = td.lastAutoTable.finalY + 8;
+    }
+
+    if (withGlobalCharts && globalSpec) {
+      td.setFontSize(12); td.setTextColor(0); td.text('Visión gráfica global', 8, y + 2); y += 7;
+      const gw = (W - 22) / 2, gh = gw * 340 / 700;
+      if (!measure) ['salud', 'fallos'].forEach((k, j) => {
+        const cv = document.createElement('canvas');
+        const spec = { ...globalSpec(k, R), size: { w: 700, h: 340 } };
+        const ch = spec.type === 'bar' ? createBarChart(cv, spec) : createLineChart(cv, spec);
+        if (ch) td.addImage(chartToPng(cv, ch), 'PNG', 8 + j * (gw + 6), y, gw, gh);
+      });
+      y += gh + 3;
+    }
+    return y;
+  });
+
+  // === Mapa de calor ===
+  if (on('heatmap') && R.tests.length > 1) {
+    addFitted((td, y) => {
+      td.setFontSize(14); td.setTextColor(0); td.text('Mapa de calor: salud por test y métrica', 8, y);
+      td.autoTable({
+        startY: y + 6, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 7, halign: 'center', cellPadding: 1.6 }, headStyles: { fillColor: [55, 65, 81] }, columnStyles: { 0: { halign: 'left', cellWidth: 48 } },
+        head: [['Test', 'Salud', ...R.cols.map(label)]],
+        body: R.tests.map(t => [
+          { content: t.name.replace(/^test_/, '') },
+          { content: (t.skipping || t.unexecuted) ? '-' : t.score, estado: t.estado },
+          ...R.cols.map(c => {
+            const m = t.metrics[c];
+            const hide = metricaOculta(t, m);
+            return { content: hide ? '-' : (m.abs ? fmt(m.v) : m.score), estado: hide ? 'Test omitido' : m.estado };
+          })
+        ]),
+        didParseCell: d => { if (d.section === 'body' && d.column.index > 0) colorCell(d); }
+      });
+      return td.lastAutoTable.finalY + 5;
+    });
+  }
+
+  // === Detalle por test ===
+  if (hasTestBlocks) R.tests.forEach(t => addFitted((td, startY, measure) => {
+    const W = td.internal.pageSize.getWidth();
+    let y = startY;
+    td.setFontSize(14); td.setTextColor(0); td.text(t.name, 8, y); y += 6;
+
+    if (on('testHeader')) {
+      td.setFontSize(9); td.setTextColor(60);
+      const fx = t.fixCommit ? `solucionado en ${sh(t.fixCommit)} (${t.fixCommit.fecha})` : 'sin punto de solución';
+      td.text(`Estado: ${t.estado}${(t.skipping || t.unexecuted) ? '' : ` (${t.score}/100)`} | Ciclo: ${t.fase}, ${fx} | Commits: ${t.nCommits}`, 8, y); y += 6;
+    }
+
+    if (on('testError') && t.failing && t.errMsg) {
+      td.setTextColor(185, 28, 28); td.setFont('courier', 'bold'); td.setFontSize(8.5);
+      const L = td.splitTextToSize(pdfSafe(t.errMsg), W - 18).slice(0, 6);
+      td.text(L, 10, y); td.setFont('helvetica', 'normal'); td.setTextColor(0); y += L.length * 3.7 + 3;
+    }
+
+    if (on('testMetrics')) {
+      td.autoTable({
+        startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 8, cellPadding: 1.8 }, headStyles: { fillColor: [55, 65, 81], halign: 'center' },
+        head: [['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Estado', 'Diagnóstico']],
+        body: R.cols.map(c => {
+          const m = t.metrics[c];
+          const hide = metricaOculta(t, m);
+          const estado = hide ? 'Test omitido' : m.estado;
+          return [
+            label(c),
+            hide ? '-' : fmt(m.v),
+            fmt(m.hMin),
+            fmt(m.passMed),
+            fmt(m.passAvg),
+            m.abs ? `0-${fmt(m.ok ?? CFG.DUP_OK)}` : fmt(m.target),
+            targetKindLbl(m),
+            fmt(m.hMax),
+            (hide || m.abs) ? '-' : m.score,
+            { content: m.ignored ? 'No aplica' : hide ? 'Omitido' : estado, estado },
+            pdfSafe(diagTxt(m))
+          ];
+        }),
+        didParseCell: d => {
+          if (d.section === 'body' && d.column.index === 9) colorCell(d);
+          if (d.section === 'body' && d.column.index > 0 && d.column.index < 9) d.cell.styles.halign = 'center';
+        }
+      });
+      y = td.lastAutoTable.finalY + 4;
+    }
+
+    const dData = on('testDocs') ? getDoc(t) : null;
+    if (dData && (dData.setup || dData.pasos || dData.oraculo || dData.teardown || dData.metricas || dData.ajustes)) {
+      const docRows = [
+        ['Setup', pdfSafe(dData.setup) || '-'],
+        ['Ejecución', pdfSafe(dData.pasos) || '-'],
+        ['Verificación', pdfSafe(dData.oraculo) || '-'],
+        ['Teardown', pdfSafe(dData.teardown) || '-'],
+        ['Métricas no aplicables', pdfSafe(dData.metricas) || '-']
+      ];
+      if (dData.ajustes) docRows.push(['Ajustes de gráficos', pdfSafe(dData.ajustes)]);
+      td.autoTable({
+        startY: y, margin: SMALL_MARGIN, theme: 'grid',
+        styles: { fontSize: 8.5, cellPadding: 2 },
+        headStyles: { fillColor: [37, 99, 235] },
+        columnStyles: { 0: { cellWidth: 50, fontStyle: 'bold', fillColor: [243, 244, 246] } },
+        head: [['Documentación Funcional', 'Detalle']],
+        body: docRows
+      });
+      y = td.lastAutoTable.finalY + 4;
+    }
+
+    const tDesc = on('testNote') ? descOf(t) : '';
+    if (tDesc) {
+      const col = t.skipping ? [245, 158, 11] : t.failing ? [220, 38, 38] : [59, 130, 246];
+      td.autoTable({ startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 8.5, fontStyle: 'italic' }, headStyles: { fillColor: col }, head: [['Nota (.md)']], body: [[pdfSafe(tDesc)]] });
+      y = td.lastAutoTable.finalY + 4;
+    }
+
+    if (on('testCode')) {
+      const codeInfo = codeByTest?.get(t.name) || null;
+      const codeHeader = codeInfo
+        ? `Código del test (${pdfSafe(codeInfo.path)} · líneas ${codeInfo.startLine}-${codeInfo.endLine})`
+        : 'Código del test';
+      td.autoTable({
+        startY: y,
+        margin: SMALL_MARGIN,
+        theme: 'grid',
+        headStyles: { fillColor: [30, 41, 59], fontSize: 8 },
+        bodyStyles: codeInfo
+          ? { font: 'courier', fontSize: 7.2, cellPadding: 2.4, fillColor: [248, 250, 252], textColor: [30, 41, 59] }
+          : { fontSize: 8, fontStyle: 'italic', textColor: [107, 114, 128], cellPadding: 2.2 },
+        head: [[codeHeader]],
+        body: [[codeInfo ? pdfSafeCode(codeInfo.code) : 'Código no ubicado en el proyecto.']]
+      });
+      y = td.lastAutoTable.finalY + 4;
+    }
+
+    const hist = on('testHistory') ? buildTestHistoryData(R, t) : null;
+    if (hist?.rows.length) {
+      y += 2;
+      td.setFontSize(10); td.setTextColor(0); td.text('Histórico de métricas por commit', 8, y); y += 3.5;
+      td.autoTable({
+        startY: y, margin: SMALL_MARGIN, theme: 'grid',
+        styles: { fontSize: 6.8, halign: 'center', cellPadding: 1.4 },
+        headStyles: { fillColor: [55, 65, 81], halign: 'center' },
+        columnStyles: { 0: { halign: 'left', font: 'courier' } },
+        head: [['Commit', 'Fecha', 'Estado', ...hist.cols.map(label)]],
+        body: hist.rows.map(r => [
+          r.hashShort,
+          r.fechaShort,
+          { content: r.stMeta.text, estado: r.stMeta.estado },
+          ...r.vals.map(v => v == null ? '-' : fmt(v))
+        ]),
+        didParseCell: d => {
+          if (d.section === 'body') {
+            if (d.column.index === 2) colorCell(d);
+            if (d.row.index === hist.rows.length - 1) d.cell.styles.fontStyle = 'bold';
+          }
+        }
+      });
+      y = td.lastAutoTable.finalY + 5;
+    }
+
+    if (withTestCharts && metricSpec && !t.unexecuted && t.xs.length) {
+      const chartCols = R.cols.filter(c => !t.metrics[c].ignored);
+      if (chartCols.length) {
+        const gw = (W - 25) / 4, gh = gw * 230 / 400;
+        if (!measure) chartCols.forEach((c, k) => {
+          const cv = document.createElement('canvas');
+          const ch = createLineChart(cv, { ...metricSpec(t, c, R), size: { w: 400, h: 230 } });
+          if (ch) td.addImage(chartToPng(cv, ch), 'PNG', 8 + (k % 4) * (gw + 3), y + Math.floor(k / 4) * (gh + 3), gw, gh);
+        });
+        y += Math.ceil(chartCols.length / 4) * (gh + 3) + 4;
+      }
+    }
+    return y;
+  }));
+
+  // === Metodología ===
+  if (on('methodology')) addFitted((td, startY) => {
+    let y = startY;
+    const W = td.internal.pageSize.getWidth();
+    td.setFontSize(14); td.setTextColor(0); td.text('Metodología', 8, y); y += 7;
+    for (const sec of CFG.METODOLOGIA) {
+      td.setFont(undefined, 'bold'); td.setFontSize(11); td.setTextColor(37, 99, 235); td.text(sec.title, 8, y); y += 5.5;
+      td.setFont(undefined, 'normal'); td.setFontSize(9); td.setTextColor(40);
+      for (const s of sec.items) { const L = td.splitTextToSize('- ' + pdfSafe(s), W - 20); td.text(L, 10, y); y += L.length * 4 + 1; }
+      y += 2;
+    }
+    return y;
+  });
+
+  if (!doc) throw new Error('El contenido seleccionado no genera ninguna sección para este informe.');
+  const n = doc.getNumberOfPages();
+  for (let p = 1; p <= n; p++) { doc.setPage(p); doc.setFontSize(8); doc.setTextColor(120); doc.text(`Página ${p} de ${n}`, A4_W - 8, doc.internal.pageSize.getHeight() - 5, { align: 'right' }); }
+  descargarBlob(doc.output('blob'), exportFileName(R, 'pdf', fileBase));
+}
+
+async function buildMarkdown(R, {
+  blocks = defaultBlocks(),
+  codeByTest = null,
+  fileBase = '',
+  story = null,
+  getDoc = () => null
+} = {}) {
+  const on = id => blocks.has(id);
+  const hasTestBlocks = TEST_BLOCK_IDS.some(on);
+  const descOf = t => String(getDoc(t)?.descripcion || '');
+  const storyText = String(story?.text || '');
+  const S = buildReportSummary(R, descOf);
+  const scLbl = scopeLabel(R);
+  const testsTxt = scLbl ? `${R.tests.length} (${scLbl})` : `${R.tests.length}`;
+  const cell = v => String(v ?? '').replace(/\r\n/g, '\n').replace(/\|/g, '\\|').replace(/\n/g, '<br>').trim();
+  const quote = s => String(s ?? '').replace(/\r\n/g, '\n').split('\n').map(l => `> ${l}`).join('\n');
+  const tbl = (h, rows) => `| ${h.map(cell).join(' | ')} |\n| ${h.map(() => '---').join(' | ')} |\n` + rows.map(r => `| ${r.map(cell).join(' | ')} |`).join('\n');
+
+  const storyOn = on('story') && Boolean(storyText);
+  const out = [];
+  if (storyOn) out.push(`# ${story?.title || 'Historia de Usuario'}`, '**Descripción funcional:**', quote(storyText), '---');
+  if (on('header')) {
+    out.push(storyOn ? '## Informe de salud de métricas' : '# Informe de salud de métricas');
+    out.push(`**Commit:** \`${R.last?.hash || '-'}\` | **Fecha:** ${R.last?.fecha || '-'} | **Commits:** ${R.commits.length} | **Tests:** ${testsTxt} | **Referencia:** ${refLbl(R.refMode)}`);
+  }
+  if (on('states')) {
+    out.push(`**Salud global (sin omitidos):** **${R.global}/100** (${R.estadoGlobal})`);
+    out.push('### Resumen de estados', tbl(['Estado', 'Tests'], Object.entries(S.cnt)));
+  }
+  if (on('weakest')) out.push('### Top 10 métricas más débiles', S.peores.length ? tbl(
+    ['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Estado', 'Diagnóstico'],
+    S.peores.slice(0, 10).map(p => [p.t.name, label(p.c), fmt(p.m.v), fmt(p.m.target), targetKindLbl(p.m), fmt(p.m.hMax), p.m.score, p.m.estado, diagTxt(p.m)])
+  ) : '_Sin datos._');
+  if (on('duplicates')) out.push('### Consultas duplicadas (top 10)', S.dups.length ? tbl(['#', 'Test', 'Estado', 'Duplicadas', 'Máx. hist.', 'Diagnóstico'], S.dups.slice(0, 10).map((t, i) => [i + 1, t.name, t.estado, `${fmt(t.metrics[DUP].v)} (${t.metrics[DUP].estado})`, fmt(t.metrics[DUP].hMax), diagTxt(t.metrics[DUP])])) : '_Sin consultas duplicadas._');
+  if (on('descriptions') && (R.failing > 0 || R.skipping > 0)) {
+    out.push(
+      '### Descripciones de implementación (fallos y omitidos)',
+      S.descs.length
+        ? tbl(['Test', 'Estado', 'Salud', 'Descripción'], S.descs.map(t => [t.name.replace(/^test_/, ''), t.estado, t.skipping ? '—' : t.score, descOf(t)]))
+        : '_Sin descripciones para tests fallando u omitidos._'
+    );
+  }
+  if (on('commitHistory') && R.tests.length > 1 && R.commits.length) {
+    const gHist = buildGlobalHistoryRows(R);
+    out.push('### Evolución de ejecuciones por commit', tbl(
+      ['Commit', 'Fecha', 'Ejecutados', 'Exitosos', 'Fallando', 'Omitidos'],
+      gHist.map(r => [`\`${r.hashShort}\``, r.fechaShort, r.n, r.ok, r.f, r.s])
+    ));
+  }
+  if (on('heatmap') && R.tests.length > 1) {
+    out.push('---', '## Mapa de calor', tbl(
+      ['Test', 'Salud', ...R.cols.map(label)],
+      R.tests.map(t => [
+        t.name.replace(/^test_/, ''),
+        (t.skipping || t.unexecuted) ? `— (${t.estado})` : `${t.score} (${t.estado})`,
+        ...R.cols.map(c => {
+          const m = t.metrics[c];
+          return metricaOculta(t, m) ? '—' : (m.abs ? fmt(m.v) : m.score);
+        })
+      ])
+    ));
+  }
+  if (hasTestBlocks) out.push('---', '## Detalle por test');
+  for (const t of (hasTestBlocks ? R.tests : [])) {
+    out.push(`### \`${t.name}\``);
+    if (on('testHeader')) out.push(`**Estado:** ${t.estado}${(t.skipping || t.unexecuted) ? '' : ` (${t.score}/100)`} | **Ciclo:** ${t.fase} | **Commits:** ${t.nCommits}`);
+    if (on('testError') && t.failing && t.errMsg) out.push(`\`\`\`text\n${t.errMsg}\n\`\`\``);
+    if (on('testMetrics')) out.push(tbl(
+      ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Estado', 'Diagnóstico'],
+      R.cols.map(c => {
+        const m = t.metrics[c];
+        const hide = metricaOculta(t, m);
+        return [
+          label(c),
+          hide ? '—' : fmt(m.v),
+          fmt(m.hMin),
+          fmt(m.passMed),
+          fmt(m.passAvg),
+          m.abs ? `0–${fmt(m.ok ?? CFG.DUP_OK)}` : fmt(m.target),
+          targetKindLbl(m),
+          fmt(m.hMax),
+          (hide || m.abs) ? '-' : m.score,
+          m.ignored ? 'No aplica' : hide ? 'Omitido' : m.estado,
+          diagTxt(m)
+        ];
+      })
+    ));
+    const dData = on('testDocs') ? getDoc(t) : null;
+    if (dData && (dData.setup || dData.pasos || dData.oraculo || dData.teardown || dData.metricas || dData.ajustes)) {
+      const docRows = [
+        ['Setup', dData.setup || '-'],
+        ['Ejecución', dData.pasos || '-'],
+        ['Verificación', dData.oraculo || '-'],
+        ['Teardown', dData.teardown || '-'],
+        ['Métricas no aplicables', dData.metricas || '-']
+      ];
+      if (dData.ajustes) docRows.push(['Ajustes de gráficos', dData.ajustes]);
+      out.push('#### Documentación funcional', tbl(['Sección', 'Detalle'], docRows));
+    }
+    const tDesc = on('testNote') ? descOf(t) : '';
+    if (tDesc) out.push('#### Nota del test', quote(tDesc));
+    if (on('testCode')) {
+      const codeInfo = codeByTest?.get(t.name) || null;
+      if (codeInfo) {
+        out.push(
+          '#### Código del test',
+          `_Archivo: \`${codeInfo.path}\` (líneas ${codeInfo.startLine}–${codeInfo.endLine})_`,
+          mdCodeBlock(codeInfo.code, 'python')
+        );
+      } else {
+        out.push('#### Código del test', '_Código no ubicado en el proyecto._');
+      }
+    }
+    const hist = on('testHistory') ? buildTestHistoryData(R, t) : null;
+    if (hist?.rows.length) {
+      out.push('#### Histórico de métricas por commit', tbl(
+        ['Commit', 'Fecha', 'Estado', ...hist.cols.map(label)],
+        hist.rows.map(r => [
+          `\`${r.hashShort}\``,
+          r.fechaShort,
+          r.stMeta.text,
+          ...r.vals.map(v => v == null ? '—' : fmt(v))
+        ])
+      ));
+    }
+  }
+  if (on('methodology')) out.push('---', '## Metodología', ...CFG.METODOLOGIA.flatMap(sec => [`### ${sec.title}`, sec.items.map(i => `- ${i}`).join('\n')]));
+  if (!out.length) throw new Error('El contenido seleccionado no genera ninguna sección para este informe.');
+  descargarBlob(new Blob([out.join('\n\n') + '\n'], { type: 'text/markdown;charset=utf-8' }), exportFileName(R, 'md', fileBase));
+}
+
+const BUILDERS = Object.freeze({ pdf: buildPdf, md: buildMarkdown });
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 4 · Custom Element <qa-report>
+ * ══════════════════════════════════════════════════════════════════════ */
+
+export class QaReport extends HTMLElement {
+  static get observedAttributes() {
+    return ['theme'];
+  }
+
+  constructor() {
+    super();
+
+    this._format = 'pdf';
+    this._selected = new Set();
+    this._blocks = defaultBlocks();
+    this._advancedOpen = false;
+    this._separate = false;
+    this._context = null;
+    this._busy = false;
+    this._triggers = { pdf: null, md: null };
+    this._triggerHandlers = {
+      pdf: () => this.open('pdf'),
+      md: () => this.open('md')
+    };
+
+    // Hooks de dominio (inyectados desde src/)
+    this._hooks = {
+      getContext: null,
+      getTestDoc: null,
+      chartSpecs: null,
+      collectCode: null,
+      onBeforeOpen: null,
+      onError: null,
+      onDone: null
+    };
+
+    const root = this.attachShadow({ mode: 'open' });
+    this._styles = createStyleManager(root, CSS_URL);
+
+    const modalEl = document.createElement('qa-modal');
+    modalEl.setAttribute('part', 'modal');
+    modalEl.innerHTML = `
+      <div class="rp-lbl">Selecciona los tests a incluir en el informe</div>
+
+      <qa-checklist
+        data-ref="checklist"
+        class="rp-checklist"
+        search-placeholder="Buscar por nombre o AC..."
+        empty-text="No hay tests disponibles."
+        no-match-text="No hay tests que coincidan con la búsqueda."
+      ></qa-checklist>
+
+      <div class="rp-opts">
+        <label class="rp-chk hidden" data-ref="chartsWrap">
+          <input type="checkbox" data-ref="chartsChk"> Incluir gráficos en el PDF
+        </label>
+        <label class="rp-chk">
+          <input type="checkbox" data-ref="codeChk"> Incluir código de cada test
+        </label>
+        <label class="rp-chk" title="Genera y descarga un archivo individual por cada test seleccionado">
+          <input type="checkbox" data-ref="separateChk"> Informes por separado
+        </label>
+        <qa-button
+          class="rp-adv-toggle"
+          data-ref="advToggle"
+          variant="ghost"
+          size="xs"
+          aria-expanded="false"
+          title="Elegir qué contenido incluir en el informe"
+        >⚙ Opciones avanzadas ▾</qa-button>
+      </div>
+
+      <div class="rp-adv hidden" data-ref="advPanel">
+        <div class="rp-adv-head">
+          <span class="rp-adv-title">Contenido del informe</span>
+          <qa-button data-ref="advReset" variant="ghost" size="xs" title="Restablecer el contenido por defecto">↺ Por defecto</qa-button>
+        </div>
+        <div class="rp-adv-sub">Secciones del informe</div>
+        <qa-checklist
+          data-ref="generalBlocks"
+          class="rp-block-list"
+          hide-search
+          empty-text="Sin secciones disponibles."
+        ></qa-checklist>
+        <div class="rp-adv-sub">Contenido de cada test</div>
+        <qa-checklist
+          data-ref="testBlocks"
+          class="rp-block-list"
+          hide-search
+          empty-text="Sin contenido disponible."
+        ></qa-checklist>
+      </div>
+
+      <span class="rp-count" data-ref="count" slot="footer-start"></span>
+      <div class="rp-row" slot="footer">
+        <qa-button variant="ghost" size="sm" data-modal-close>Cancelar</qa-button>
+        <qa-button variant="primary" size="sm" data-ref="confirm">Descargar</qa-button>
+      </div>
+    `;
+    root.append(modalEl);
+
+    const q = ref => modalEl.querySelector(`[data-ref="${ref}"]`);
+    this._chartsWrap = q('chartsWrap');
+    this._chartsChk = q('chartsChk');
+    this._codeChk = q('codeChk');
+    this._separateChk = q('separateChk');
+    this._countEl = q('count');
+    this._confirmBtn = q('confirm');
+    this._advToggle = q('advToggle');
+    this._advPanel = q('advPanel');
+
+    this._modal = createModal(modalEl, {
+      heading: FORMATS.pdf.heading,
+      initialFocus: '[data-ref="confirm"]',
+      onClose: () => this._publishState({ open: false })
+    });
+
+    this._checklist = createChecklist(q('checklist'), {
+      actions: [
+        { id: 'current', label: 'Actual', title: 'Seleccionar solo el test activo' },
+        { id: 'all', label: 'Todos' },
+        { id: 'none', label: 'Ninguno' },
+        { id: 'fail', label: 'Fallando' },
+        { id: 'attention', label: 'Atención' }
+      ],
+      onChange: ({ selected }) => {
+        this._selected = new Set(selected.map(Number).filter(Number.isInteger));
+        this._renderBody();
+      },
+      onAction: detail => this._onChecklistAction(detail)
+    });
+
+    const blockActions = [
+      { id: 'all', label: 'Todos' },
+      { id: 'none', label: 'Ninguno' }
+    ];
+    this._blockLists = {
+      general: createChecklist(q('generalBlocks'), {
+        actions: blockActions,
+        onChange: ({ selected }) => this._onBlocksChange('general', selected),
+        onAction: ({ actionId }) => this._onBlocksAction('general', actionId)
+      }),
+      test: createChecklist(q('testBlocks'), {
+        actions: blockActions,
+        onChange: ({ selected }) => this._onBlocksChange('test', selected),
+        onAction: ({ actionId }) => this._onBlocksAction('test', actionId)
+      })
+    };
+
+    this._bindInternalEvents();
+  }
+
+  connectedCallback() {
+    this._syncTheme();
+    bindFeatureController(FEATURE_NAME, this);
+  }
+
+  disconnectedCallback() {
+    unbindFeatureController(FEATURE_NAME, this);
+  }
+
+  attributeChangedCallback(name, oldVal, newVal) {
+    if (oldVal === newVal) return;
+    if (name === 'theme') this._syncTheme();
+  }
+
+  /* ── Propiedades estándar ── */
+
+  get theme() { return getThemeAttr(this); }
+  set theme(val) { setThemeAttr(this, val); }
+
+  get busy() { return this._busy; }
+
+  /* ── API pública ── */
+
+  getState() {
+    return getFeatureState(FEATURE_NAME);
+  }
+
+  configure(cfg = {}) {
+    if (cfg.theme !== undefined) this.theme = cfg.theme;
+    for (const k of Object.keys(this._hooks)) {
+      if (cfg[k] !== undefined) this._hooks[k] = cfg[k];
+    }
+    if (cfg.triggers !== undefined) this.setTriggers(cfg.triggers || {});
+    return this;
+  }
+
+  /** Vincula los botones que abren el diálogo de cada formato (`{ pdf, md }` por id o elemento). */
+  setTriggers(triggers = {}) {
+    for (const f of Object.keys(FORMATS)) {
+      if (!(f in triggers)) continue;
+      const prev = this._triggers[f];
+      if (prev?.el) prev.el.removeEventListener('click', this._triggerHandlers[f]);
+      const raw = triggers[f];
+      const el = typeof raw === 'string' ? $(raw) : (raw || null);
+      this._triggers[f] = el
+        ? { el, idle: String(el.textContent || '').trim() || FORMATS[f].idle }
+        : null;
+      if (el) el.addEventListener('click', this._triggerHandlers[f]);
+    }
+    return this;
+  }
+
+  /** Abre el diálogo previo a la descarga para el formato indicado. */
+  open(format = 'pdf') {
+    if (this._busy) return false;
+    this._hooks.onBeforeOpen?.();
+    const ctx = this._readContext();
+    if (!ctx?.report?.tests?.length) return false;
+
+    this._context = ctx;
+    this._format = format === 'md' ? 'md' : 'pdf';
+    this._selected = new Set(ctx.report.tests.map((_, i) => i));
+    this._renderBody({ resetItems: true });
+    this._modal.show();
+    this._publishState({ open: true, format: this._format });
+    this._emit('report-open', { format: this._format });
+    return true;
+  }
+
+  close() {
+    this._modal?.close('api');
+  }
+
+  /**
+   * Genera y descarga el informe:
+   *   - Todos los tests sin `separateReports` → informe completo.
+   *   - `separateReports: true` → un archivo por cada test indicado.
+   */
+  async generate(format = 'pdf', {
+    indices = null,
+    blocks = null,
+    separateReports = false
+  } = {}) {
+    if (this._busy) return false;
+    const fmtKey = format === 'md' ? 'md' : 'pdf';
+    const meta = FORMATS[fmtKey];
+    const ctx = this._readContext();
+    const R = ctx?.report;
+    if (!R?.tests?.length) return false;
+
+    const list = (Array.isArray(indices) ? indices : R.tests.map((_, i) => i))
+      .filter(i => Number.isInteger(i) && R.tests[i]);
+    if (!list.length) {
+      showToast('Selecciona al menos un test para exportar.', 'warn');
+      return false;
+    }
+
+    const allowed = new Set(blocksFor(fmtKey).map(b => b.id));
+    const effBlocks = new Set([...(blocks || defaultBlocks())].filter(id => allowed.has(id)));
+    if (!effBlocks.size) {
+      showToast('Selecciona al menos un bloque de contenido para el informe.', 'warn');
+      return false;
+    }
+
+    const build = BUILDERS[fmtKey];
+    const baseOpts = {
+      blocks: effBlocks,
+      fileBase: ctx.fileBase || '',
+      story: ctx.story || null,
+      getDoc: t => this._hooks.getTestDoc?.(t) || null,
+      chartSpecs: this._hooks.chartSpecs || null
+    };
+
+    this._setBusy(
+      fmtKey,
+      true,
+      separateReports ? `Generando ${meta.label} (1/${list.length})...` : `Generando ${meta.label}...`
+    );
+
+    try {
+      if (meta.defer) await wait(30);
+
+      if (separateReports) {
+        const tests = list.map(i => R.tests[i]);
+        const codeByTest = effBlocks.has('testCode') ? await this._collectCode(tests) : null;
+        for (let k = 0; k < list.length; k++) {
+          this._setTriggerText(fmtKey, `Generando ${meta.label} (${k + 1}/${list.length})...`);
+          const scoped = scopeReport(R, [list[k]], 'multi');
+          if (!scoped) continue;
+          await build(scoped, { ...baseOpts, codeByTest });
+          if (k < list.length - 1) await wait(DOWNLOAD_GAP_MS);
+        }
+        if (list.length > 1) {
+          showToast(`✔ ${list.length} informes ${meta.label} descargados por separado.`, 'ok');
+        }
+      } else {
+        const isAll = list.length === R.tests.length;
+        const scoped = scopeReport(R, isAll ? null : list, isAll ? 'all' : 'multi');
+        const codeByTest = effBlocks.has('testCode') ? await this._collectCode(scoped.tests) : null;
+        await build(scoped, { ...baseOpts, codeByTest });
+      }
+
+      const detail = { format: fmtKey, count: list.length, separate: Boolean(separateReports) };
+      this._publishState({ status: 'done' });
+      this._hooks.onDone?.(detail);
+      this._emit('report-done', detail);
+      return true;
+    } catch (e) {
+      const message = `Error ${meta.label}: ${e?.message || e}`;
+      this._publishState({ status: 'error' });
+      this._hooks.onError?.(message);
+      this._emit('report-error', { format: fmtKey, error: message });
+      return false;
+    } finally {
+      this._setBusy(fmtKey, false);
+    }
+  }
+
+  /* ── Internos ── */
+
+  _onDestroy() {
+    for (const f of Object.keys(FORMATS)) {
+      const trig = this._triggers[f];
+      if (trig?.el) trig.el.removeEventListener('click', this._triggerHandlers[f]);
+      this._triggers[f] = null;
+    }
+    this._modal?.close('destroy');
+  }
+
+  _readContext() {
+    const ctx = typeof this._hooks.getContext === 'function' ? this._hooks.getContext() : null;
+    return ctx && ctx.report ? ctx : null;
+  }
+
+  async _collectCode(tests = []) {
+    if (typeof this._hooks.collectCode !== 'function' || !tests.length) return null;
+    try {
+      const res = await this._hooks.collectCode(tests);
+      return res instanceof Map ? res : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  _descriptors() {
+    const R = this._context?.report;
+    if (!R) return [];
+    const list = this._context.tests;
+    return Array.isArray(list) && list.length === R.tests.length
+      ? list
+      : R.tests.map(t => ({ name: t.name, failing: Boolean(t.failing) }));
+  }
+
+  _buildItems() {
+    return this._descriptors().map((d, idx) => ({
+      id: String(idx),
+      icon: d.icon || '',
+      label: d.name,
+      title: d.name,
+      searchText: String(d.searchExtra || ''),
+      badges: d.scoreText
+        ? [{ label: d.scoreText, bg: d.bg || '#e5e7eb', size: 'sm', pill: true }]
+        : []
+    }));
+  }
+
+  _renderBody({ resetItems = false } = {}) {
+    const R = this._context?.report;
+    if (!R) return;
+
+    const meta = FORMATS[this._format];
+    const isPdf = this._format === 'pdf';
+    this._modal.setTitle(meta.heading);
+    this._chartsWrap.classList.toggle('hidden', !isPdf);
+    const chartsOn = CHART_BLOCK_IDS.filter(id => this._blocks.has(id)).length;
+    this._chartsChk.checked = chartsOn === CHART_BLOCK_IDS.length;
+    this._chartsChk.indeterminate = chartsOn > 0 && chartsOn < CHART_BLOCK_IDS.length;
+    this._codeChk.checked = this._blocks.has('testCode');
+    this._separateChk.checked = this._separate;
+    this._renderBlockLists();
+
+    const selectedIds = [...this._selected].map(String);
+    if (resetItems) {
+      this._checklist.setState({ items: this._buildItems(), selected: selectedIds, query: '' });
+    } else {
+      this._checklist.setSelected(selectedIds);
+    }
+
+    const total = R.tests.length;
+    const count = this._selected.size;
+    const allSelected = total > 0 && count === total;
+    const separate = this._separate;
+    const available = blocksFor(this._format).length;
+    const contentCount = this._effectiveBlocks().size;
+
+    let countTxt;
+    if (count === 0) {
+      countTxt = '0 tests seleccionados';
+    } else if (separate) {
+      countTxt = count === 1
+        ? '1 informe individual'
+        : `${count} informes individuales (${count} archivos)`;
+    } else if (allSelected) {
+      countTxt = `Informe completo (${total} de ${total} tests)`;
+    } else if (count === 1) {
+      countTxt = '1 test seleccionado';
+    } else {
+      countTxt = `${count} de ${total} seleccionados`;
+    }
+    if (contentCount === 0) {
+      countTxt = 'Ningún contenido seleccionado';
+    } else if (contentCount < available) {
+      countTxt += ` · ${contentCount}/${available} bloques`;
+    }
+    this._countEl.textContent = countTxt;
+
+    this._confirmBtn.disabled = count === 0 || contentCount === 0;
+    if (count === 0) {
+      this._confirmBtn.textContent = `Descargar ${meta.label}`;
+    } else if (separate && count > 1) {
+      this._confirmBtn.textContent = `Descargar ${count} ${meta.label}`;
+    } else if (!separate && allSelected) {
+      this._confirmBtn.textContent = `Descargar ${meta.label} completo`;
+    } else {
+      this._confirmBtn.textContent = `Descargar ${meta.label} (${count})`;
+    }
+  }
+
+  _onChecklistAction({ actionId, visibleIds = [] }) {
+    const R = this._context?.report;
+    if (!R) return;
+    const visible = visibleIds.map(Number).filter(Number.isInteger);
+    const descs = this._descriptors();
+
+    if (actionId === 'current') {
+      this._selected.clear();
+      const cur = Number(this._context.currentIndex);
+      this._selected.add(Number.isInteger(cur) && R.tests[cur] ? cur : 0);
+    } else if (actionId === 'all') {
+      visible.forEach(i => this._selected.add(i));
+    } else if (actionId === 'none') {
+      visible.forEach(i => this._selected.delete(i));
+    } else if (actionId === 'fail' || actionId === 'attention') {
+      this._selected.clear();
+      descs.forEach((d, i) => {
+        if (actionId === 'fail' ? d.failing : d.attention) this._selected.add(i);
+      });
+    }
+    this._renderBody();
+  }
+
+  /** Bloques activos que soporta el formato indicado. */
+  _effectiveBlocks(format = this._format) {
+    return new Set(blocksFor(format).filter(b => this._blocks.has(b.id)).map(b => b.id));
+  }
+
+  _renderBlockLists() {
+    for (const group of Object.keys(this._blockLists)) {
+      const list = blocksFor(this._format, group);
+      const selected = list.filter(b => this._blocks.has(b.id)).map(b => b.id);
+      this._blockLists[group].setState({
+        items: list.map(b => ({
+          id: b.id,
+          label: b.label,
+          title: b.label,
+          badges: b.formats.length === 1
+            ? [{ label: `Solo ${b.formats[0].toUpperCase()}`, tone: 'info', size: 'xs', pill: true }]
+            : []
+        })),
+        selected,
+        summary: `${selected.length} de ${list.length} activos`
+      });
+    }
+  }
+
+  _onBlocksChange(group, selected = []) {
+    for (const b of blocksFor(this._format, group)) this._blocks.delete(b.id);
+    selected.forEach(id => this._blocks.add(id));
+    this._renderBody();
+  }
+
+  _onBlocksAction(group, actionId) {
+    for (const b of blocksFor(this._format, group)) {
+      if (actionId === 'all') this._blocks.add(b.id);
+      else if (actionId === 'none') this._blocks.delete(b.id);
+    }
+    this._renderBody();
+  }
+
+  _syncAdvanced() {
+    const open = this._advancedOpen;
+    this._advPanel.classList.toggle('hidden', !open);
+    this._advToggle.setAttribute('aria-expanded', String(open));
+    this._advToggle.textContent = open ? '⚙ Opciones avanzadas ▴' : '⚙ Opciones avanzadas ▾';
+  }
+
+  _confirm() {
+    const indices = [...this._selected].sort((a, b) => a - b);
+    if (!indices.length) return;
+    const format = this._format;
+    const opts = {
+      indices,
+      blocks: this._effectiveBlocks(format),
+      separateReports: this._separate
+    };
+    this._modal.close('confirm');
+    this.generate(format, opts);
+  }
+
+  _setBusy(fmtKey, busy, text = '') {
+    this._busy = Boolean(busy);
+    const trig = this._triggers[fmtKey];
+    if (trig?.el) {
+      trig.el.disabled = this._busy;
+      trig.el.textContent = this._busy ? text : trig.idle;
+    }
+    this._publishState(
+      this._busy
+        ? { generating: true, format: fmtKey, status: 'generating' }
+        : { generating: false }
+    );
+  }
+
+  _setTriggerText(fmtKey, text) {
+    const trig = this._triggers[fmtKey];
+    if (trig?.el) trig.el.textContent = text;
+  }
+
+  _syncTheme() {
+    const t = this.theme;
+    this._styles.setTheme(t);
+    if (this._modal) this._modal.theme = t;
+    if (this._checklist) this._checklist.theme = t;
+    Object.values(this._blockLists || {}).forEach(c => { c.theme = t; });
+    this._modal?.querySelectorAll('qa-button').forEach(b => { b.theme = t; });
+  }
+
+  _bindInternalEvents() {
+    this._modal.addEventListener('click', e => {
+      const el = e.target.closest?.('[data-ref]');
+      const ref = el?.dataset.ref;
+      if (ref === 'confirm') {
+        if (!el.disabled) this._confirm();
+      } else if (ref === 'advToggle') {
+        this._advancedOpen = !this._advancedOpen;
+        this._syncAdvanced();
+      } else if (ref === 'advReset') {
+        this._blocks = defaultBlocks();
+        this._renderBody();
+      }
+    });
+
+    this._modal.addEventListener('change', e => {
+      const ref = e.target?.dataset?.ref;
+      if (ref === 'chartsChk') {
+        CHART_BLOCK_IDS.forEach(id => (e.target.checked ? this._blocks.add(id) : this._blocks.delete(id)));
+        this._renderBody();
+      } else if (ref === 'codeChk') {
+        if (e.target.checked) this._blocks.add('testCode');
+        else this._blocks.delete('testCode');
+        this._renderBody();
+      } else if (ref === 'separateChk') {
+        this._separate = e.target.checked;
+        this._renderBody();
+      }
+    });
+  }
+
+  _publishState(patch) {
+    setFeatureState(FEATURE_NAME, patch);
+  }
+
+  _emit(name, detail = {}) {
+    this.dispatchEvent(new CustomEvent(name, { bubbles: true, composed: true, detail }));
+  }
+}
+
+if (!customElements.get(TAG_NAME)) {
+  customElements.define(TAG_NAME, QaReport);
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 5 · Fábrica JS y estado global
+ * ══════════════════════════════════════════════════════════════════════ */
+
+/** Estado global actual de la feature de informes. */
+export function getReportState() {
+  return getFeatureState(FEATURE_NAME);
+}
+
+export function createReport(target = null, cfg = {}) {
+  const el = setupFactory(target, TAG_NAME, {}, controllers);
+  if (!el) return null;
+  el.configure(cfg);
+  return el;
+}

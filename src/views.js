@@ -8,10 +8,10 @@
 import {
   state, mdInfoDe, descDe, parseMd, upsertNotaEnMd, upsertDocCampoEnMd, normalizeDocDisplay,
   upsertHistoriaUsuarioEnMd, upsertAcInMd, upsertAcTestIndexInMd, testsPorCriterioAceptacion,
-  aplicarAlcanceMetricas, metricaOculta, normalizarEntradas,
+  aplicarAlcanceMetricas, normalizarEntradas,
   editarAjusteMetrica, normalizarAjustes, agruparColumnasPorSeccion,
   listarCriteriosAceptacion, calcularSiguienteAcDisponible, calcularSiguienteSerieAc,
-  testStatusIcon, testScoreLabel, testNeedsAttention, splitTitleParentheses,
+  testStatusIcon, splitTitleParentheses,
   defaultPyPathForPair, inferUsMarker,
   planificarEstadoDiagnostico, validarAjusteMetrica,
   buildNewStorySpec, suggestNextStoryDefaults
@@ -28,10 +28,10 @@ import {
   createTabs, createLineChart, createBarChart, createEditableLineChart,
   absoluteBands, evolutionBands,
   createSectionedTable, createGroupedColumnsTable, createContextMenu,
-  createModal, createChecklist
+  createModal
 } from '../components/index.js';
 import {
-  CFG, label, DUP, isProjectRouteConnected, syncActiveProjectStory,
+  CFG, label, DUP, metricaOculta, isProjectRouteConnected, syncActiveProjectStory,
   getProjectCsvFiles, getProjectMdFiles, getProjectPyFiles, getProjectPairs
 } from '../features/index.js';
 
@@ -1720,233 +1720,6 @@ export function drawTestMetricCharts() {
 
     if (ctrl) charts.test.push(ctrl);
   });
-}
-
-/* ══════════════════════════════════════════════════════════════════════
- * 9 · Menú previo de descarga (selección de tests e informes separados)
- * ══════════════════════════════════════════════════════════════════════ */
-
-let exportModalEl = null;
-let exportChecklist = null;
-
-const exportDlg = {
-  format: 'pdf',
-  multiSet: new Set(),
-  includeCharts: false,
-  includeCode: false,
-  separateReports: false,
-  onConfirm: null
-};
-
-function renderExportModalBody({ resetItems = false } = {}) {
-  const R = state.report.data;
-  if (!R || !exportModalEl) return;
-
-  const isPdf = exportDlg.format === 'pdf';
-  const fmtLbl = isPdf ? 'PDF' : 'MD';
-  exportModalEl.setTitle(isPdf ? 'Descargar informe PDF' : 'Descargar informe Markdown');
-
-  const chartsRow = exportModalEl.querySelector('#expPdfChartsWrap');
-  const chartsChk = exportModalEl.querySelector('#expPdfChartsChk');
-  const codeChk = exportModalEl.querySelector('#expCodeChk');
-  const separateChk = exportModalEl.querySelector('#expSeparateChk');
-  chartsRow.classList.toggle('hidden', !isPdf);
-  if (chartsChk) chartsChk.checked = Boolean(exportDlg.includeCharts);
-  if (codeChk) codeChk.checked = Boolean(exportDlg.includeCode);
-  if (separateChk) separateChk.checked = Boolean(exportDlg.separateReports);
-
-  const countEl = exportModalEl.querySelector('#expCountTxt');
-  const confirmBtn = exportModalEl.querySelector('#expConfirmBtn');
-  const selectedIds = [...exportDlg.multiSet].map(String);
-
-  if (resetItems) {
-    const items = R.tests.map((t, idx) => {
-      const md = mdInfoDe(t);
-      return {
-        id: String(idx),
-        icon: testStatusIcon(t),
-        label: t.name,
-        title: t.name,
-        searchText: `${md?.labelId || ''} ${md?.data?.titulo || ''}`.trim(),
-        badges: [{
-          label: testScoreLabel(t, { withDenominator: true }),
-          bg: rgb(CFG.COLOR[t.estado]),
-          size: 'sm',
-          pill: true
-        }]
-      };
-    });
-    exportChecklist?.setState({ items, selected: selectedIds, query: '' });
-  } else {
-    exportChecklist?.setSelected(selectedIds);
-  }
-
-  const total = R.tests.length;
-  const selectedCount = exportDlg.multiSet.size;
-  const allSelected = total > 0 && selectedCount === total;
-  const separate = Boolean(exportDlg.separateReports);
-
-  if (selectedCount === 0) {
-    countEl.textContent = '0 tests seleccionados';
-  } else if (separate) {
-    countEl.textContent = selectedCount === 1
-      ? '1 informe individual'
-      : `${selectedCount} informes individuales (${selectedCount} archivos)`;
-  } else if (allSelected) {
-    countEl.textContent = `Informe completo (${total} de ${total} tests)`;
-  } else if (selectedCount === 1) {
-    countEl.textContent = '1 test seleccionado';
-  } else {
-    countEl.textContent = `${selectedCount} de ${total} seleccionados`;
-  }
-
-  confirmBtn.disabled = selectedCount === 0;
-  if (selectedCount === 0) {
-    confirmBtn.textContent = `Descargar ${fmtLbl}`;
-  } else if (separate && selectedCount > 1) {
-    confirmBtn.textContent = `Descargar ${selectedCount} ${fmtLbl}`;
-  } else if (!separate && allSelected) {
-    confirmBtn.textContent = `Descargar ${fmtLbl} completo`;
-  } else {
-    confirmBtn.textContent = `Descargar ${fmtLbl} (${selectedCount})`;
-  }
-}
-
-function ensureExportModalEl() {
-  if (exportModalEl) return exportModalEl;
-
-  exportModalEl = createModal(null, {
-    id: 'exportModal',
-    theme: 'light',
-    heading: 'Descargar informe',
-    initialFocus: '#expConfirmBtn',
-    onClose: () => {
-      exportDlg.onConfirm = null;
-    }
-  });
-
-  exportModalEl.innerHTML = `
-    <div class="exp-lbl">Selecciona los tests a incluir en el informe</div>
-
-    <qa-checklist
-      id="expChecklist"
-      class="exp-checklist"
-      theme="light"
-      search-placeholder="Buscar por nombre o AC..."
-      empty-text="No hay tests disponibles."
-      no-match-text="No hay tests que coincidan con la búsqueda."
-    ></qa-checklist>
-
-    <div id="expOptsWrap" class="exp-opts">
-      <label id="expPdfChartsWrap" class="chk-label hidden">
-        <input type="checkbox" id="expPdfChartsChk"> Incluir gráficos en el PDF
-      </label>
-      <label id="expCodeWrap" class="chk-label">
-        <input type="checkbox" id="expCodeChk"> Incluir código de cada test
-      </label>
-      <label id="expSeparateWrap" class="chk-label" title="Genera y descarga un archivo individual por cada test seleccionado">
-        <input type="checkbox" id="expSeparateChk"> Informes por separado
-      </label>
-    </div>
-
-    <span id="expCountTxt" class="exp-count" slot="footer-start"></span>
-    <div class="row" slot="footer">
-      ${renderButton({ label: 'Cancelar', variant: 'ghost', size: 'sm', dataset: { modalClose: '' } })}
-      ${renderButton({ id: 'expConfirmBtn', label: 'Descargar', variant: 'primary', size: 'sm', dataset: { expAction: 'confirm' } })}
-    </div>
-  `;
-
-  document.body.appendChild(exportModalEl);
-
-  exportChecklist = createChecklist(exportModalEl.querySelector('#expChecklist'), {
-    theme: 'light',
-    actions: [
-      { id: 'current', label: 'Actual', title: 'Seleccionar solo el test activo' },
-      { id: 'all', label: 'Todos' },
-      { id: 'none', label: 'Ninguno' },
-      { id: 'fail', label: 'Fallando' },
-      { id: 'attention', label: 'Atención' }
-    ],
-    onChange: ({ selected }) => {
-      exportDlg.multiSet = new Set(selected.map(Number).filter(Number.isInteger));
-      renderExportModalBody();
-    },
-    onAction: ({ actionId, visibleIds }) => {
-      const R = state.report.data;
-      if (!R) return;
-      const visible = visibleIds.map(Number).filter(Number.isInteger);
-      if (actionId === 'current') {
-        exportDlg.multiSet.clear();
-        const curIdx = R.tests[state.ui.testIdx] ? state.ui.testIdx : 0;
-        exportDlg.multiSet.add(curIdx);
-      } else if (actionId === 'all') {
-        visible.forEach(i => exportDlg.multiSet.add(i));
-      } else if (actionId === 'none') {
-        visible.forEach(i => exportDlg.multiSet.delete(i));
-      } else if (actionId === 'fail' || actionId === 'attention') {
-        exportDlg.multiSet.clear();
-        R.tests.forEach((t, i) => {
-          const matches = actionId === 'fail' ? t.failing : testNeedsAttention(t);
-          if (matches) exportDlg.multiSet.add(i);
-        });
-      }
-      renderExportModalBody();
-    }
-  });
-
-  exportModalEl.addEventListener('click', e => {
-    const actionBtn = e.target.closest('[data-exp-action]');
-    if (actionBtn?.dataset.expAction === 'confirm') {
-      const cb = exportDlg.onConfirm;
-      const indices = [...exportDlg.multiSet].sort((a, b) => a - b);
-      const total = state.report.data?.tests?.length || 0;
-      const separateReports = Boolean(exportDlg.separateReports);
-      const isAll = !separateReports && total > 0 && indices.length === total;
-      const mode = isAll ? 'all' : 'multi';
-      const includeCharts = Boolean(exportDlg.includeCharts);
-      const includeCode = Boolean(exportDlg.includeCode);
-      exportModalEl.close('confirm');
-      cb?.({ mode, indices: isAll ? null : indices, includeCharts, includeCode, separateReports });
-    }
-  });
-
-  exportModalEl.addEventListener('change', e => {
-    if (e.target.id === 'expPdfChartsChk') {
-      exportDlg.includeCharts = e.target.checked;
-      return;
-    }
-    if (e.target.id === 'expCodeChk') {
-      exportDlg.includeCode = e.target.checked;
-      return;
-    }
-    if (e.target.id === 'expSeparateChk') {
-      exportDlg.separateReports = e.target.checked;
-      renderExportModalBody();
-    }
-  });
-
-  return exportModalEl;
-}
-
-/**
- * Abre el diálogo previo a la descarga para elegir tests y opciones:
- *   - Todos los tests marcados con `separateReports: false` → equivale a informe completo (`mode: 'all'`).
- *   - `separateReports: true` → entrega todos los índices marcados para exportarlos 1 a 1.
- * @param {'pdf'|'md'} format
- * @param {(selection: { mode: 'all'|'multi', indices: number[]|null, includeCharts: boolean, includeCode: boolean, separateReports: boolean }) => void} onConfirm
- */
-export function openExportDialog(format, onConfirm) {
-  const R = state.report.data;
-  if (!R?.tests?.length) return;
-  closeMetricsMenu();
-
-  ensureExportModalEl();
-  exportDlg.format = format === 'md' ? 'md' : 'pdf';
-  exportDlg.multiSet = new Set(R.tests.map((_, i) => i));
-  exportDlg.onConfirm = onConfirm;
-
-  renderExportModalBody({ resetItems: true });
-  exportModalEl.show();
 }
 
 /* ══════════════════════════════════════════════════════════════════════

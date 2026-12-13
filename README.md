@@ -43,10 +43,11 @@ Toda pieza reutilizable vive autocontenida en su propia carpeta (`components/<no
 
 ## 3. Jerarquía interna de `features/`
 
-- **`features/common.js`**: importa solo desde `../components/index.js`. Concentra utilidades, constantes y configuración propias del proyecto QA: rutas y escaneo (`SKIP_DIRS`, `normalizeRelPath`, `cleanInputPath`, `joinFsPath`, verificación local y selector nativo), adaptadores `ServerDirHandle`/`ServerFileHandle`, `IDB`/permisos, lectura/escritura y estado de `config.json` (`FALLBACK_CFG`, `CFG`, `setCFG`, `loadConfig`, `readConfigJson`, `writeConfigJson`, `updateConfigJson`), y constantes/predicados del dominio QA (`DUP`, `ABSOLUTE`, `label`, `piso`, `estadoDe`, `isSkip`, `isPass`, `isFail`).
+- **`features/common.js`**: importa solo desde `../components/index.js`. Concentra utilidades, constantes y configuración propias del proyecto QA: rutas y escaneo (`SKIP_DIRS`, `normalizeRelPath`, `cleanInputPath`, `joinFsPath`, verificación local y selector nativo), adaptadores `ServerDirHandle`/`ServerFileHandle`, `IDB`/permisos, lectura/escritura y estado de `config.json` (`FALLBACK_CFG`, `CFG`, `setCFG`, `loadConfig`, `readConfigJson`, `writeConfigJson`, `updateConfigJson`), y constantes/predicados del dominio QA (`DUP`, `ABSOLUTE`, `label`, `piso`, `estadoDe`, `isSkip`, `isPass`, `isFail`, `metricaOculta`).
 - **`features/project-route/`** (`<qa-project-route>` / `createProjectRoute()`): búsqueda, validación, carga, bloqueo y persistencia de la ruta del proyecto en `config.json`, con sus temas integrados en `./project-route.css`.
 - **`features/runner/`** (`<qa-runner>` / `createRunner()`): orquestación de `pytest_history_oev.sh` y `recover_pytest_history.sh`, su configuración propia (`config.json`), selectores de tests/commits, vista previa CLI y terminal SSE con sus temas integrados en `./runner.css`.
 - **`features/workspace/`** (`<qa-workspace>` / `createWorkspace()`): espacio de trabajo dividido del test que integra la ficha (`<qa-sheet>`), el editor de documentación Markdown (`<qa-editor>`), el switch flotante Ficha/Editor `.md` (`<qa-switch>`), el divisor ajustable y el editor de código Python (`<qa-editor>`), junto con la resolución, localización y persistencia de archivos `.py`/`.md`.
+- **`features/report/`** (`<qa-report>` / `createReport()`): única fuente de verdad del alcance, formato y descarga de informes: diálogo de selección de tests (`<qa-modal>` + `<qa-checklist>`), opciones (gráficos, código, informes por separado), acotado del informe, generación PDF (jsPDF + autoTable) y Markdown, nombres de archivo y descarga, con sus temas integrados en `./report.css`. Recibe los datos del dominio mediante hooks (`getContext`, `getTestDoc`, `chartSpecs`, `collectCode`).
 - **`features/index.js`**: único punto de salida autorizado hacia `src/`.
 
 ---
@@ -89,8 +90,9 @@ features/project-route/project-route.js
                                       → ../common.js, ../interactions.js, ../../components/index.js (+ ./project-route.css)
 features/runner/runner.js             → ../common.js, ../interactions.js, ../../components/index.js (+ ./runner.css, ./config.json)
 features/workspace/workspace.js       → ../common.js, ../interactions.js, ../../components/index.js (+ ./workspace.css)
+features/report/report.js             → ../common.js, ../interactions.js, ../../components/index.js (+ ./report.css)
 features/index.js                     → ./common.js, ./interactions.js, ./project-route/project-route.js,
-                                        ./runner/runner.js, ./workspace/workspace.js
+                                        ./runner/runner.js, ./workspace/workspace.js, ./report/report.js
 
 ## 5. Reglas inviolables
 
