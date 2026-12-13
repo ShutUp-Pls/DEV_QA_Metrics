@@ -187,7 +187,6 @@
       "states",
       "weakest",
       "duplicates",
-      "descriptions",
       "qaObservations",
       "testHeader",
       "testError",
@@ -195,6 +194,28 @@
       "testDocs",
       "testNote",
       "testObservations"
+    ],
+    "order": [
+      "info",
+      "story",
+      "criteria",
+      "states",
+      "weakest",
+      "duplicates",
+      "commitHistory",
+      "globalCharts",
+      "qaObservations",
+      "heatmap",
+      "methodology",
+      "testHeader",
+      "testError",
+      "testMetrics",
+      "testDocs",
+      "testNote",
+      "testObservations",
+      "testCode",
+      "testHistory",
+      "testCharts"
     ]
   }
 }

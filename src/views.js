@@ -90,7 +90,7 @@ function testOptionMeta(t) {
   return {
     label: t.name,
     score: {
-      value: (t.skipping || t.unexecuted || t.excluded) ? null : t.score,
+      value: t.excluded ? 0 : ((t.skipping || t.unexecuted) ? null : t.score),
       label: testScoreLabel(t, { withDenominator: true }),
       title: 'Salud del test en el último commit'
     }
@@ -154,7 +154,7 @@ export function heatmapTableSpec(R = state.report.data) {
       });
     }
     if (hasDoc) badges.push({ text: 'Docs', tone: 'neutral' });
-    if (t.excluded) badges.push({ text: 'Excluido', tone: 'neutral', title: t.excluded });
+    if (t.excluded) badges.push({ text: 'Excluido', tone: 'danger', title: t.excluded });
     if (t.absent && !t.unexecuted) {
       badges.push({
         text: 'Ausente',
@@ -204,7 +204,7 @@ export function heatmapTableSpec(R = state.report.data) {
       },
       fixedCells: [
         {
-          text: (t.skipping || t.unexecuted || t.excluded) ? '—' : String(t.score),
+          text: t.excluded ? 'EXCL' : ((t.skipping || t.unexecuted) ? '—' : String(t.score)),
           bold: true,
           bg: rgb(colorTest(t))
         }
@@ -477,7 +477,7 @@ function renderTestScoreBadge(t) {
     el.classList.add('hidden');
     return;
   }
-  el.value = (test.skipping || test.unexecuted || test.excluded) ? null : test.score;
+  el.value = test.excluded ? 0 : ((test.skipping || test.unexecuted) ? null : test.score);
   el.label = test.unexecuted
     ? 'Sin ejecuciones'
     : test.excluded
@@ -1158,7 +1158,7 @@ export function metricChartSpec(t, c, report = state.report.data) {
   const m = t.metrics[c], n = m.vals.length;
   const labels = t.xs.map(i => String(R.commits[i].hash).slice(0, 5));
   const fill = v => Array(n).fill(v);
-  const ptCol = k => t.ok[k] ? '#2563eb' : '#9ca3af';
+  const ptCol = k => t.ok[k] ? '#2563eb' : '#dc2626';
 
   const passMed = m.passMed;
   const passAvg = m.passAvg;

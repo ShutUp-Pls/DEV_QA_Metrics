@@ -78,7 +78,7 @@ const REPORT_BLOCKS = Object.freeze([
   { id: 'testHeader', group: 'test', label: 'Información introductoria', formats: ['pdf', 'md'], on: true },
   { id: 'testError', group: 'test', label: 'Mensaje de error', formats: ['pdf', 'md'], on: true },
   { id: 'testMetrics', group: 'test', label: 'Tabla de métricas del último commit', formats: ['pdf', 'md'], on: true },
-  { id: 'testDocs', group: 'test', label: 'Documentación funcional', formats: ['pdf', 'md'], on: true },
+  { id: 'testDocs', group: 'test', label: 'Diseño del caso de prueba', formats: ['pdf', 'md'], on: true },
   { id: 'testNote', group: 'test', label: 'Nota (.md)', formats: ['pdf', 'md'], on: true },
   { id: 'testObservations', group: 'test', label: 'Observaciones QA', formats: ['pdf', 'md'], on: true },
   { id: 'testCode', group: 'test', label: 'Código del test', formats: ['pdf', 'md'], on: false },
@@ -230,6 +230,69 @@ const targetKindLbl = m =>
 
 /** Aplica a la celda del PDF el color indicado en su propiedad `fill` ([r, g, b]). */
 const colorCell = d => { const c = d.cell.raw?.fill; if (c) d.cell.styles.fillColor = c; };
+
+/** Matriz 2x2 del diseño del caso: preparación y limpieza arriba, acción y resultado abajo. */
+const DOC_GRID = Object.freeze([
+  [['setup', 'Setup (Precondiciones)'], ['teardown', 'Teardown (Limpieza)']],
+  [['pasos', 'Ejecución (Pasos)'], ['oraculo', 'Verificación (Resultado esperado)']]
+]);
+
+/** Indicadores de cada paso, los mismos que muestra la ficha del workspace. */
+const STEP_MARKS = Object.freeze({
+  implemented: { icon: '✓', fill: [220, 252, 231], ink: [21, 128, 61] },
+  empty: { icon: '?', fill: [254, 243, 199], ink: [180, 83, 9] },
+  missing: { icon: '✕', fill: [254, 226, 226], ink: [185, 28, 28] }
+});
+
+const needsCode = blocks => blocks.has('testCode') || blocks.has('testDocs');
+
+/** Líneas de un campo del caso: las verificadas contra el código o, si no hay, las del .md. */
+const docEntries = (steps, doc, key) => (steps?.[key]?.length
+  ? steps[key]
+  : String(doc[key] || '')
+      .split('\n')
+      .map(l => ({ text: l.replace(/^•\s*/, '').trim(), status: '' }))
+      .filter(e => e.text));
+
+/** Celda del PDF con sangría para los indicadores; `marks` recuerda en qué línea va cada uno. */
+function pdfStepCell(td, entries, width) {
+  td.setFont(undefined, 'normal');
+  td.setFontSize(8.5);
+  const lines = [];
+  const marks = [];
+  for (const e of entries) {
+    if (e.status) marks.push({ line: lines.length, status: e.status });
+    lines.push(...td.splitTextToSize(pdfSafe(e.text) || ' ', width - 10));
+  }
+  return {
+    content: lines.join('\n') || '-',
+    marks,
+    styles: { cellPadding: { top: 2, bottom: 2, right: 2, left: 7 } }
+  };
+}
+
+/** Dibuja el indicador como vector: las fuentes base de jsPDF no incluyen ✓ ni ✕. */
+function pdfStepMark(td, status, cx, cy) {
+  const mark = STEP_MARKS[status];
+  if (!mark) return;
+  td.setFillColor(...mark.fill);
+  td.setDrawColor(...mark.ink);
+  td.setLineWidth(0.2);
+  td.circle(cx, cy, 1.5, 'FD');
+  td.setLineWidth(0.35);
+  if (status === 'implemented') {
+    td.line(cx - 0.75, cy, cx - 0.2, cy + 0.55);
+    td.line(cx - 0.2, cy + 0.55, cx + 0.8, cy - 0.55);
+  } else if (status === 'missing') {
+    td.line(cx - 0.6, cy - 0.6, cx + 0.6, cy + 0.6);
+    td.line(cx - 0.6, cy + 0.6, cx + 0.6, cy - 0.6);
+  } else {
+    td.setFont(undefined, 'bold');
+    td.setFontSize(7);
+    td.setTextColor(...mark.ink);
+    td.text(mark.icon, cx, cy + 0.85, { align: 'center' });
+  }
+}
 
 function pdfSafe(s) {
   if (s == null) return '';
@@ -484,6 +547,7 @@ async function buildPdf(R, {
   fileBase = '',
   story = null,
   getDoc = () => null,
+  getSteps = () => null,
   chartSpecs = null,
   getObservations = () => []
 } = {}) {
@@ -802,20 +866,35 @@ async function buildPdf(R, {
     const dData = on('testDocs') ? getDoc(t) : null;
     parts.testDocs = () => {
       if (!(dData && (dData.setup || dData.pasos || dData.oraculo || dData.teardown || dData.ajustes))) return;
-      const docRows = [
-        ['Setup', pdfSafe(dData.setup) || '-'],
-        ['Ejecución', pdfSafe(dData.pasos) || '-'],
-        ['Verificación', pdfSafe(dData.oraculo) || '-'],
-        ['Teardown', pdfSafe(dData.teardown) || '-']
-      ];
-      if (dData.ajustes) docRows.push(['Ajustes de gráficos', pdfSafe(dData.ajustes)]);
+      const wCol = (W - 16) / 2;
+      const steps = getSteps(t, codeByTest?.get(t.name) || null);
+      const body = DOC_GRID.flatMap(row => [
+        row.map(([, title]) => ({ content: title, styles: { ...TBL_LABEL } })),
+        row.map(([key]) => pdfStepCell(td, docEntries(steps, dData, key), wCol))
+      ]);
+      if (dData.ajustes) {
+        body.push(
+          [{ content: 'Ajustes de gráficos', colSpan: 2, styles: { ...TBL_LABEL } }],
+          [{ content: pdfSafe(dData.ajustes.replace(/^•\s*/gm, '')), colSpan: 2 }]
+        );
+      }
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, theme: 'grid',
-        styles: { fontSize: 8.5, cellPadding: 2 },
-        headStyles: { fillColor: [37, 99, 235] },
-        columnStyles: { 0: { cellWidth: 50, fontStyle: 'bold', fillColor: [243, 244, 246] } },
-        head: [['Documentación Funcional', 'Detalle']],
-        body: docRows
+        styles: { fontSize: 8.5, cellPadding: 2, valign: 'top' },
+        headStyles: { halign: 'center' },
+        columnStyles: { 0: { cellWidth: wCol }, 1: { cellWidth: wCol } },
+        head: [[{ content: 'Diseño del caso de prueba', colSpan: 2 }]],
+        body,
+        didDrawCell: d => {
+          const marks = d.cell.raw?.marks;
+          if (d.section !== 'body' || !marks?.length) return;
+          const fontH = d.cell.styles.fontSize / td.internal.scaleFactor;
+          const lineH = fontH * td.getLineHeightFactor();
+          const top = d.cell.y + d.cell.padding('top');
+          for (const m of marks) {
+            pdfStepMark(td, m.status, d.cell.x + 3.8, top + fontH * 0.52 + m.line * lineH);
+          }
+        }
       });
       y = td.lastAutoTable.finalY + 4;
     }
@@ -922,6 +1001,7 @@ async function buildMarkdown(R, {
   fileBase = '',
   story = null,
   getDoc = () => null,
+  getSteps = () => null,
   getObservations = () => []
 } = {}) {
   const on = id => blocks.has(id);
@@ -1055,14 +1135,20 @@ async function buildMarkdown(R, {
     rec.mark('testDocs');
     const dData = on('testDocs') ? getDoc(t) : null;
     if (dData && (dData.setup || dData.pasos || dData.oraculo || dData.teardown || dData.ajustes)) {
-      const docRows = [
-        ['Setup', dData.setup || '-'],
-        ['Ejecución', dData.pasos || '-'],
-        ['Verificación', dData.oraculo || '-'],
-        ['Teardown', dData.teardown || '-']
-      ];
-      if (dData.ajustes) docRows.push(['Ajustes de gráficos', dData.ajustes]);
-      out.push('#### Documentación funcional', tbl(['Sección', 'Detalle'], docRows));
+      const steps = getSteps(t, codeByTest?.get(t.name) || null);
+      const stepsMd = key => docEntries(steps, dData, key)
+        .map(e => `${STEP_MARKS[e.status]?.icon || ''} ${e.text}`.trim())
+        .join('\n') || '-';
+      const [[top, bottom], [left, right]] = DOC_GRID;
+      out.push('#### Diseño del caso de prueba', tbl(
+        [top[1], bottom[1]],
+        [
+          [stepsMd(top[0]), stepsMd(bottom[0])],
+          [`**${left[1]}**`, `**${right[1]}**`],
+          [stepsMd(left[0]), stepsMd(right[0])]
+        ]
+      ));
+      if (dData.ajustes) out.push('**Ajustes de gráficos**', dData.ajustes.replace(/^•\s*/gm, '- '));
     }
     rec.mark('testNote');
     const tDesc = on('testNote') ? descOf(t) : '';
@@ -1147,6 +1233,7 @@ export class QaReport extends HTMLElement {
     this._hooks = {
       getContext: null,
       getTestDoc: null,
+      getTestSteps: null,
       getTestObservations: null,
       chartSpecs: null,
       collectCode: null,
@@ -1407,7 +1494,7 @@ export class QaReport extends HTMLElement {
 
       if (separateReports) {
         const tests = list.map(i => R.tests[i]);
-        const codeByTest = effBlocks.has('testCode') ? await this._collectCode(tests) : null;
+        const codeByTest = needsCode(effBlocks) ? await this._collectCode(tests) : null;
         for (let k = 0; k < list.length; k++) {
           this._setTriggerText(fmtKey, `Generando ${meta.label} (${k + 1}/${list.length})...`);
           const scoped = scopeReport(R, [list[k]], 'multi');
@@ -1421,7 +1508,7 @@ export class QaReport extends HTMLElement {
       } else {
         const isAll = list.length === R.tests.length;
         const scoped = scopeReport(R, isAll ? null : list, isAll ? 'all' : 'multi');
-        const codeByTest = effBlocks.has('testCode') ? await this._collectCode(scoped.tests) : null;
+        const codeByTest = needsCode(effBlocks) ? await this._collectCode(scoped.tests) : null;
         await build(scoped, { ...baseOpts, codeByTest });
       }
 
@@ -1665,6 +1752,7 @@ export class QaReport extends HTMLElement {
       fileBase: ctx?.fileBase || '',
       story: ctx?.story || null,
       getDoc: t => this._hooks.getTestDoc?.(t) || null,
+      getSteps: (t, code) => this._hooks.getTestSteps?.(t, code) || null,
       getObservations: t => this._hooks.getTestObservations?.(t) || [],
       chartSpecs: this._hooks.chartSpecs || null
     };
@@ -1759,7 +1847,7 @@ export class QaReport extends HTMLElement {
       if (seq !== this._previewSeq) return;
 
       const scoped = scopeReport(R, picked, 'multi');
-      const codeByTest = blocks.has('testCode') ? await this._collectCode(scoped.tests) : null;
+      const codeByTest = needsCode(blocks) ? await this._collectCode(scoped.tests) : null;
       if (seq !== this._previewSeq) return;
 
       const res = await BUILDERS[fmtKey](scoped, { ...this._buildOpts(ctx, blocks), codeByTest });

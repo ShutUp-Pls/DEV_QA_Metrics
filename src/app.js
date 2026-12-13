@@ -42,6 +42,8 @@ import {
   createReport,
   createAdmin,
   ensurePermission,
+  locatePythonTest,
+  verifyTestStepsInPython,
   QA_OBS_COLUMN,
   prioridadQaInfo,
   esEtiquetaOmitida
@@ -1425,6 +1427,7 @@ function bindEvents() {
     getContext: () => reportContext(),
     getTestDoc: t => mdInfoDe(t)?.data || null,
     getTestObservations: t => observacionesQaDe(t),
+    getTestSteps: (t, codeInfo) => pasosDeInforme(t, codeInfo),
     chartSpecs: { metric: metricChartSpec, global: globalChartSpec },
     collectCode: tests => collectTestsCode(tests),
     onBeforeOpen: () => {
@@ -1473,7 +1476,7 @@ function describirTests(R = state.report.data) {
     return {
       name: item.name,
       score: {
-        value: (item.skipping || item.unexecuted || item.excluded) ? null : item.score,
+        value: item.excluded ? 0 : ((item.skipping || item.unexecuted) ? null : item.score),
         label: testScoreLabel(item, { withDenominator: true }),
         title: 'Salud del test en el último commit'
       },
@@ -1512,6 +1515,19 @@ function runnerContext() {
 /** Re-sincroniza la consola con el estado actual de la aplicación. */
 function syncRunner(resetPairDefaults = false) {
   runnerCtrl?.updateContext(runnerContext(), { resetPairDefaults });
+}
+
+/** Pasos documentados de un test con su estado (✓ ? ✕) frente al código, para el informe. */
+function pasosDeInforme(t, codeInfo) {
+  const doc = mdInfoDe(t)?.data || {};
+  const fields = ['setup', 'pasos', 'oraculo', 'teardown'].map(id => ({ id, value: doc[id] || '' }));
+  const code = codeInfo?.code || '';
+  const range = code ? locatePythonTest(code, [codeInfo.funcName]) : null;
+  const { byField } = verifyTestStepsInPython(fields, code, range);
+  return Object.fromEntries([...byField].map(([id, entries]) => [
+    id,
+    entries.map(e => ({ text: e.text, status: e.isStep ? e.status : '' }))
+  ]));
 }
 
 /** Datos de dominio que la aplicación entrega a la feature report al abrir el diálogo de descarga. */
