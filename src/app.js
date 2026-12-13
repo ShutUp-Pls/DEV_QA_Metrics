@@ -1281,8 +1281,6 @@ function bindEvents() {
     stableSize: true
   });
   topTabsCtrl.addEventListener('tab-change', ({ detail }) => {
-    // El panel de administración es más alto: solo las otras pestañas mantienen altura constante
-    topTabsCtrl.stableSize = detail.value !== 'admin';
     if (detail.value === 'admin') adminCtrl?.refresh();
   });
   initDetailTabs();

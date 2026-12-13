@@ -182,3 +182,7 @@
   visibility: visible;
   z-index: 1;
 }
+/* Un panel con data-tab-collapse no aporta alto a la grilla estable mientras no esté activo */
+:host([stable-size]) ::slotted([data-tab][data-tab-collapse]:not([data-tab-active])) {
+  display: none !important;
+}
