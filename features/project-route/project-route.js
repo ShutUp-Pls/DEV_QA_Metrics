@@ -91,7 +91,9 @@ export const MD_FORMAT = Object.freeze({
     teardown: '4. **Teardown (Postcondiciones/Limpieza):**',
     metricas: '5. **Métricas (No aplicables):**',
     diagnostico: '6. **Diagnóstico (Detalle por métrica):**',
-    ajustes: '7. **Ajustes de gráficos (Parámetros manuales):**'
+    ajustes: '7. **Ajustes de gráficos (Parámetros manuales):**',
+    etiqueta: '8. **Etiqueta QA (Prioridad):**',
+    observacion: '9. **Observación QA (Comentario):**'
   }),
   storyDefaultValue: 'Pendiente de definir.',
   acSectionHeader: '## Criterios de Aceptación',

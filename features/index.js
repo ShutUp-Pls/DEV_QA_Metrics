@@ -26,10 +26,10 @@ export {
   colorTest,
   colorMetrica,
   QA_OBS_COLUMN,
+  QA_ETIQUETA_OMITIDO,
   QA_PRIORIDADES,
   prioridadQaInfo,
-  parseObservacionesQa,
-  serializarObservacionesQa
+  esEtiquetaOmitida
 } from './common.js';
 export {
   PROJECT_ROUTE_INITIAL_STATE,

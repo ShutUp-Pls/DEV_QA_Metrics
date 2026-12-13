@@ -191,6 +191,45 @@ export function locatePythonTest(content, funcNames) {
   return { startLine, defLine, endLine, name: matchedName };
 }
 
+/**
+ * Añade (`skip = true`) o retira (`skip = false`) el decorador `@pytest.mark.skip` de un test.
+ * No toca `skipif` ni otros markers. Devuelve `{ content, found, changed }`.
+ */
+export function setPythonTestSkip(content, funcNames, skip, reason = 'Omitido por QA') {
+  const text = String(content || '').replace(/\r\n/g, '\n');
+  const range = locatePythonTest(text, funcNames);
+  if (!range) return { content: text, found: false, changed: false };
+
+  const lines = text.split('\n');
+  const skipRe = /^[ \t]*@pytest\.mark\.skip\b/;
+  let at = -1;
+  for (let i = range.startLine; i < range.defLine; i++) {
+    if (skipRe.test(lines[i])) { at = i; break; }
+  }
+
+  if (skip) {
+    if (at >= 0) return { content: text, found: true, changed: false };
+    const indent = (lines[range.defLine].match(/^[ \t]*/) || [''])[0];
+    const safe = String(reason).replace(/\\/g, '/').replace(/"/g, "'");
+    lines.splice(range.defLine, 0, `${indent}@pytest.mark.skip(reason="${safe}")`);
+    return { content: ensurePytestImport(lines.join('\n')), found: true, changed: true };
+  }
+
+  if (at < 0) return { content: text, found: true, changed: false };
+  let end = at;
+  let depth = 0;
+  for (let i = at; i < range.defLine; i++) {
+    for (const ch of lines[i]) {
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+    }
+    end = i;
+    if (depth <= 0) break;
+  }
+  lines.splice(at, end - at + 1);
+  return { content: lines.join('\n'), found: true, changed: true };
+}
+
 /** Devuelve el índice de línea donde termina la firma `def ...:` (soporta firmas multilínea). */
 export function findDefHeaderEndLine(lines, defLine) {
   let lex = { tripleQuote: null, singleQuote: null, bracketDepth: 0, lineContinuation: false };
@@ -1969,20 +2008,20 @@ export class QaWorkspace extends HTMLElement {
       <div class="ws-obs-list" data-ref="obsList"></div>
       <div class="ws-obs-form">
         <label class="ws-obs-field">
-          <span>Prioridad</span>
+          <span>Etiqueta (Omitido añade @pytest.mark.skip al código del test)</span>
           <select data-ref="obsPriority">
             ${QA_PRIORIDADES.map(p => `<option value="${escapeHtml(p.value)}"${p.value === 'Media' ? ' selected' : ''}>${escapeHtml(p.value)}</option>`).join('')}
           </select>
         </label>
         <label class="ws-obs-field">
           <span>Comentario</span>
-          <textarea data-ref="obsComment" rows="4" placeholder="Describe la observación QA (se guarda en la columna qa_observacion del .csv)..."></textarea>
+          <textarea data-ref="obsComment" rows="4" placeholder="Describe la observación QA (se guarda en el .md, en el caso de prueba)..."></textarea>
         </label>
         <div class="ws-obs-err hidden" data-ref="obsErr" role="alert"></div>
       </div>
       <div class="ws-row" slot="footer">
         <qa-button variant="ghost" size="sm" data-modal-close>Cerrar</qa-button>
-        <qa-button variant="primary" size="sm" data-ref="obsSave" title="Añadir observación (Ctrl+Enter)">➕ Añadir observación</qa-button>
+        <qa-button variant="primary" size="sm" data-ref="obsSave" title="Guardar etiqueta y observación (Ctrl+Enter)">💾 Guardar etiqueta y observación</qa-button>
       </div>
     `;
     root.append(split, obsModalEl);
@@ -1996,7 +2035,7 @@ export class QaWorkspace extends HTMLElement {
     this._obsErr = qm('obsErr');
     this._obsSave = qm('obsSave');
     this._obsModal = createModal(obsModalEl, {
-      heading: '🗒 Observaciones QA',
+      heading: '🗒 Etiqueta y observación QA',
       initialFocus: '[data-ref="obsComment"]'
     });
 
@@ -2289,7 +2328,7 @@ export class QaWorkspace extends HTMLElement {
     this._obsBtn.textContent = n ? `🗒 Observación QA (${n})` : '🗒 Observación QA';
     this._obsBtn.disabled = !this._obs.enabled;
     this._obsBtn.title = this._obs.enabled
-      ? 'Añadir o revisar las observaciones QA del test (se guardan en el .csv)'
+      ? 'Asignar o revisar la etiqueta y la observación QA del test (se guardan en el .md)'
       : (this._obs.reason || 'Observaciones QA no disponibles');
   }
 
@@ -2315,6 +2354,9 @@ export class QaWorkspace extends HTMLElement {
     if (!this._obs.enabled) return;
     this._obsErr.classList.add('hidden');
     this._renderObservationModal();
+    const cur = this._obs.observations[0];
+    if (cur?.priority) this._obsPriority.value = cur.priority;
+    this._obsComment.value = cur?.comment || '';
     this._obsModal.show({ focus: this._obsComment });
   }
 
@@ -2330,11 +2372,10 @@ export class QaWorkspace extends HTMLElement {
     try {
       const res = await this._hooks.onObservationAdd?.({ priority: this._obsPriority.value, comment });
       if (res === false) {
-        this._obsErr.textContent = 'No se pudo guardar la observación en el .csv.';
+        this._obsErr.textContent = 'No se pudo guardar la etiqueta y la observación en el .md.';
         this._obsErr.classList.remove('hidden');
         return;
       }
-      this._obsComment.value = '';
       this._obsErr.classList.add('hidden');
     } finally {
       this._obsSave.disabled = false;
@@ -2922,6 +2963,69 @@ export class QaWorkspace extends HTMLElement {
     }
 
     return { ok: true, removed: true, path: target.path };
+  }
+
+  /** Añade o retira `@pytest.mark.skip` en la función del test dentro de la ruta `.py` activa y guarda el archivo. */
+  async setTestSkipMark({ pyRoute = undefined, funcNames = [], skip = true, reason = '' } = {}) {
+    if (!this._dirHandle || !funcNames.length) {
+      return { ok: false, found: false, changed: false, path: '', error: 'No hay carpeta de proyecto conectada.' };
+    }
+
+    const route = pyRoute !== undefined ? pyRoute : this._activePyRoute;
+    const targetPath = route?.status === 'ok' ? normalizeRelPath(route.path) : '';
+    if (!targetPath) {
+      return { ok: false, found: false, changed: false, path: '', error: 'No hay un archivo .py válido seleccionado.' };
+    }
+
+    const cached = this._code.files.get(targetPath) || null;
+    const handle = cached?.handle || route.handle || await getFileHandleByPath(this._dirHandle, targetPath);
+    let content = '';
+    if (cached) {
+      content = cached.content;
+    } else if (handle) {
+      try {
+        content = (await (await handle.getFile()).text()).replace(/\r\n/g, '\n');
+      } catch (e) {
+        return { ok: false, found: false, changed: false, path: targetPath, error: e.message || 'No se pudo leer el .py' };
+      }
+    } else {
+      return { ok: false, found: false, changed: false, path: targetPath, error: `No se pudo abrir ${targetPath}.` };
+    }
+
+    const res = setPythonTestSkip(content, funcNames, skip, reason || undefined);
+    if (!res.found || !res.changed) {
+      return { ok: true, found: res.found, changed: false, path: targetPath };
+    }
+
+    let updated = res.content;
+    if (typeof this._hooks.onValidatePySave === 'function') {
+      const check = await this._hooks.onValidatePySave({ content: updated, path: targetPath });
+      if (check?.restored && typeof check.content === 'string') {
+        updated = check.content.replace(/\r\n/g, '\n');
+      }
+    }
+
+    try {
+      if (!await ensurePermission(handle, true)) {
+        return { ok: false, found: true, changed: false, path: targetPath, error: 'Sin permiso de escritura' };
+      }
+      const w = await handle.createWritable();
+      await w.write(updated);
+      await w.close();
+    } catch (e) {
+      return { ok: false, found: true, changed: false, path: targetPath, error: e.message || 'No se pudo escribir el .py' };
+    }
+
+    if (cached) {
+      cached.content = updated;
+      cached.savedContent = updated;
+      if (this._code.activeKey === cached.key) {
+        this._code.range = locatePythonTest(cached.content, this._code.funcNames);
+        this._renderCodeEditor({ preserveScroll: true });
+      }
+    }
+    this._publishState({ codeDirty: this.hasUnsavedCode() });
+    return { ok: true, found: true, changed: true, path: targetPath };
   }
 
   /**

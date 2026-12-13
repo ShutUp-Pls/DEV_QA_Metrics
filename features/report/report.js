@@ -507,7 +507,7 @@ async function buildPdf(R, {
     }
 
     if (showCriteria) {
-      y = pdfHeading(td, `Criterios de aceptación (${criteria.length})`, y, 13);
+      y = pdfHeading(td, 'Criterios de aceptación', y, 13);
 
       // Anchos: Criterio = ancho de su título; Nombre = el doble; el resto, 1/4 descripción y 3/4 casos.
       td.setFont(undefined, 'bold'); td.setFontSize(8.5);
@@ -904,7 +904,7 @@ async function buildMarkdown(R, {
       : quote(storyText));
   }
   if (criteria.length) {
-    out.push(`## Criterios de aceptación (${criteria.length})`, tbl(
+    out.push('## Criterios de aceptación', tbl(
       ['Criterio', 'Nombre', 'Descripción', 'Casos de prueba'],
       criteria.map(c => [c.label, c.name || '-', c.description || '-', c.cases.join('\n') || '-'])
     ));

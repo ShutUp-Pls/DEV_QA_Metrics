@@ -15,7 +15,6 @@ import {
 import {
   CFG, label, piso, DUP, ABSOLUTE, isFail, isSkip, normalizeRelPath,
   MD_FORMAT, PY_FORMAT,
-  QA_OBS_COLUMN, parseObservacionesQa,
   getProjectRouteActiveStory, getProjectRouteActivePy, getProjectRoutePyFiles,
   getProjectRouteCommits
 } from '../features/index.js';
@@ -385,7 +384,6 @@ export function analyze(rows, refMode = state.ui.refMode) {
       e.reps.filter(isFail).forEach(r => { const m = String(r.mensaje_error || '').trim(); if (m) em[m] = (em[m] || 0) + 1; });
       const ems = Object.entries(em).sort((a, b) => b[1] - a[1]);
       const sample = e.reps.at(-1) || {};
-      const qaObs = [...e.reps].reverse().map(r => String(r[QA_OBS_COLUMN] ?? '').trim()).find(Boolean) || '';
       return {
         i: e.i,
         failed,
@@ -394,8 +392,7 @@ export function analyze(rows, refMode = state.ui.refMode) {
         err: ems[0]?.[0] || '', errN: ems.length,
         rutaCompleta: String(sample.ruta_completa || '').trim(),
         moduloArchivo: String(sample.modulo_archivo || '').trim(),
-        marcadores: String(sample.marcadores || '').trim(),
-        qaObs
+        marcadores: String(sample.marcadores || '').trim()
       };
     });
 
@@ -430,8 +427,7 @@ export function analyze(rows, refMode = state.ui.refMode) {
       dup: 0, xs: ent.map(e => e.i),
       states: ent.map(e => e.failed ? 'fail' : e.skipped ? 'skip' : 'pass'),
       fixK: fixPos >= 0 ? fixPos : null, rutaCompleta: lastE.rutaCompleta, filePath, nodeFunc,
-      moduloArchivo: lastE.moduloArchivo, marcadores: lastE.marcadores,
-      qaObs: [...ent].reverse().map(e => e.qaObs).find(Boolean) || ''
+      moduloArchivo: lastE.moduloArchivo, marcadores: lastE.marcadores
     });
   }
 
@@ -470,8 +466,7 @@ export function analyze(rows, refMode = state.ui.refMode) {
       filePath,
       nodeFunc: firma,
       moduloArchivo,
-      marcadores: '',
-      qaObs: ''
+      marcadores: ''
     });
   }
 
@@ -943,7 +938,7 @@ export function aplicarAlcanceMetricas(R = state.report.data) {
  * 2 · Documentación .md: parseo, consulta y escritura de bloques
  * ══════════════════════════════════════════════════════════════════════ */
 
-const DOC_ORDER = ['setup', 'pasos', 'oraculo', 'teardown', 'metricas', 'diagnostico', 'ajustes'];
+const DOC_ORDER = ['setup', 'pasos', 'oraculo', 'teardown', 'metricas', 'diagnostico', 'ajustes', 'etiqueta', 'observacion'];
 
 const DOC_FIELDS = {
   setup: {
@@ -973,10 +968,18 @@ const DOC_FIELDS = {
   ajustes: {
     defaultHeader: MD_FORMAT.fieldHeaders.ajustes,
     matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*(?:Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:\*\*/im
+  },
+  etiqueta: {
+    defaultHeader: MD_FORMAT.fieldHeaders.etiqueta,
+    matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*Etiqueta[^:\n]*:\*\*/im
+  },
+  observacion: {
+    defaultHeader: MD_FORMAT.fieldHeaders.observacion,
+    matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*Observaci[oó]n[^:\n]*:\*\*/im
   }
 };
 
-const NEXT_DOC_OR_HEADING = /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*(?:Setup|Ejecuci[oó]n|Verificaci[oó]n|Teardown|M[eé]tricas|Diagn[oó]stico|Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:\*\*|#{2,4}\s)/im;
+const NEXT_DOC_OR_HEADING = /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*(?:Setup|Ejecuci[oó]n|Verificaci[oó]n|Teardown|M[eé]tricas|Diagn[oó]stico|Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales|Etiqueta|Observaci[oó]n)[^:\n]*:\*\*|#{2,4}\s)/im;
 
 const CASE_BLOCK_RE = id => new RegExp(
   `(^###\\s+\\[${escapeRegExp(id)}\\][^\\n]*\\n)([\\s\\S]*?)(?=\\n#{2,3}\\s|\\n---+[ \\t]*(?:\\n|$)|(?![\\s\\S]))`,
@@ -1364,6 +1367,7 @@ export function parseMd(text, filename, { markClean = true } = {}) {
       return c.replace(/^[ \t]*[-*][ \t]+/gm, '• ').trim();
     };
     const field = re => { const m = p.match(re); return m ? m[1].trim() : ''; };
+    const plain = s => String(s || '').split('\n').map(l => l.replace(/^•\s*/, '').trim()).filter(Boolean).join(' ');
     const nota = parseNotaBlock(p);
 
     state.md.docs[id] = {
@@ -1377,6 +1381,8 @@ export function parseMd(text, filename, { markClean = true } = {}) {
       metricas: extract(DOC_FIELDS.metricas.matchRe),
       diagnostico: extract(DOC_FIELDS.diagnostico.matchRe),
       ajustes: extract(DOC_FIELDS.ajustes.matchRe),
+      etiqueta: plain(extract(DOC_FIELDS.etiqueta.matchRe)),
+      observacion: plain(extract(DOC_FIELDS.observacion.matchRe)),
       descripcion: nota.text
     };
   }
@@ -1393,8 +1399,13 @@ export function mdInfoDe(t) {
 /** Nota de implementación del test leída del .md. */
 export const descDe = t => mdInfoDe(t)?.data?.descripcion || '';
 
-/** Observaciones QA del test (columna `qa_observacion` del .csv): `[{ priority, comment }]`. */
-export const observacionesQaDe = t => parseObservacionesQa(t?.qaObs);
+/** Etiqueta y observación QA del test leídas del .md: `[{ priority, comment }]` (vacío si no hay ninguna). */
+export const observacionesQaDe = t => {
+  const d = mdInfoDe(t)?.data;
+  const priority = String(d?.etiqueta || '').trim();
+  const comment = String(d?.observacion || '').trim();
+  return priority || comment ? [{ priority, comment }] : [];
+};
 
 /* ══════════════════════════════════════════════════════════════════════
  * 3 · Gestión de tests: ACs, plantillas, alta/baja (.md/.csv) y resiliencia
@@ -2248,49 +2259,6 @@ function buildCsvTestMatcher(headerFields, cleanName, { exact = false } = {}) {
   };
 }
 
-const csvLine = fields => fields.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',') + '\n';
-
-/**
- * Escribe el texto de observaciones QA en la columna `qa_observacion` de todas las filas de un test
- * (crea la columna si el CSV aún no la tiene). Las demás filas conservan su formato original.
- */
-export function upsertObservacionesEnCsvText(csvText, testName, obsText = '') {
-  const rawText = String(csvText || '');
-  const cleanName = String(testName || '').trim().toLowerCase();
-  if (!rawText.trim() || !cleanName) return { content: rawText, updatedCount: 0 };
-
-  const hasBom = rawText.startsWith('\uFEFF');
-  const records = splitCsvRecordsPreservingRaw(hasBom ? rawText.slice(1) : rawText, ',');
-  if (!records.length) return { content: rawText, updatedCount: 0 };
-
-  const header = records[0].fields;
-  let obsCol = header.findIndex(h => h.trim().toLowerCase() === QA_OBS_COLUMN);
-  const addColumn = obsCol < 0;
-  if (addColumn) obsCol = header.length;
-
-  const matches = buildCsvTestMatcher(header, cleanName, { exact: true });
-  const value = String(obsText ?? '');
-  let updatedCount = 0;
-
-  const out = records.map((rec, i) => {
-    if (i === 0) return addColumn ? csvLine([...rec.fields, QA_OBS_COLUMN]) : rec.raw;
-    const isTarget = matches(rec);
-    if (!isTarget && !addColumn) return rec.raw;
-
-    const fields = [...rec.fields];
-    while (fields.length < obsCol) fields.push('');
-    if (isTarget) {
-      fields[obsCol] = value;
-      updatedCount++;
-    } else if (fields.length === obsCol) {
-      fields.push('');
-    }
-    return csvLine(fields);
-  });
-
-  if (!updatedCount) return { content: rawText, updatedCount: 0 };
-  return { content: (hasBom ? '\uFEFF' : '') + out.join(''), updatedCount };
-}
 
 /** Elimina todas las filas de un test en el CSV preservando intacto el formato de las demás filas. */
 export function removeTestFromCsvText(csvText, testName) {
@@ -2325,10 +2293,12 @@ const LOOSE_DOC_FIELD_RES = {
   teardown: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Teardown[^:\n]*:\*\*|\d+\.\s+Teardown[^:\n]*:)/im,
   metricas: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*M[eé]tricas[^:\n]*:\*\*|\d+\.\s+M[eé]tricas[^:\n]*:)/im,
   diagnostico: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Diagn[oó]stico[^:\n]*:\*\*|\d+\.\s+Diagn[oó]stico[^:\n]*:)/im,
-  ajustes: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*(?:Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:\*\*|\d+\.\s+(?:Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:)/im
+  ajustes: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*(?:Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:\*\*|\d+\.\s+(?:Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:)/im,
+  etiqueta: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Etiqueta[^:\n]*:\*\*|\d+\.\s+Etiqueta[^:\n]*:)/im,
+  observacion: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Observaci[oó]n[^:\n]*:\*\*|\d+\.\s+Observaci[oó]n[^:\n]*:)/im
 };
 
-const LOOSE_NEXT_DOC_OR_HEADING = /^[ \t]*(?:(?:(?:\d+\.\s*|[-*]\s*)?\*\*|\d+\.\s+)(?:Setup|Ejecuci[oó]n|Verificaci[oó]n|Teardown|M[eé]tricas|Diagn[oó]stico|Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:(?:\*\*)?|#{2,4}\s)/im;
+const LOOSE_NEXT_DOC_OR_HEADING = /^[ \t]*(?:(?:(?:\d+\.\s*|[-*]\s*)?\*\*|\d+\.\s+)(?:Setup|Ejecuci[oó]n|Verificaci[oó]n|Teardown|M[eé]tricas|Diagn[oó]stico|Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales|Etiqueta|Observaci[oó]n)[^:\n]*:(?:\*\*)?|#{2,4}\s)/im;
 
 function extractLooseFieldText(chunk, fieldKey) {
   const re = LOOSE_DOC_FIELD_RES[fieldKey];
@@ -2375,6 +2345,11 @@ function buildCanonicalCaseBlock({
   const rawAjustes = String(fields.ajustes || '').trim();
   if (rawAjustes && !/^(?:ninguna?|n\/a|-)\.?$/i.test(rawAjustes)) {
     lines.push(formatDocBlock(MD_FORMAT.fieldHeaders.ajustes, rawAjustes));
+  }
+
+  for (const qaKey of ['etiqueta', 'observacion']) {
+    const qaVal = String(fields[qaKey] || '').trim();
+    if (qaVal) lines.push(formatDocBlock(MD_FORMAT.fieldHeaders[qaKey], qaVal));
   }
 
   lines.push('', formatNotaBlock(nota, '#### Notas:'));

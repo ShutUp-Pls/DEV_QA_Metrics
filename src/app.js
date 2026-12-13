@@ -2,7 +2,7 @@
 import {
   state, analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
   mdInfoDe, paresValidos, inferUsMarker,
-  upsertObservacionesEnCsvText, observacionesQaDe,
+  upsertDocCampoEnMd, observacionesQaDe,
   testScoreLabel, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
   unregisterAcFromRegistry, acNumDeTest, acNumDeDoc, aplicarAlcanceMetricas,
@@ -24,7 +24,7 @@ import {
   autoLoadCodeForCurrentTest, reloadCleanEditorFiles,
   collectTestsCode, addTestToPyFile, removeTestFromPyFile,
   asegurarIntegridadPy, detectarEliminacionesEnPy, restaurarEliminacionesCanceladasEnPy,
-  writePyContentToDisk
+  writePyContentToDisk, setTestSkipInPy
 } from './workspace.js';
 import {
   $, createSegmentedSwitch, createSelector, createTabs, showToast
@@ -42,7 +42,8 @@ import {
   createReport,
   ensurePermission,
   QA_OBS_COLUMN,
-  serializarObservacionesQa
+  prioridadQaInfo,
+  esEtiquetaOmitida
 } from '../features/index.js';
 
 const TEXT_CSV_COLS = new Set([
@@ -577,46 +578,49 @@ function confirmarEliminacionSubcampoAc(acNum, token, R) {
   return confirm(confirmMsg);
 }
 
-/** Persiste las observaciones QA del test activo en la columna qa_observacion del .csv (todas sus filas). */
-async function guardarObservacionesQa(nextList) {
-  const R = state.report.data;
-  const pair = state.pairs.map.get(state.pairs.activeKey);
-  const t = R?.tests?.[state.ui.testIdx];
-  if (!R || !pair?.csvHandle || !t) {
-    showToast('No hay un .csv activo para guardar la observación QA.', 'warn');
-    return false;
-  }
-  if (t.unexecuted) {
-    showToast('El test aún no tiene filas en el .csv; ejecútalo antes de añadir observaciones QA.', 'warn');
+/**
+ * Guarda la etiqueta y la observación QA del test activo en su caso de prueba del .md.
+ * Con etiqueta "Omitido" añade @pytest.mark.skip al código; al cambiarla o borrarla, retira esa marca.
+ */
+async function guardarObservacionQa({ priority = '', comment = '' } = {}) {
+  const t = state.report.data?.tests?.[state.ui.testIdx];
+  const info = t ? mdInfoDe(t) : null;
+  if (!t || !info) {
+    showToast('El test no tiene ID tipo ACx_yyy en su nombre: no se puede registrar en el .md.', 'warn');
     return false;
   }
 
-  try {
-    const csvText = await (await pair.csvHandle.getFile()).text();
-    const res = upsertObservacionesEnCsvText(csvText, t.name, serializarObservacionesQa(nextList));
-    if (!res.updatedCount) {
-      showToast(`No se encontraron filas de "${t.name}" en ${pair.csvName}.`, 'warn');
-      return false;
-    }
-    if (!await ensurePermission(pair.csvHandle, true)) {
-      throw new Error('sin permiso de escritura sobre el .csv');
-    }
-    const w = await pair.csvHandle.createWritable();
-    await w.write(res.content);
-    await w.close();
+  const cleanComment = String(comment || '').replace(/\s*\n\s*/g, ' ').trim();
+  const etiqueta = priority ? prioridadQaInfo(priority).value : '';
+  const doc = (state.md.docs[info.id] ||= {});
+  const wasSkip = esEtiquetaOmitida(doc.etiqueta);
+  const wantSkip = esEtiquetaOmitida(etiqueta);
+  const base = { labelId: info.labelId, titulo: doc.titulo || t.name, testName: t.name };
 
-    const prevName = t.name;
-    state.report.data = await analizarParCsv(pair);
-    const idx = state.report.data.tests.findIndex(x => x.name === prevName);
-    if (idx >= 0) state.ui.testIdx = idx;
-    render();
-    renderCodeReportPanel({ skipMdEditor: true, preserveMdScroll: true, preserveMdFocusRange: true });
-    syncRunner(false);
-    return true;
-  } catch (e) {
-    showToast('No se pudo guardar la observación QA: ' + e.message, 'err');
-    return false;
+  let raw = upsertDocCampoEnMd(state.md.raw, { ...base, campo: 'etiqueta', valor: etiqueta, removeIfEmpty: !etiqueta });
+  raw = upsertDocCampoEnMd(raw, { ...base, campo: 'observacion', valor: cleanComment, removeIfEmpty: !cleanComment });
+  state.md.raw = raw;
+  doc.etiqueta = etiqueta;
+  doc.observacion = cleanComment;
+  state.md.dirty = true;
+
+  render();
+  await guardarMdActualizado({ silentToast: true });
+  if (state.md.dirty) return false;
+
+  if (wantSkip || wasSkip) {
+    const res = await setTestSkipInPy(t, wantSkip);
+    if (!res.ok) {
+      showToast(`No se pudo ${wantSkip ? 'añadir' : 'quitar'} la marca skip en el .py: ${res.error}`, 'err');
+    } else if (!res.found) {
+      showToast('No se encontró la función del test en el .py: la etiqueta quedó solo en el .md.', 'warn');
+    } else if (res.changed) {
+      showToast(wantSkip ? '⏭ Marca @pytest.mark.skip añadida al código del test.' : 'Marca skip retirada del código del test.', 'ok');
+    }
   }
+
+  renderCodeReportPanel({ skipMdEditor: true, preserveMdScroll: true, preserveMdFocusRange: true });
+  return true;
 }
 
 /** Elimina todas las referencias del test seleccionado en .md, .csv y .py. */
@@ -1344,17 +1348,13 @@ function bindEvents() {
         : eliminarCriterioSeleccionado(fieldId)
     ),
     onNoteSave: ({ value }) => guardarNotaEnInforme(value),
-    onObservationAdd: ({ priority, comment }) => {
-      const t = state.report.data?.tests?.[state.ui.testIdx];
-      if (!t) return false;
-      return guardarObservacionesQa([...observacionesQaDe(t), { priority, comment }]);
-    },
+    onObservationAdd: ({ priority, comment }) => guardarObservacionQa({ priority, comment }),
     onObservationDelete: ({ index }) => {
       const t = state.report.data?.tests?.[state.ui.testIdx];
       const list = t ? observacionesQaDe(t) : [];
       if (!list[index]) return false;
-      if (!confirm(`¿Eliminar esta observación QA?\n\n[${list[index].priority || 'Sin prioridad'}] ${list[index].comment}`)) return false;
-      return guardarObservacionesQa(list.filter((_, i) => i !== index));
+      if (!confirm(`¿Eliminar la etiqueta y la observación QA?\n\n[${list[index].priority || 'Sin etiqueta'}] ${list[index].comment}`)) return false;
+      return guardarObservacionQa({ priority: '', comment: '' });
     }
   });
 

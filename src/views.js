@@ -913,10 +913,10 @@ export function renderCodeReportPanel({
   }
   ws.setObservationState({
     visible: true,
-    enabled: !t.unexecuted,
+    enabled: Boolean(md),
     observations: observaciones,
     testName: t.name,
-    reason: t.unexecuted ? 'El test aún no tiene filas en el .csv: ejecútalo para poder registrar observaciones QA.' : ''
+    reason: md ? '' : 'El test no tiene ID tipo ACx_yyy en su nombre: no se puede registrar en el .md.'
   });
 
   ws.setSheetData({

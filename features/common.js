@@ -333,22 +333,28 @@ export const colorMetrica = (t, m, opts) =>
   colorSalud(m && !metricaOculta(t, m) ? m.score : null, opts);
 
 /* ══════════════════════════════════════════════════════════════════════
- * 7 · Observaciones QA (columna opcional `qa_observacion` del .csv)
- *     Formato: "Prioridad: Alta | Comentario: texto", varias separadas por " || ".
+ * 7 · Etiqueta y observación QA (campos del caso de prueba en el .md)
+ *     La etiqueta es una de QA_PRIORIDADES; "Omitido" además marca el test con skip en el .py.
  * ══════════════════════════════════════════════════════════════════════ */
 
+/** Columna heredada del .csv: ya no se lee ni se escribe, solo se tolera en el esquema de CSV antiguos. */
 export const QA_OBS_COLUMN = 'qa_observacion';
+
+/** Etiqueta que, además de registrarse en el .md, añade la marca skip al código del test. */
+export const QA_ETIQUETA_OMITIDO = 'Omitido';
 
 export const QA_PRIORIDADES = Object.freeze([
   Object.freeze({ value: 'Crítica', rank: 0, tone: 'danger', color: [254, 202, 202] }),
   Object.freeze({ value: 'Alta', rank: 1, tone: 'warn', color: [254, 215, 170] }),
   Object.freeze({ value: 'Media', rank: 2, tone: 'info', color: [219, 234, 254] }),
-  Object.freeze({ value: 'Baja', rank: 3, tone: 'neutral', color: [229, 231, 235] })
+  Object.freeze({ value: 'Baja', rank: 3, tone: 'neutral', color: [229, 231, 235] }),
+  Object.freeze({ value: QA_ETIQUETA_OMITIDO, rank: 4, tone: 'neutral', color: [209, 213, 219] })
 ]);
 
-const OBS_SEPARATOR = ' || ';
 const normObsKey = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
-const cleanObsText = s => String(s ?? '').replace(/\s*\n\s*/g, ' ').replace(/\|/g, '/').trim();
+
+/** ¿La etiqueta indicada es "Omitido" (sin importar mayúsculas ni tildes)? */
+export const esEtiquetaOmitida = raw => normObsKey(raw) === normObsKey(QA_ETIQUETA_OMITIDO);
 
 /** Información de presentación de una prioridad (acepta mayúsculas y tildes en cualquier forma). */
 export function prioridadQaInfo(raw) {
@@ -357,35 +363,4 @@ export function prioridadQaInfo(raw) {
   const key = normObsKey(txt);
   const hit = QA_PRIORIDADES.find(p => normObsKey(p.value) === key);
   return hit ? { ...hit } : { value: txt, rank: 99, tone: 'neutral', color: [229, 231, 235] };
-}
-
-/** Convierte el texto de la columna `qa_observacion` en una lista `[{ priority, comment }]`. */
-export function parseObservacionesQa(raw) {
-  return String(raw ?? '')
-    .split('||')
-    .map(s => s.trim())
-    .filter(Boolean)
-    .map(entry => {
-      const pm = entry.match(/prioridad\s*:\s*([^|]*)/i);
-      const cm = entry.match(/comentario\s*:\s*([\s\S]*)$/i);
-      const priorityRaw = pm ? pm[1].trim() : '';
-      return {
-        priority: priorityRaw ? prioridadQaInfo(priorityRaw).value : '',
-        comment: cm ? cm[1].trim() : (pm ? '' : entry)
-      };
-    })
-    .filter(o => o.priority || o.comment);
-}
-
-/** Serializa una lista `[{ priority, comment }]` al texto de la columna `qa_observacion`. */
-export function serializarObservacionesQa(list = []) {
-  return (list || [])
-    .map(o => {
-      const comment = cleanObsText(o?.comment);
-      if (!comment) return '';
-      const priority = cleanObsText(o?.priority);
-      return [priority ? `Prioridad: ${priority}` : '', `Comentario: ${comment}`].filter(Boolean).join(' | ');
-    })
-    .filter(Boolean)
-    .join(OBS_SEPARATOR);
 }

@@ -174,6 +174,17 @@ export async function removeTestFromPyFile(t) {
   });
 }
 
+/** Añade (`skip = true`) o retira (`skip = false`) la marca `@pytest.mark.skip` de la función del test. */
+export async function setTestSkipInPy(t, skip) {
+  if (!workspaceCtrl || !t) return { ok: false, found: false, changed: false, path: '', error: 'Workspace no inicializado.' };
+  return workspaceCtrl.setTestSkipMark({
+    pyRoute: getActivePyRoute(),
+    funcNames: getCandidateFuncNames(t),
+    skip,
+    reason: 'Omitido por QA'
+  });
+}
+
 /**
  * Sincroniza `state.md.raw` hacia `<qa-workspace>` y ejecuta el guardado a disco
  * (con guardián de integridad vía server.py).
