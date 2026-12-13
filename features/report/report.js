@@ -8,7 +8,7 @@
 //     llegan mediante hooks (getContext, getTestDoc, chartSpecs, collectCode).
 //   · Administra el estado global `report` en ../interactions.js.
 
-import { CFG, label, DUP, ABSOLUTE, estadoDe, metricaOculta } from '../common.js';
+import { CFG, label, DUP, ABSOLUTE, estadoDe, metricaOculta, prioridadQaInfo } from '../common.js';
 import {
   REPORT_INITIAL_STATE,
   registerFeatureState,
@@ -37,6 +37,8 @@ const TAG_NAME = 'qa-report';
 const FEATURE_NAME = 'report';
 const CSS_URL = new URL('./report.css', import.meta.url).href;
 const DOWNLOAD_GAP_MS = 150;
+const PREVIEW_MAX_TESTS = 3;
+const PREVIEW_DEBOUNCE_MS = 450;
 const controllers = new WeakMap();
 
 const FORMATS = Object.freeze({
@@ -62,6 +64,7 @@ const REPORT_BLOCKS = Object.freeze([
   { id: 'descriptions', group: 'general', label: 'Descripciones de implementación (fallos y omitidos)', formats: ['pdf', 'md'], on: true },
   { id: 'commitHistory', group: 'general', label: 'Evolución de ejecuciones por commit', formats: ['pdf', 'md'], on: true },
   { id: 'globalCharts', group: 'general', label: 'Visión gráfica global', formats: ['pdf'], on: false },
+  { id: 'qaObservations', group: 'general', label: 'Observaciones QA (resumen por prioridad)', formats: ['pdf', 'md'], on: true },
   { id: 'heatmap', group: 'general', label: 'Mapa de calor', formats: ['pdf', 'md'], on: true },
   { id: 'methodology', group: 'general', label: 'Metodología', formats: ['pdf', 'md'], on: true },
   { id: 'testHeader', group: 'test', label: 'Estado, ciclo de vida y commits', formats: ['pdf', 'md'], on: true },
@@ -69,6 +72,7 @@ const REPORT_BLOCKS = Object.freeze([
   { id: 'testMetrics', group: 'test', label: 'Tabla de métricas del último commit', formats: ['pdf', 'md'], on: true },
   { id: 'testDocs', group: 'test', label: 'Documentación funcional', formats: ['pdf', 'md'], on: true },
   { id: 'testNote', group: 'test', label: 'Nota (.md)', formats: ['pdf', 'md'], on: true },
+  { id: 'testObservations', group: 'test', label: 'Observaciones QA', formats: ['pdf', 'md'], on: true },
   { id: 'testCode', group: 'test', label: 'Código del test', formats: ['pdf', 'md'], on: false },
   { id: 'testHistory', group: 'test', label: 'Histórico de métricas por commit', formats: ['pdf', 'md'], on: true },
   { id: 'testCharts', group: 'test', label: 'Gráficos de evolución por métrica', formats: ['pdf'], on: false }
@@ -263,6 +267,21 @@ function buildTestHistoryData(R, t) {
   return { cols, rows };
 }
 
+/** Ordena observaciones QA por prioridad (la más alta primero). */
+const sortObs = list =>
+  [...(list || [])].sort((a, b) => prioridadQaInfo(a.priority).rank - prioridadQaInfo(b.priority).rank);
+
+/** Observaciones QA de los tests del informe, ordenadas por prioridad y luego por nombre de test. */
+function collectObservations(R, getObservations) {
+  const out = [];
+  for (const t of R.tests) {
+    for (const o of getObservations(t) || []) {
+      out.push({ t, comment: o.comment, info: prioridadQaInfo(o.priority) });
+    }
+  }
+  return out.sort((a, b) => a.info.rank - b.info.rank || a.t.name.localeCompare(b.t.name));
+}
+
 /** Datos tabulares de evolución global por commit (equivalente tabular del gráfico global). */
 function buildGlobalHistoryRows(R) {
   return R.commits.map((c, i) => {
@@ -289,7 +308,8 @@ async function buildPdf(R, {
   fileBase = '',
   story = null,
   getDoc = () => null,
-  chartSpecs = null
+  chartSpecs = null,
+  getObservations = () => []
 } = {}) {
   const jsPDF = window.jspdf?.jsPDF;
   if (!jsPDF) throw new Error('jsPDF no está disponible.');
@@ -299,6 +319,7 @@ async function buildPdf(R, {
   const withGlobalCharts = Boolean(on('globalCharts') && window.Chart);
   const withTestCharts = Boolean(on('testCharts') && window.Chart);
   const hasTestBlocks = TEST_BLOCK_IDS.some(on);
+  const obsList = on('qaObservations') ? collectObservations(R, getObservations) : [];
   const metricSpec = typeof chartSpecs?.metric === 'function' ? chartSpecs.metric : null;
   const globalSpec = typeof chartSpecs?.global === 'function' ? chartSpecs.global : null;
   const descOf = t => String(getDoc(t)?.descripcion || '');
@@ -420,6 +441,25 @@ async function buildPdf(R, {
     return y;
   });
 
+  // === Observaciones QA ===
+  if (obsList.length) addFitted((td, y) => {
+    td.setFontSize(14); td.setTextColor(0); td.text('Observaciones QA', 8, y);
+    td.autoTable({
+      startY: y + 6, margin: SMALL_MARGIN, theme: 'grid',
+      styles: { fontSize: 8, cellPadding: 2, valign: 'middle' },
+      headStyles: { fillColor: [55, 65, 81] },
+      columnStyles: { 0: { cellWidth: 56, fontSize: 7.2 }, 1: { cellWidth: 24, halign: 'center' } },
+      head: [['Test', 'Prioridad', 'Comentario']],
+      body: obsList.map(o => [
+        o.t.name.replace(/^test_/, ''),
+        { content: pdfSafe(o.info.value), fill: o.info.color },
+        pdfSafe(o.comment) || '-'
+      ]),
+      didParseCell: d => { if (d.section === 'body' && d.column.index === 1 && d.cell.raw?.fill) d.cell.styles.fillColor = d.cell.raw.fill; }
+    });
+    return td.lastAutoTable.finalY + 5;
+  });
+
   // === Mapa de calor ===
   if (on('heatmap') && R.tests.length > 1) {
     addFitted((td, y) => {
@@ -518,6 +558,23 @@ async function buildPdf(R, {
       y = td.lastAutoTable.finalY + 4;
     }
 
+    const tObs = on('testObservations') ? sortObs(getObservations(t)) : [];
+    if (tObs.length) {
+      td.autoTable({
+        startY: y, margin: SMALL_MARGIN, theme: 'grid',
+        styles: { fontSize: 8.5, cellPadding: 2 },
+        headStyles: { fillColor: [55, 65, 81] },
+        columnStyles: { 0: { cellWidth: 28, halign: 'center' } },
+        head: [['Prioridad', 'Observación QA']],
+        body: tObs.map(o => {
+          const info = prioridadQaInfo(o.priority);
+          return [{ content: pdfSafe(info.value), fill: info.color }, pdfSafe(o.comment) || '-'];
+        }),
+        didParseCell: d => { if (d.section === 'body' && d.column.index === 0 && d.cell.raw?.fill) d.cell.styles.fillColor = d.cell.raw.fill; }
+      });
+      y = td.lastAutoTable.finalY + 4;
+    }
+
     if (on('testCode')) {
       const codeInfo = codeByTest?.get(t.name) || null;
       const codeHeader = codeInfo
@@ -595,7 +652,7 @@ async function buildPdf(R, {
   if (!doc) throw new Error('El contenido seleccionado no genera ninguna sección para este informe.');
   const n = doc.getNumberOfPages();
   for (let p = 1; p <= n; p++) { doc.setPage(p); doc.setFontSize(8); doc.setTextColor(120); doc.text(`Página ${p} de ${n}`, A4_W - 8, doc.internal.pageSize.getHeight() - 5, { align: 'right' }); }
-  descargarBlob(doc.output('blob'), exportFileName(R, 'pdf', fileBase));
+  return { blob: doc.output('blob'), fileName: exportFileName(R, 'pdf', fileBase) };
 }
 
 async function buildMarkdown(R, {
@@ -603,10 +660,12 @@ async function buildMarkdown(R, {
   codeByTest = null,
   fileBase = '',
   story = null,
-  getDoc = () => null
+  getDoc = () => null,
+  getObservations = () => []
 } = {}) {
   const on = id => blocks.has(id);
   const hasTestBlocks = TEST_BLOCK_IDS.some(on);
+  const obsList = on('qaObservations') ? collectObservations(R, getObservations) : [];
   const descOf = t => String(getDoc(t)?.descripcion || '');
   const storyText = String(story?.text || '');
   const S = buildReportSummary(R, descOf);
@@ -645,6 +704,12 @@ async function buildMarkdown(R, {
     out.push('### Evolución de ejecuciones por commit', tbl(
       ['Commit', 'Fecha', 'Ejecutados', 'Exitosos', 'Fallando', 'Omitidos'],
       gHist.map(r => [`\`${r.hashShort}\``, r.fechaShort, r.n, r.ok, r.f, r.s])
+    ));
+  }
+  if (obsList.length) {
+    out.push('---', '## Observaciones QA', tbl(
+      ['Test', 'Prioridad', 'Comentario'],
+      obsList.map(o => [o.t.name.replace(/^test_/, ''), o.info.value, o.comment])
     ));
   }
   if (on('heatmap') && R.tests.length > 1) {
@@ -699,6 +764,13 @@ async function buildMarkdown(R, {
     }
     const tDesc = on('testNote') ? descOf(t) : '';
     if (tDesc) out.push('#### Nota del test', quote(tDesc));
+    const tObs = on('testObservations') ? sortObs(getObservations(t)) : [];
+    if (tObs.length) {
+      out.push('#### Observaciones QA', tbl(
+        ['Prioridad', 'Comentario'],
+        tObs.map(o => [prioridadQaInfo(o.priority).value, o.comment])
+      ));
+    }
     if (on('testCode')) {
       const codeInfo = codeByTest?.get(t.name) || null;
       if (codeInfo) {
@@ -726,7 +798,12 @@ async function buildMarkdown(R, {
   }
   if (on('methodology')) out.push('---', '## Metodología', ...CFG.METODOLOGIA.flatMap(sec => [`### ${sec.title}`, sec.items.map(i => `- ${i}`).join('\n')]));
   if (!out.length) throw new Error('El contenido seleccionado no genera ninguna sección para este informe.');
-  descargarBlob(new Blob([out.join('\n\n') + '\n'], { type: 'text/markdown;charset=utf-8' }), exportFileName(R, 'md', fileBase));
+  const text = out.join('\n\n') + '\n';
+  return {
+    blob: new Blob([text], { type: 'text/markdown;charset=utf-8' }),
+    fileName: exportFileName(R, 'md', fileBase),
+    text
+  };
 }
 
 const BUILDERS = Object.freeze({ pdf: buildPdf, md: buildMarkdown });
@@ -746,7 +823,10 @@ export class QaReport extends HTMLElement {
     this._format = 'pdf';
     this._selected = new Set();
     this._blocks = defaultBlocks();
-    this._advancedOpen = false;
+    this._view = 'main';
+    this._previewTimer = null;
+    this._previewSeq = 0;
+    this._previewUrl = '';
     this._separate = false;
     this._context = null;
     this._busy = false;
@@ -760,6 +840,7 @@ export class QaReport extends HTMLElement {
     this._hooks = {
       getContext: null,
       getTestDoc: null,
+      getTestObservations: null,
       chartSpecs: null,
       collectCode: null,
       onBeforeOpen: null,
@@ -773,60 +854,78 @@ export class QaReport extends HTMLElement {
     const modalEl = document.createElement('qa-modal');
     modalEl.setAttribute('part', 'modal');
     modalEl.innerHTML = `
-      <div class="rp-lbl">Selecciona los tests a incluir en el informe</div>
+      <div class="rp-view" data-ref="mainView">
+        <div class="rp-lbl">Selecciona los tests a incluir en el informe</div>
 
-      <qa-checklist
-        data-ref="checklist"
-        class="rp-checklist"
-        search-placeholder="Buscar por nombre o AC..."
-        empty-text="No hay tests disponibles."
-        no-match-text="No hay tests que coincidan con la búsqueda."
-      ></qa-checklist>
+        <qa-checklist
+          data-ref="checklist"
+          class="rp-checklist"
+          search-placeholder="Buscar por nombre o AC..."
+          empty-text="No hay tests disponibles."
+          no-match-text="No hay tests que coincidan con la búsqueda."
+        ></qa-checklist>
 
-      <div class="rp-opts">
-        <label class="rp-chk hidden" data-ref="chartsWrap">
-          <input type="checkbox" data-ref="chartsChk"> Incluir gráficos en el PDF
-        </label>
-        <label class="rp-chk">
-          <input type="checkbox" data-ref="codeChk"> Incluir código de cada test
-        </label>
-        <label class="rp-chk" title="Genera y descarga un archivo individual por cada test seleccionado">
-          <input type="checkbox" data-ref="separateChk"> Informes por separado
-        </label>
-        <qa-button
-          class="rp-adv-toggle"
-          data-ref="advToggle"
-          variant="ghost"
-          size="xs"
-          aria-expanded="false"
-          title="Elegir qué contenido incluir en el informe"
-        >⚙ Opciones avanzadas ▾</qa-button>
+        <div class="rp-opts">
+          <label class="rp-chk hidden" data-ref="chartsWrap">
+            <input type="checkbox" data-ref="chartsChk"> Incluir gráficos en el PDF
+          </label>
+          <label class="rp-chk">
+            <input type="checkbox" data-ref="codeChk"> Incluir código de cada test
+          </label>
+          <label class="rp-chk" title="Genera y descarga un archivo individual por cada test seleccionado">
+            <input type="checkbox" data-ref="separateChk"> Informes por separado
+          </label>
+          <qa-button
+            class="rp-adv-toggle"
+            data-ref="advOpen"
+            variant="ghost"
+            size="xs"
+            title="Elegir el contenido del informe con vista previa en vivo"
+          >⚙ Opciones avanzadas ›</qa-button>
+        </div>
       </div>
 
-      <div class="rp-adv hidden" data-ref="advPanel">
-        <div class="rp-adv-head">
-          <span class="rp-adv-title">Contenido del informe</span>
-          <qa-button data-ref="advReset" variant="ghost" size="xs" title="Restablecer el contenido por defecto">↺ Por defecto</qa-button>
+      <div class="rp-view hidden" data-ref="previewView">
+        <div class="rp-pv-grid">
+          <aside class="rp-pv-side">
+            <div class="rp-adv-head">
+              <span class="rp-adv-title">Contenido del informe</span>
+              <qa-button data-ref="advReset" variant="ghost" size="xs" title="Restablecer el contenido por defecto">↺ Por defecto</qa-button>
+            </div>
+            <div class="rp-adv-sub">Secciones del informe</div>
+            <qa-checklist
+              data-ref="generalBlocks"
+              class="rp-block-list"
+              hide-search
+              empty-text="Sin secciones disponibles."
+            ></qa-checklist>
+            <div class="rp-adv-sub">Contenido de cada test</div>
+            <qa-checklist
+              data-ref="testBlocks"
+              class="rp-block-list"
+              hide-search
+              empty-text="Sin contenido disponible."
+            ></qa-checklist>
+          </aside>
+
+          <section class="rp-pv-main">
+            <div class="rp-pv-bar">
+              <span class="rp-pv-status" data-ref="pvStatus"></span>
+              <qa-button data-ref="pvRefresh" size="xs" title="Volver a generar la vista previa">🔄 Actualizar</qa-button>
+            </div>
+            <div class="rp-pv-stage">
+              <iframe class="rp-pv-frame hidden" data-ref="pvFrame" title="Vista previa del informe PDF"></iframe>
+              <pre class="rp-pv-text hidden" data-ref="pvText"></pre>
+              <div class="rp-pv-msg" data-ref="pvMsg"></div>
+            </div>
+          </section>
         </div>
-        <div class="rp-adv-sub">Secciones del informe</div>
-        <qa-checklist
-          data-ref="generalBlocks"
-          class="rp-block-list"
-          hide-search
-          empty-text="Sin secciones disponibles."
-        ></qa-checklist>
-        <div class="rp-adv-sub">Contenido de cada test</div>
-        <qa-checklist
-          data-ref="testBlocks"
-          class="rp-block-list"
-          hide-search
-          empty-text="Sin contenido disponible."
-        ></qa-checklist>
       </div>
 
       <span class="rp-count" data-ref="count" slot="footer-start"></span>
       <div class="rp-row" slot="footer">
-        <qa-button variant="ghost" size="sm" data-modal-close>Cancelar</qa-button>
+        <qa-button variant="ghost" size="sm" data-ref="cancel" data-modal-close>Cancelar</qa-button>
+        <qa-button variant="ghost" size="sm" class="hidden" data-ref="advBack">‹ Volver</qa-button>
         <qa-button variant="primary" size="sm" data-ref="confirm">Descargar</qa-button>
       </div>
     `;
@@ -839,13 +938,22 @@ export class QaReport extends HTMLElement {
     this._separateChk = q('separateChk');
     this._countEl = q('count');
     this._confirmBtn = q('confirm');
-    this._advToggle = q('advToggle');
-    this._advPanel = q('advPanel');
+    this._mainView = q('mainView');
+    this._previewView = q('previewView');
+    this._cancelBtn = q('cancel');
+    this._backBtn = q('advBack');
+    this._pvStatus = q('pvStatus');
+    this._pvFrame = q('pvFrame');
+    this._pvText = q('pvText');
+    this._pvMsg = q('pvMsg');
 
     this._modal = createModal(modalEl, {
       heading: FORMATS.pdf.heading,
       initialFocus: '[data-ref="confirm"]',
-      onClose: () => this._publishState({ open: false })
+      onClose: () => {
+        this._leavePreview();
+        this._publishState({ open: false });
+      }
     });
 
     this._checklist = createChecklist(q('checklist'), {
@@ -987,14 +1095,11 @@ export class QaReport extends HTMLElement {
       return false;
     }
 
-    const build = BUILDERS[fmtKey];
-    const baseOpts = {
-      blocks: effBlocks,
-      fileBase: ctx.fileBase || '',
-      story: ctx.story || null,
-      getDoc: t => this._hooks.getTestDoc?.(t) || null,
-      chartSpecs: this._hooks.chartSpecs || null
+    const build = async (...args) => {
+      const res = await BUILDERS[fmtKey](...args);
+      descargarBlob(res.blob, res.fileName);
     };
+    const baseOpts = this._buildOpts(ctx, effBlocks);
 
     this._setBusy(
       fmtKey,
@@ -1095,7 +1200,7 @@ export class QaReport extends HTMLElement {
 
     const meta = FORMATS[this._format];
     const isPdf = this._format === 'pdf';
-    this._modal.setTitle(meta.heading);
+    this._modal.setTitle(this._view === 'preview' ? `Vista previa y contenido del ${meta.label}` : meta.heading);
     this._chartsWrap.classList.toggle('hidden', !isPdf);
     const chartsOn = CHART_BLOCK_IDS.filter(id => this._blocks.has(id)).length;
     this._chartsChk.checked = chartsOn === CHART_BLOCK_IDS.length;
@@ -1140,6 +1245,7 @@ export class QaReport extends HTMLElement {
     this._countEl.textContent = countTxt;
 
     this._confirmBtn.disabled = count === 0 || contentCount === 0;
+    this._schedulePreview();
     if (count === 0) {
       this._confirmBtn.textContent = `Descargar ${meta.label}`;
     } else if (separate && count > 1) {
@@ -1212,11 +1318,145 @@ export class QaReport extends HTMLElement {
     this._renderBody();
   }
 
-  _syncAdvanced() {
-    const open = this._advancedOpen;
-    this._advPanel.classList.toggle('hidden', !open);
-    this._advToggle.setAttribute('aria-expanded', String(open));
-    this._advToggle.textContent = open ? '⚙ Opciones avanzadas ▴' : '⚙ Opciones avanzadas ▾';
+  /** Opciones comunes de los generadores (descarga y vista previa comparten exactamente las mismas). */
+  _buildOpts(ctx, blocks) {
+    return {
+      blocks,
+      fileBase: ctx?.fileBase || '',
+      story: ctx?.story || null,
+      getDoc: t => this._hooks.getTestDoc?.(t) || null,
+      getObservations: t => this._hooks.getTestObservations?.(t) || [],
+      chartSpecs: this._hooks.chartSpecs || null
+    };
+  }
+
+  /* ── Vista de contenido con vista previa en vivo ── */
+
+  _setView(view) {
+    const preview = view === 'preview';
+    this._view = preview ? 'preview' : 'main';
+    this._mainView.classList.toggle('hidden', preview);
+    this._previewView.classList.toggle('hidden', !preview);
+    this._cancelBtn.classList.toggle('hidden', preview);
+    this._backBtn.classList.toggle('hidden', !preview);
+
+    if (preview) {
+      this._modal.style.setProperty('--mo-width', '1200px');
+      this._modal.style.setProperty('--mo-max-h', '94vh');
+    } else {
+      this._modal.style.removeProperty('--mo-width');
+      this._modal.style.removeProperty('--mo-max-h');
+    }
+
+    const meta = FORMATS[this._format];
+    this._modal.setTitle(preview ? `Vista previa y contenido del ${meta.label}` : meta.heading);
+
+    if (preview) {
+      this._showPreview('msg', 'Preparando vista previa…');
+      this._schedulePreview(0);
+    } else {
+      this._cancelPreview();
+    }
+  }
+
+  _leavePreview() {
+    this._cancelPreview();
+    if (this._previewUrl) this._revokePreview();
+    if (this._view !== 'main') this._setView('main');
+  }
+
+  _showPreview(kind, text = '') {
+    this._pvFrame.classList.toggle('hidden', kind !== 'pdf');
+    this._pvText.classList.toggle('hidden', kind !== 'md');
+    this._pvMsg.classList.toggle('hidden', kind !== 'msg');
+    if (kind === 'msg') this._pvMsg.textContent = text;
+  }
+
+  _revokePreview() {
+    if (this._previewUrl) {
+      URL.revokeObjectURL(this._previewUrl);
+      this._previewUrl = '';
+    }
+    this._pvFrame.src = 'about:blank';
+  }
+
+  _cancelPreview() {
+    clearTimeout(this._previewTimer);
+    this._previewTimer = null;
+    this._previewSeq++;
+  }
+
+  _schedulePreview(delay = PREVIEW_DEBOUNCE_MS) {
+    if (this._view !== 'preview') return;
+    clearTimeout(this._previewTimer);
+    this._pvStatus.textContent = 'Actualizando vista previa…';
+    this._previewTimer = setTimeout(() => this._runPreview(), delay);
+  }
+
+  /** Genera el informe con los bloques activos para un máximo de PREVIEW_MAX_TESTS tests y lo muestra. */
+  async _runPreview() {
+    this._previewTimer = null;
+    const seq = ++this._previewSeq;
+    const ctx = this._context;
+    const R = ctx?.report;
+    if (!R || this._view !== 'preview') return;
+
+    const fmtKey = this._format;
+    const meta = FORMATS[fmtKey];
+    const blocks = this._effectiveBlocks(fmtKey);
+    const total = this._selected.size;
+    const picked = [...this._selected].sort((a, b) => a - b).slice(0, PREVIEW_MAX_TESTS);
+
+    if (!picked.length) {
+      this._revokePreview();
+      this._pvStatus.textContent = 'Sin tests seleccionados';
+      this._showPreview('msg', 'Selecciona al menos un test en la vista anterior para ver la vista previa.');
+      return;
+    }
+    if (!blocks.size) {
+      this._revokePreview();
+      this._pvStatus.textContent = 'Sin contenido seleccionado';
+      this._showPreview('msg', 'Activa al menos un bloque de contenido para ver la vista previa.');
+      return;
+    }
+
+    const names = picked.map(i => R.tests[i]?.name).filter(Boolean);
+    this._pvStatus.textContent = `Generando ${meta.label} con ${picked.length} de ${total} tests…`;
+    this._pvStatus.title = names.join('\n');
+
+    try {
+      await wait(30);
+      if (seq !== this._previewSeq) return;
+
+      const scoped = scopeReport(R, picked, 'multi');
+      const codeByTest = blocks.has('testCode') ? await this._collectCode(scoped.tests) : null;
+      if (seq !== this._previewSeq) return;
+
+      const res = await BUILDERS[fmtKey](scoped, { ...this._buildOpts(ctx, blocks), codeByTest });
+      if (seq !== this._previewSeq) return;
+
+      if (fmtKey === 'pdf') {
+        const url = URL.createObjectURL(res.blob);
+        const old = this._previewUrl;
+        this._previewUrl = url;
+        this._pvFrame.src = `${url}#toolbar=0&navpanes=0`;
+        if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
+        this._showPreview('pdf');
+      } else {
+        this._pvText.textContent = res.text ?? await res.blob.text();
+        this._pvText.scrollTop = 0;
+        this._showPreview('md');
+      }
+
+      this._pvStatus.textContent = total > picked.length
+        ? `Vista previa con ${picked.length} de ${total} tests (máx. ${PREVIEW_MAX_TESTS}); la descarga incluye todos`
+        : `Vista previa con ${picked.length} ${picked.length === 1 ? 'test' : 'tests'}`;
+    } catch (e) {
+      if (seq !== this._previewSeq) return;
+      this._revokePreview();
+      this._pvStatus.textContent = 'No se pudo generar la vista previa';
+      this._showPreview('msg', `No se pudo generar la vista previa: ${e?.message || e}`);
+    }
   }
 
   _confirm() {
@@ -1266,9 +1506,12 @@ export class QaReport extends HTMLElement {
       const ref = el?.dataset.ref;
       if (ref === 'confirm') {
         if (!el.disabled) this._confirm();
-      } else if (ref === 'advToggle') {
-        this._advancedOpen = !this._advancedOpen;
-        this._syncAdvanced();
+      } else if (ref === 'advOpen') {
+        this._setView('preview');
+      } else if (ref === 'advBack') {
+        this._leavePreview();
+      } else if (ref === 'pvRefresh') {
+        this._schedulePreview(0);
       } else if (ref === 'advReset') {
         this._blocks = defaultBlocks();
         this._renderBody();

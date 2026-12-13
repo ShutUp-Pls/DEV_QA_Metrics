@@ -67,7 +67,9 @@ export function initWorkspace(hooks = {}) {
     onFieldAdd: hooks.onFieldAdd || null,
     onFieldDelete: hooks.onFieldDelete || null,
     onNoteSave: hooks.onNoteSave || null,
-    onNoteToggle: hooks.onNoteToggle || null
+    onNoteToggle: hooks.onNoteToggle || null,
+    onObservationAdd: hooks.onObservationAdd || null,
+    onObservationDelete: hooks.onObservationDelete || null
   });
   return workspaceCtrl;
 }

@@ -92,6 +92,26 @@
 .ws-split.is-md-right .ws-md-editor { grid-column: 3; grid-row: 2; }
 .ws-code-editor { grid-column: 3; grid-row: 2; height: 100%; min-height: 0; }
 
+/* Observaciones QA */
+.ws-row { display: flex; gap: 0.45rem; align-items: center; flex-wrap: wrap; }
+.ws-obs-btn { flex-shrink: 0; }
+.ws-obs-target { font-size: 0.8rem; font-weight: 700; color: var(--_ws-sec); word-break: break-word; }
+.ws-obs-list { display: flex; flex-direction: column; gap: 0.5rem; max-height: 260px; overflow-y: auto; }
+.ws-obs-item { border: 1px solid var(--_ws-bd); border-radius: 0.4rem; padding: 0.5rem 0.65rem; background: var(--_ws-head-bg); }
+.ws-obs-item-hd { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.3rem; }
+.ws-obs-item-body { white-space: pre-wrap; word-break: break-word; font-size: 0.8rem; line-height: 1.45; color: var(--_ws-txt); }
+.ws-obs-empty { padding: 0.7rem; text-align: center; font-size: 0.78rem; font-style: italic; color: var(--_ws-mut); border: 1px dashed var(--_ws-bd); border-radius: 0.4rem; }
+.ws-obs-form { display: flex; flex-direction: column; gap: 0.55rem; padding-top: 0.6rem; border-top: 1px dashed var(--_ws-bd); }
+.ws-obs-field { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.78rem; font-weight: 700; color: var(--_ws-sec); }
+.ws-obs-field select, .ws-obs-field textarea {
+  width: 100%; padding: 0.42rem 0.6rem; font-family: inherit; font-size: 0.82rem; font-weight: 400;
+  color: var(--_ws-txt); background: var(--_ws-bg);
+  border: 1px solid var(--_ws-bd); border-radius: 0.375rem;
+}
+.ws-obs-field textarea { resize: vertical; min-height: 80px; line-height: 1.45; }
+.ws-obs-field select:focus, .ws-obs-field textarea:focus { outline: 0; border-color: var(--_ws-pri); }
+.ws-obs-err { font-size: 0.78rem; font-weight: 600; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; border-radius: 0.35rem; padding: 0.4rem 0.6rem; }
+
 @media (max-width: 1050px) {
   .ws-split { grid-template-columns: 1fr !important; grid-template-rows: auto; gap: 0.85rem; height: auto; min-height: 0; }
   .ws-head, .ws-pane-left, .ws-md-editor, .ws-code-editor, .ws-split.is-md-right .ws-md-editor { grid-column: auto; grid-row: auto; }

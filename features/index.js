@@ -20,7 +20,12 @@ export {
   isSkip,
   isPass,
   isFail,
-  metricaOculta
+  metricaOculta,
+  QA_OBS_COLUMN,
+  QA_PRIORIDADES,
+  prioridadQaInfo,
+  parseObservacionesQa,
+  serializarObservacionesQa
 } from './common.js';
 export {
   PROJECT_ROUTE_INITIAL_STATE,

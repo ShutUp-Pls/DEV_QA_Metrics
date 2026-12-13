@@ -77,14 +77,85 @@
   --btn-pad: .2rem .45rem;
   --btn-font-size: .76rem;
 }
-.rp-adv {
+.rp-view {
+  display: flex;
+  flex-direction: column;
+  gap: .75rem;
+}
+.rp-pv-grid {
+  display: grid;
+  grid-template-columns: minmax(260px, 320px) minmax(0, 1fr);
+  gap: .8rem;
+  align-items: stretch;
+}
+.rp-pv-side {
   display: flex;
   flex-direction: column;
   gap: .45rem;
-  padding: .6rem .7rem;
-  border: 1px dashed var(--rp-adv-border, var(--_rp-adv-bd));
+  min-width: 0;
+  max-height: 66vh;
+  overflow-y: auto;
+  padding-right: .2rem;
+}
+.rp-pv-main {
+  display: flex;
+  flex-direction: column;
+  gap: .4rem;
+  min-width: 0;
+}
+.rp-pv-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+.rp-pv-status {
+  font-size: .76rem;
+  font-weight: 600;
+  color: var(--rp-muted, var(--_rp-mut));
+}
+.rp-pv-stage {
+  position: relative;
+  height: 66vh;
+  border: 1px solid var(--rp-adv-border, var(--_rp-adv-bd));
   border-radius: .45rem;
   background: var(--rp-adv-bg, var(--_rp-adv-bg));
+  overflow: hidden;
+}
+.rp-pv-frame {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+.rp-pv-text {
+  margin: 0;
+  height: 100%;
+  overflow: auto;
+  padding: .7rem .85rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: .74rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--rp-sec, var(--_rp-sec));
+}
+.rp-pv-msg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  text-align: center;
+  font-size: .82rem;
+  color: var(--rp-muted, var(--_rp-mut));
+  pointer-events: none;
+}
+@media (max-width: 860px) {
+  .rp-pv-grid { grid-template-columns: 1fr; }
+  .rp-pv-side { max-height: none; }
+  .rp-pv-stage { height: 56vh; }
 }
 .rp-adv-head {
   display: flex;

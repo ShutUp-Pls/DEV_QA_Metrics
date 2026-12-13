@@ -15,6 +15,7 @@ import {
 import {
   CFG, label, piso, DUP, ABSOLUTE, estadoDe, isFail, isSkip, normalizeRelPath,
   MD_FORMAT, PY_FORMAT,
+  QA_OBS_COLUMN, parseObservacionesQa,
   getProjectRouteActiveStory, getProjectRouteActivePy, getProjectRoutePyFiles,
   getProjectRouteCommits
 } from '../features/index.js';
@@ -381,6 +382,7 @@ export function analyze(rows, refMode = state.ui.refMode) {
       e.reps.filter(isFail).forEach(r => { const m = String(r.mensaje_error || '').trim(); if (m) em[m] = (em[m] || 0) + 1; });
       const ems = Object.entries(em).sort((a, b) => b[1] - a[1]);
       const sample = e.reps.at(-1) || {};
+      const qaObs = [...e.reps].reverse().map(r => String(r[QA_OBS_COLUMN] ?? '').trim()).find(Boolean) || '';
       return {
         i: e.i,
         failed,
@@ -389,7 +391,8 @@ export function analyze(rows, refMode = state.ui.refMode) {
         err: ems[0]?.[0] || '', errN: ems.length,
         rutaCompleta: String(sample.ruta_completa || '').trim(),
         moduloArchivo: String(sample.modulo_archivo || '').trim(),
-        marcadores: String(sample.marcadores || '').trim()
+        marcadores: String(sample.marcadores || '').trim(),
+        qaObs
       };
     });
 
@@ -424,7 +427,8 @@ export function analyze(rows, refMode = state.ui.refMode) {
       dup: 0, xs: ent.map(e => e.i),
       states: ent.map(e => e.failed ? 'fail' : e.skipped ? 'skip' : 'pass'),
       fixK: fixPos >= 0 ? fixPos : null, rutaCompleta: lastE.rutaCompleta, filePath, nodeFunc,
-      moduloArchivo: lastE.moduloArchivo, marcadores: lastE.marcadores
+      moduloArchivo: lastE.moduloArchivo, marcadores: lastE.marcadores,
+      qaObs: [...ent].reverse().map(e => e.qaObs).find(Boolean) || ''
     });
   }
 
@@ -464,7 +468,8 @@ export function analyze(rows, refMode = state.ui.refMode) {
       filePath,
       nodeFunc: firma,
       moduloArchivo,
-      marcadores: ''
+      marcadores: '',
+      qaObs: ''
     });
   }
 
@@ -1391,6 +1396,9 @@ export function mdInfoDe(t) {
 /** Nota de implementación del test leída del .md. */
 export const descDe = t => mdInfoDe(t)?.data?.descripcion || '';
 
+/** Observaciones QA del test (columna `qa_observacion` del .csv): `[{ priority, comment }]`. */
+export const observacionesQaDe = t => parseObservacionesQa(t?.qaObs);
+
 /* ══════════════════════════════════════════════════════════════════════
  * 3 · Gestión de tests: ACs, plantillas, alta/baja (.md/.csv) y resiliencia
  * ══════════════════════════════════════════════════════════════════════ */
@@ -2223,6 +2231,70 @@ function splitCsvRecordsPreservingRaw(csvText, delim) {
   return records;
 }
 
+/** Predicado que reconoce las filas de un test por `nombre_caso_prueba` o por el final de `ruta_completa`. */
+function buildCsvTestMatcher(headerFields, cleanName, { exact = false } = {}) {
+  const headerLow = headerFields.map(h => h.trim().toLowerCase());
+  const nameCol = headerLow.indexOf('nombre_caso_prueba');
+  const pathCol = headerLow.indexOf('ruta_completa');
+
+  return rec => {
+    if (nameCol >= 0 && nameCol < rec.fields.length) {
+      const val = rec.fields[nameCol].trim().toLowerCase();
+      if (val === cleanName || (!exact && val.startsWith(cleanName + '['))) return true;
+    }
+    if (pathCol >= 0 && pathCol < rec.fields.length) {
+      const ruta = rec.fields[pathCol].trim().toLowerCase();
+      const tail = ruta.includes('::') ? ruta.split('::').at(-1) : ruta;
+      if (tail === cleanName || (!exact && tail.startsWith(cleanName + '['))) return true;
+    }
+    return false;
+  };
+}
+
+const csvLine = fields => fields.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',') + '\n';
+
+/**
+ * Escribe el texto de observaciones QA en la columna `qa_observacion` de todas las filas de un test
+ * (crea la columna si el CSV aún no la tiene). Las demás filas conservan su formato original.
+ */
+export function upsertObservacionesEnCsvText(csvText, testName, obsText = '') {
+  const rawText = String(csvText || '');
+  const cleanName = String(testName || '').trim().toLowerCase();
+  if (!rawText.trim() || !cleanName) return { content: rawText, updatedCount: 0 };
+
+  const hasBom = rawText.startsWith('\uFEFF');
+  const records = splitCsvRecordsPreservingRaw(hasBom ? rawText.slice(1) : rawText, ',');
+  if (!records.length) return { content: rawText, updatedCount: 0 };
+
+  const header = records[0].fields;
+  let obsCol = header.findIndex(h => h.trim().toLowerCase() === QA_OBS_COLUMN);
+  const addColumn = obsCol < 0;
+  if (addColumn) obsCol = header.length;
+
+  const matches = buildCsvTestMatcher(header, cleanName, { exact: true });
+  const value = String(obsText ?? '');
+  let updatedCount = 0;
+
+  const out = records.map((rec, i) => {
+    if (i === 0) return addColumn ? csvLine([...rec.fields, QA_OBS_COLUMN]) : rec.raw;
+    const isTarget = matches(rec);
+    if (!isTarget && !addColumn) return rec.raw;
+
+    const fields = [...rec.fields];
+    while (fields.length < obsCol) fields.push('');
+    if (isTarget) {
+      fields[obsCol] = value;
+      updatedCount++;
+    } else if (fields.length === obsCol) {
+      fields.push('');
+    }
+    return csvLine(fields);
+  });
+
+  if (!updatedCount) return { content: rawText, updatedCount: 0 };
+  return { content: (hasBom ? '\uFEFF' : '') + out.join(''), updatedCount };
+}
+
 /** Elimina todas las filas de un test en el CSV preservando intacto el formato de las demás filas. */
 export function removeTestFromCsvText(csvText, testName) {
   const rawText = String(csvText || '');
@@ -2235,22 +2307,7 @@ export function removeTestFromCsvText(csvText, testName) {
   const records = splitCsvRecordsPreservingRaw(body, ',');
   if (!records.length) return { content: rawText, removedCount: 0 };
 
-  const headerLow = records[0].fields.map(h => h.trim().toLowerCase());
-  const nameCol = headerLow.indexOf('nombre_caso_prueba');
-  const pathCol = headerLow.indexOf('ruta_completa');
-
-  const matchesTest = rec => {
-    if (nameCol >= 0 && nameCol < rec.fields.length) {
-      const val = rec.fields[nameCol].trim().toLowerCase();
-      if (val === cleanName || val.startsWith(cleanName + '[')) return true;
-    }
-    if (pathCol >= 0 && pathCol < rec.fields.length) {
-      const ruta = rec.fields[pathCol].trim().toLowerCase();
-      const tail = ruta.includes('::') ? ruta.split('::').at(-1) : ruta;
-      if (tail === cleanName || tail.startsWith(cleanName + '[')) return true;
-    }
-    return false;
-  };
+  const matchesTest = buildCsvTestMatcher(records[0].fields, cleanName);
 
   let removedCount = 0;
   const kept = [records[0].raw];

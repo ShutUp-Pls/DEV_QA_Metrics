@@ -11,7 +11,7 @@ import {
   aplicarAlcanceMetricas, normalizarEntradas,
   editarAjusteMetrica, normalizarAjustes, agruparColumnasPorSeccion,
   listarCriteriosAceptacion, calcularSiguienteAcDisponible, calcularSiguienteSerieAc,
-  testStatusIcon, splitTitleParentheses,
+  testStatusIcon, splitTitleParentheses, observacionesQaDe,
   defaultPyPathForPair, inferUsMarker,
   planificarEstadoDiagnostico, validarAjusteMetrica,
   buildNewStorySpec, suggestNextStoryDefaults
@@ -31,7 +31,7 @@ import {
   createModal
 } from '../components/index.js';
 import {
-  CFG, label, DUP, metricaOculta, isProjectRouteConnected, syncActiveProjectStory,
+  CFG, label, DUP, metricaOculta, prioridadQaInfo, isProjectRouteConnected, syncActiveProjectStory,
   getProjectCsvFiles, getProjectMdFiles, getProjectPyFiles, getProjectPairs
 } from '../features/index.js';
 
@@ -757,6 +757,7 @@ export function renderCodeReportPanel({
     const hasStoryData = Boolean(pair || state.md.raw);
 
     ws.setRightPaneMode('md');
+    ws.setObservationState({ visible: false });
     ws.setHeader({
       title: '📋 Historia de Usuario:',
       subtitle: cleanTitle,
@@ -889,6 +890,23 @@ export function renderCodeReportPanel({
       text: t.errMsg ? '' : 'Sin mensaje de error en CSV.'
     });
   }
+
+  const observaciones = observacionesQaDe(t);
+  for (const o of observaciones) {
+    const info = prioridadQaInfo(o.priority);
+    notices.push({
+      title: `🗒 QA · ${info.value}:`,
+      text: o.comment,
+      tone: info.tone === 'neutral' ? 'info' : info.tone
+    });
+  }
+  ws.setObservationState({
+    visible: true,
+    enabled: !t.unexecuted,
+    observations: observaciones,
+    testName: t.name,
+    reason: t.unexecuted ? 'El test aún no tiene filas en el .csv: ejecútalo para poder registrar observaciones QA.' : ''
+  });
 
   ws.setSheetData({
     hasData: true,

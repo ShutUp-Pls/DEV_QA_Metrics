@@ -6,7 +6,7 @@
 //   · Nunca importa de src/, de features/index.js ni de otras features.
 //   · Administra el estado global `workspace` en ../interactions.js y reacciona a `projectRoute`.
 
-import { ensurePermission, normalizeRelPath } from '../common.js';
+import { ensurePermission, normalizeRelPath, QA_PRIORIDADES, prioridadQaInfo } from '../common.js';
 import {
   WORKSPACE_INITIAL_STATE,
   registerFeatureState,
@@ -26,7 +26,9 @@ import {
   createSheet,
   createEditor,
   createSegmentedSwitch,
+  createModal,
   renderBadge,
+  renderButton,
   showToast
 } from '../../components/index.js';
 
@@ -1855,6 +1857,7 @@ export class QaWorkspace extends HTMLElement {
     this._rawSheetData = null;
     this._stepVerification = null;
     this._stepVerifySig = '';
+    this._obs = { visible: false, enabled: false, observations: [], testName: '', reason: '' };
 
     // Estado interno del editor de código (.py)
     this._code = {
@@ -1900,7 +1903,9 @@ export class QaWorkspace extends HTMLElement {
       onFieldAdd: null,
       onFieldDelete: null,
       onNoteSave: null,
-      onNoteToggle: null
+      onNoteToggle: null,
+      onObservationAdd: null,
+      onObservationDelete: null
     };
 
     const root = this.attachShadow({ mode: 'open' });
@@ -1926,6 +1931,7 @@ export class QaWorkspace extends HTMLElement {
               <option value="md">Editor .md</option>
             </qa-switch>
           </div>
+          <qa-button data-ref="obsBtn" class="ws-obs-btn" size="sm" part="obs-button" hidden>🗒 Observación QA</qa-button>
         </div>
       </div>
 
@@ -1956,8 +1962,43 @@ export class QaWorkspace extends HTMLElement {
       ></qa-editor>
     `;
 
-    root.append(split);
+    const obsModalEl = document.createElement('qa-modal');
+    obsModalEl.setAttribute('part', 'obs-modal');
+    obsModalEl.innerHTML = `
+      <div class="ws-obs-target" data-ref="obsTarget"></div>
+      <div class="ws-obs-list" data-ref="obsList"></div>
+      <div class="ws-obs-form">
+        <label class="ws-obs-field">
+          <span>Prioridad</span>
+          <select data-ref="obsPriority">
+            ${QA_PRIORIDADES.map(p => `<option value="${escapeHtml(p.value)}"${p.value === 'Media' ? ' selected' : ''}>${escapeHtml(p.value)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="ws-obs-field">
+          <span>Comentario</span>
+          <textarea data-ref="obsComment" rows="4" placeholder="Describe la observación QA (se guarda en la columna qa_observacion del .csv)..."></textarea>
+        </label>
+        <div class="ws-obs-err hidden" data-ref="obsErr" role="alert"></div>
+      </div>
+      <div class="ws-row" slot="footer">
+        <qa-button variant="ghost" size="sm" data-modal-close>Cerrar</qa-button>
+        <qa-button variant="primary" size="sm" data-ref="obsSave" title="Añadir observación (Ctrl+Enter)">➕ Añadir observación</qa-button>
+      </div>
+    `;
+    root.append(split, obsModalEl);
     this._split = split;
+
+    const qm = ref => obsModalEl.querySelector(`[data-ref="${ref}"]`);
+    this._obsTarget = qm('obsTarget');
+    this._obsList = qm('obsList');
+    this._obsPriority = qm('obsPriority');
+    this._obsComment = qm('obsComment');
+    this._obsErr = qm('obsErr');
+    this._obsSave = qm('obsSave');
+    this._obsModal = createModal(obsModalEl, {
+      heading: '🗒 Observaciones QA',
+      initialFocus: '[data-ref="obsComment"]'
+    });
 
     const q = ref => split.querySelector(`[data-ref="${ref}"]`);
     this._titleEl = q('title');
@@ -1967,6 +2008,8 @@ export class QaWorkspace extends HTMLElement {
     this._docSwitchWrap = q('docSwitchWrap');
     this._paneLeft = q('paneLeft');
     this._handle = q('handle');
+    this._obsBtn = q('obsBtn');
+    this._bindObservationEvents();
 
     this._sheetEl = createSheet(q('sheet'), {
       theme: this.theme,
@@ -2176,6 +2219,7 @@ export class QaWorkspace extends HTMLElement {
     this._stepVerification = null;
     this._stepVerifySig = '';
     this._renderStepSummary(null);
+    this.setObservationState({ visible: false });
     this._sheetEl.closeEditors({ rerender: false });
     this._renderCodeEditor();
     this._renderMdEditor();
@@ -2216,6 +2260,108 @@ export class QaWorkspace extends HTMLElement {
 
   closeSheetEditors(opts) { this._sheetEl.closeEditors(opts); }
   closeSheetInlineEditors(opts) { this._sheetEl.closeInlineEditors(opts); }
+
+  /* ── Observaciones QA (botón junto al switch Ficha / Editor .md) ── */
+
+  /** Actualiza la disponibilidad y la lista de observaciones QA del test activo (datos entregados desde src/). */
+  setObservationState({ visible = false, enabled = true, observations = [], testName = '', reason = '' } = {}) {
+    this._obs = {
+      visible: Boolean(visible),
+      enabled: Boolean(enabled),
+      observations: (Array.isArray(observations) ? observations : []).map(o => ({
+        priority: String(o?.priority ?? ''),
+        comment: String(o?.comment ?? '')
+      })),
+      testName: String(testName || ''),
+      reason: String(reason || '')
+    };
+    this._syncObservationButton();
+    if (!this._obs.visible || !this._obs.enabled) this._obsModal.close('state');
+    else if (this._obsModal.open) this._renderObservationModal();
+    return this;
+  }
+
+  _syncObservationButton() {
+    if (!this._obsBtn) return;
+    const show = this._rightMode === 'code' && this._obs.visible;
+    this._obsBtn.setVisible(show);
+    const n = this._obs.observations.length;
+    this._obsBtn.textContent = n ? `🗒 Observación QA (${n})` : '🗒 Observación QA';
+    this._obsBtn.disabled = !this._obs.enabled;
+    this._obsBtn.title = this._obs.enabled
+      ? 'Añadir o revisar las observaciones QA del test (se guardan en el .csv)'
+      : (this._obs.reason || 'Observaciones QA no disponibles');
+  }
+
+  _renderObservationModal() {
+    const { observations, testName } = this._obs;
+    const theme = this.theme;
+    this._obsTarget.textContent = testName ? `Test: ${testName}` : '';
+    this._obsList.innerHTML = observations.length
+      ? observations.map((o, i) => {
+          const info = prioridadQaInfo(o.priority);
+          return `<div class="ws-obs-item">
+            <div class="ws-obs-item-hd">
+              ${renderBadge({ label: info.value, tone: info.tone, size: 'sm', pill: true, bordered: true, theme })}
+              ${renderButton({ label: '🗑️', variant: 'danger', size: 'xs', theme, title: 'Eliminar esta observación', dataset: { obsDel: i } })}
+            </div>
+            <div class="ws-obs-item-body">${escapeHtml(o.comment)}</div>
+          </div>`;
+        }).join('')
+      : '<div class="ws-obs-empty">Este test aún no tiene observaciones QA.</div>';
+  }
+
+  _openObservationModal() {
+    if (!this._obs.enabled) return;
+    this._obsErr.classList.add('hidden');
+    this._renderObservationModal();
+    this._obsModal.show({ focus: this._obsComment });
+  }
+
+  async _submitObservation() {
+    const comment = this._obsComment.value.trim();
+    if (!comment) {
+      this._obsErr.textContent = 'Escribe un comentario para la observación.';
+      this._obsErr.classList.remove('hidden');
+      this._obsComment.focus();
+      return;
+    }
+    this._obsSave.disabled = true;
+    try {
+      const res = await this._hooks.onObservationAdd?.({ priority: this._obsPriority.value, comment });
+      if (res === false) {
+        this._obsErr.textContent = 'No se pudo guardar la observación en el .csv.';
+        this._obsErr.classList.remove('hidden');
+        return;
+      }
+      this._obsComment.value = '';
+      this._obsErr.classList.add('hidden');
+    } finally {
+      this._obsSave.disabled = false;
+    }
+  }
+
+  _bindObservationEvents() {
+    this._obsBtn.addEventListener('click', () => this._openObservationModal());
+    this._obsSave.addEventListener('click', () => this._submitObservation());
+    this._obsComment.addEventListener('input', () => this._obsErr.classList.add('hidden'));
+    this._obsComment.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        this._submitObservation();
+      }
+    });
+    this._obsList.addEventListener('click', async e => {
+      const btn = e.target.closest('[data-obs-del]');
+      if (!btn || btn.disabled) return;
+      btn.disabled = true;
+      try {
+        await this._hooks.onObservationDelete?.({ index: Number(btn.dataset.obsDel) });
+      } finally {
+        if (btn.isConnected) btn.disabled = false;
+      }
+    });
+  }
 
   /* ── Switch Ficha / Editor .md ── */
 
@@ -3053,6 +3199,7 @@ export class QaWorkspace extends HTMLElement {
     this._mdEd.setVisible(isMdRight || isMdLeft);
     this._codeEd.setVisible(!isMdRight);
     this._docSwitch.setValue(this._docViewMode, { silent: true });
+    this._syncObservationButton();
   }
 
   _resolveEditorTheme() {
@@ -3213,6 +3360,12 @@ export class QaWorkspace extends HTMLElement {
     this._mdEd.theme = edTheme;
     this._codeEd.theme = edTheme;
     this._stepSummaryEl?.querySelectorAll('qa-badge').forEach(b => { b.theme = t; });
+    if (this._obsBtn) this._obsBtn.theme = t;
+    if (this._obsModal) {
+      this._obsModal.theme = t;
+      this._obsModal.querySelectorAll('qa-button').forEach(b => { b.theme = t; });
+      if (this._obsModal.open) this._renderObservationModal();
+    }
   }
 
   _bindSplitEvents() {

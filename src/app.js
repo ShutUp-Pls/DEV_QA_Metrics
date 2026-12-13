@@ -2,6 +2,7 @@
 import {
   state, analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
   mdInfoDe, paresValidos, inferUsMarker, testStatusIcon,
+  upsertObservacionesEnCsvText, observacionesQaDe,
   testScoreLabel, testNeedsAttention, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
   unregisterAcFromRegistry, acNumDeTest, acNumDeDoc, aplicarAlcanceMetricas,
@@ -39,12 +40,14 @@ import {
   ensureCsvIntegrity,
   createRunner,
   createReport,
-  ensurePermission
+  ensurePermission,
+  QA_OBS_COLUMN,
+  serializarObservacionesQa
 } from '../features/index.js';
 
 const TEXT_CSV_COLS = new Set([
   'git_version', 'fecha_ejecucion', 'nombre_caso_prueba', 'resultado_final',
-  'mensaje_error', 'ruta_completa', 'modulo_archivo', 'marcadores'
+  'mensaje_error', 'ruta_completa', 'modulo_archivo', 'marcadores', QA_OBS_COLUMN
 ]);
 const csvDynamicTyping = col => !TEXT_CSV_COLS.has(col);
 
@@ -219,7 +222,7 @@ async function analizarParCsv(pair) {
   const parsed = await parseCsvAsync(csvText);
   const fields = (parsed.meta?.fields || []).map(f => f.trim().toLowerCase());
   if (!CSV_FORMAT.matchesSchema(fields)) {
-    throw new Error('El CSV no coincide con el esquema exacto de 19 columnas de conftest.py.');
+    throw new Error('El CSV no coincide con el esquema de conftest.py (19 columnas, más qa_observacion opcional).');
   }
   return analyze(parsed.data);
 }
@@ -572,6 +575,48 @@ function confirmarEliminacionSubcampoAc(acNum, token, R) {
     : `¿Eliminar el campo [${token}] del criterio AC${acNum}?`;
 
   return confirm(confirmMsg);
+}
+
+/** Persiste las observaciones QA del test activo en la columna qa_observacion del .csv (todas sus filas). */
+async function guardarObservacionesQa(nextList) {
+  const R = state.report.data;
+  const pair = state.pairs.map.get(state.pairs.activeKey);
+  const t = R?.tests?.[state.ui.testIdx];
+  if (!R || !pair?.csvHandle || !t) {
+    showToast('No hay un .csv activo para guardar la observación QA.', 'warn');
+    return false;
+  }
+  if (t.unexecuted) {
+    showToast('El test aún no tiene filas en el .csv; ejecútalo antes de añadir observaciones QA.', 'warn');
+    return false;
+  }
+
+  try {
+    const csvText = await (await pair.csvHandle.getFile()).text();
+    const res = upsertObservacionesEnCsvText(csvText, t.name, serializarObservacionesQa(nextList));
+    if (!res.updatedCount) {
+      showToast(`No se encontraron filas de "${t.name}" en ${pair.csvName}.`, 'warn');
+      return false;
+    }
+    if (!await ensurePermission(pair.csvHandle, true)) {
+      throw new Error('sin permiso de escritura sobre el .csv');
+    }
+    const w = await pair.csvHandle.createWritable();
+    await w.write(res.content);
+    await w.close();
+
+    const prevName = t.name;
+    state.report.data = await analizarParCsv(pair);
+    const idx = state.report.data.tests.findIndex(x => x.name === prevName);
+    if (idx >= 0) state.ui.testIdx = idx;
+    render();
+    renderCodeReportPanel({ skipMdEditor: true, preserveMdScroll: true, preserveMdFocusRange: true });
+    syncRunner(false);
+    return true;
+  } catch (e) {
+    showToast('No se pudo guardar la observación QA: ' + e.message, 'err');
+    return false;
+  }
 }
 
 /** Elimina todas las referencias del test seleccionado en .md, .csv y .py. */
@@ -1298,7 +1343,19 @@ function bindEvents() {
         ? eliminarSubcampoAcSeleccionado(fieldId)
         : eliminarCriterioSeleccionado(fieldId)
     ),
-    onNoteSave: ({ value }) => guardarNotaEnInforme(value)
+    onNoteSave: ({ value }) => guardarNotaEnInforme(value),
+    onObservationAdd: ({ priority, comment }) => {
+      const t = state.report.data?.tests?.[state.ui.testIdx];
+      if (!t) return false;
+      return guardarObservacionesQa([...observacionesQaDe(t), { priority, comment }]);
+    },
+    onObservationDelete: ({ index }) => {
+      const t = state.report.data?.tests?.[state.ui.testIdx];
+      const list = t ? observacionesQaDe(t) : [];
+      if (!list[index]) return false;
+      if (!confirm(`¿Eliminar esta observación QA?\n\n[${list[index].priority || 'Sin prioridad'}] ${list[index].comment}`)) return false;
+      return guardarObservacionesQa(list.filter((_, i) => i !== index));
+    }
   });
 
   // Switch de referencia (Mediana / Promedio) — declarado en HTML
@@ -1321,6 +1378,7 @@ function bindEvents() {
     triggers: { pdf: 'btnPdf', md: 'btnMd' },
     getContext: () => reportContext(),
     getTestDoc: t => mdInfoDe(t)?.data || null,
+    getTestObservations: t => observacionesQaDe(t),
     chartSpecs: { metric: metricChartSpec, global: globalChartSpec },
     collectCode: tests => collectTestsCode(tests),
     onBeforeOpen: () => {

@@ -330,3 +330,61 @@ export const isFail = r => !isSkip(r) && !isPass(r);
 
 /** ¿La métrica se muestra en gris? (test sin ejecuciones, omitido o métrica no aplicable). */
 export const metricaOculta = (t, m) => Boolean(m.ignored || t.unexecuted || (t.skipping && !m.abs));
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 7 · Observaciones QA (columna opcional `qa_observacion` del .csv)
+ *     Formato: "Prioridad: Alta | Comentario: texto", varias separadas por " || ".
+ * ══════════════════════════════════════════════════════════════════════ */
+
+export const QA_OBS_COLUMN = 'qa_observacion';
+
+export const QA_PRIORIDADES = Object.freeze([
+  Object.freeze({ value: 'Crítica', rank: 0, tone: 'danger', color: [254, 202, 202] }),
+  Object.freeze({ value: 'Alta', rank: 1, tone: 'warn', color: [254, 215, 170] }),
+  Object.freeze({ value: 'Media', rank: 2, tone: 'info', color: [219, 234, 254] }),
+  Object.freeze({ value: 'Baja', rank: 3, tone: 'neutral', color: [229, 231, 235] })
+]);
+
+const OBS_SEPARATOR = ' || ';
+const normObsKey = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+const cleanObsText = s => String(s ?? '').replace(/\s*\n\s*/g, ' ').replace(/\|/g, '/').trim();
+
+/** Información de presentación de una prioridad (acepta mayúsculas y tildes en cualquier forma). */
+export function prioridadQaInfo(raw) {
+  const txt = String(raw ?? '').trim();
+  if (!txt) return { value: 'Sin prioridad', rank: 98, tone: 'neutral', color: [229, 231, 235] };
+  const key = normObsKey(txt);
+  const hit = QA_PRIORIDADES.find(p => normObsKey(p.value) === key);
+  return hit ? { ...hit } : { value: txt, rank: 99, tone: 'neutral', color: [229, 231, 235] };
+}
+
+/** Convierte el texto de la columna `qa_observacion` en una lista `[{ priority, comment }]`. */
+export function parseObservacionesQa(raw) {
+  return String(raw ?? '')
+    .split('||')
+    .map(s => s.trim())
+    .filter(Boolean)
+    .map(entry => {
+      const pm = entry.match(/prioridad\s*:\s*([^|]*)/i);
+      const cm = entry.match(/comentario\s*:\s*([\s\S]*)$/i);
+      const priorityRaw = pm ? pm[1].trim() : '';
+      return {
+        priority: priorityRaw ? prioridadQaInfo(priorityRaw).value : '',
+        comment: cm ? cm[1].trim() : (pm ? '' : entry)
+      };
+    })
+    .filter(o => o.priority || o.comment);
+}
+
+/** Serializa una lista `[{ priority, comment }]` al texto de la columna `qa_observacion`. */
+export function serializarObservacionesQa(list = []) {
+  return (list || [])
+    .map(o => {
+      const comment = cleanObsText(o?.comment);
+      if (!comment) return '';
+      const priority = cleanObsText(o?.priority);
+      return [priority ? `Prioridad: ${priority}` : '', `Comentario: ${comment}`].filter(Boolean).join(' | ');
+    })
+    .filter(Boolean)
+    .join(OBS_SEPARATOR);
+}

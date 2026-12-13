@@ -15,7 +15,8 @@ import {
   ServerDirHandle,
   ensurePermission,
   readConfigJson,
-  updateConfigJson
+  updateConfigJson,
+  QA_OBS_COLUMN
 } from '../common.js';
 import {
   PROJECT_ROUTE_INITIAL_STATE,
@@ -60,13 +61,16 @@ export const CSV_FORMAT = Object.freeze({
     'consultas_duplicadas', 'memoria_peak_mb', 'memoria_final_mb',
     'marcadores', 'ruta_completa', 'git_version'
   ]),
+  extraColumns: Object.freeze([QA_OBS_COLUMN]),
   matchesSchema(headers = []) {
-    return Array.isArray(headers)
-      && headers.length === this.columns.length
-      && this.columns.every((col, idx) => headers[idx] === col);
+    if (!Array.isArray(headers)) return false;
+    const base = this.columns;
+    const full = [...base, ...this.extraColumns];
+    const eq = expected => headers.length === expected.length && expected.every((col, idx) => headers[idx] === col);
+    return eq(base) || eq(full);
   },
   buildDefaultTemplate(delim = ',') {
-    return this.columns.map(col => `"${col}"`).join(delim) + '\n';
+    return [...this.columns, ...this.extraColumns].map(col => `"${col}"`).join(delim) + '\n';
   }
 });
 
@@ -570,7 +574,7 @@ function validateFileByExt(ext, text, relPath = '') {
           meta,
           reason: meta.empty ? 'CSV vacío (sin ejecuciones)' : `CSV válido (${meta.rowCount} filas)`
         }
-      : { ok: false, meta: null, reason: 'Esquema CSV inválido (requiere exactamente las 19 columnas de conftest.py)' };
+      : { ok: false, meta: null, reason: 'Esquema CSV inválido (requiere las 19 columnas de conftest.py, más qa_observacion opcional)' };
   }
   if (ext === 'md') {
     const meta = inspectMdFormat(text);

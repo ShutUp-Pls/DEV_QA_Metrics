@@ -68,7 +68,7 @@ if [[ -z "${QA_AISLADO:-}" ]]; then
     pasar=()
     for v in PATH VIRTUAL_ENV LANG LC_ALL LC_NUMERIC TMPDIR PYTHONUNBUFFERED DB_ENGINE \
              REPO RAMA FUENTE VENV EJECUCIONES TIMEOUT SOLO_TEST_ESTRICTO SOLO_PRIMER_PADRE \
-             SALIDA WORKTREE_BASE INSTALAR_CSV MAX_RESULTADOS_TEMPORAL DIRECTORIO_SRC BLOQUE \
+             SALIDA WORKTREE_BASE INSTALAR_CSV DIRECTORIO_SRC BLOQUE \
              TEST_POR_PROCESO; do
       [[ -n "${!v+x}" ]] && pasar+=("$v=${!v}")
     done
@@ -100,10 +100,6 @@ FUENTE="${FUENTE:-worktree}"
 # Al terminar, dejar los CSV actualizados en la carpeta origen (el original queda
 # respaldado en $SALIDA/respaldo_original). 1 = sí, 0 = no
 INSTALAR_CSV="${INSTALAR_CSV:-1}"
-
-# Tu conftest.py recorta el CSV a MAX_RESULTADOS filas (1000). Para no perder
-# historial durante esta corrida, se sube ese valor SOLO en la copia temporal.
-MAX_RESULTADOS_TEMPORAL="${MAX_RESULTADOS_TEMPORAL:-1000000}"
 
 # Rutas FIJAS: se restauran desde la copia en cada versión.
 # Además se detectan automáticamente: tests.py, test_*.py, *_tests.py,
@@ -717,6 +713,7 @@ ESQUEMA_CONFTEST = (
 IDX_COMMIT = ESQUEMA_CONFTEST.index("git_version")
 IDX_TEST = ESQUEMA_CONFTEST.index("nombre_caso_prueba")
 IDX_RUTA = ESQUEMA_CONFTEST.index("ruta_completa")
+ESQUEMAS_VALIDOS = (ESQUEMA_CONFTEST, ESQUEMA_CONFTEST + ("qa_observacion",))
 IDX_FASES = tuple(
     ESQUEMA_CONFTEST.index(c)
     for c in ("duracion_ejecucion", "duracion_verificacion")
@@ -768,7 +765,7 @@ for path in csv_paths:
     if not header or not datos:
         por_csv.append((path, "EMPTY", set()))
         continue
-    if tuple(h.strip() for h in header) != ESQUEMA_CONFTEST:
+    if tuple(h.strip() for h in header) not in ESQUEMAS_VALIDOS:
         por_csv.append((path, "SCHEMA_MISMATCH", set()))
         continue
 
@@ -776,7 +773,7 @@ for path in csv_paths:
     sin_match_en_rama = 0
     filas_incompletas = 0
     for fila in datos:
-        if len(fila) != len(ESQUEMA_CONFTEST) or any(not fila[idx].strip() for idx in IDX_FASES):
+        if len(fila) != len(header) or any(not fila[idx].strip() for idx in IDX_FASES):
             filas_incompletas += 1
             continue
         v = fila[IDX_COMMIT].strip()
@@ -892,8 +889,8 @@ for i, sha in enumerate(rama_commits):
 PY
 }
 
-reemplazar_commit_en_csv() {  # reemplazar_commit_en_csv RAMA_FILE ORIG_CSV NEW_CSV TARGET_SHA WIPE_COMMIT FILTRO_TESTS STRICT_TESTS
-  python3 - "$1" "$2" "$3" "$4" "$5" "${6:-0}" "${7:-}" <<'PY'
+reemplazar_commit_en_csv() {  # reemplazar_commit_en_csv RAMA_FILE ORIG_CSV NEW_CSV TARGET_SHA WIPE_COMMIT FILTRO_TESTS STRICT_TESTS OBS_SOURCE
+  python3 - "$1" "$2" "$3" "$4" "$5" "${6:-0}" "${7:-}" "${8:-}" <<'PY'
 import csv, os, re, sys, tempfile
 
 rama_commits_path = sys.argv[1]
@@ -903,6 +900,7 @@ target_sha = sys.argv[4].strip().lower()
 wipe_commit = sys.argv[5] == "1"
 filtro_tests_activo = sys.argv[6] == "1"
 strict_tests_raw = sys.argv[7].strip()
+obs_source = sys.argv[8].strip() if len(sys.argv) > 8 else ""
 
 ESQUEMA_CONFTEST = (
     "fecha_ejecucion", "modulo_archivo", "nombre_caso_prueba",
@@ -916,6 +914,10 @@ ESQUEMA_CONFTEST = (
 IDX_COMMIT = ESQUEMA_CONFTEST.index("git_version")
 IDX_TEST = ESQUEMA_CONFTEST.index("nombre_caso_prueba")
 IDX_RUTA = ESQUEMA_CONFTEST.index("ruta_completa")
+COL_QA = "qa_observacion"
+ESQUEMA_QA = ESQUEMA_CONFTEST + (COL_QA,)
+ESQUEMAS_VALIDOS = (ESQUEMA_CONFTEST, ESQUEMA_QA)
+IDX_QA = len(ESQUEMA_CONFTEST)
 
 with open(rama_commits_path, "r", encoding="utf-8") as f:
     rama_commits = [line.strip().lower() for line in f if line.strip()]
@@ -944,7 +946,7 @@ def escribir_atomico(path, rows):
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             writer = csv.writer(f, delimiter=",", lineterminator="\n", quoting=csv.QUOTE_ALL)
-            writer.writerow(ESQUEMA_CONFTEST)
+            writer.writerow(ESQUEMA_QA)
             writer.writerows(rows)
         os.replace(tmp_path, path)
     except Exception:
@@ -977,22 +979,56 @@ new_header, new_rows = leer_csv(new_path)
 if not new_header or not new_rows:
     print("EMPTY_NEW 0 0 0")
     sys.exit(0)
-if tuple(h.strip() for h in new_header) != ESQUEMA_CONFTEST:
+if tuple(h.strip() for h in new_header) not in ESQUEMAS_VALIDOS:
     print("ERROR_SCHEMA 0 0 0")
     sys.exit(0)
 
+def normalizar_filas(filas):
+    return [
+        list(r) + [""] * (len(ESQUEMA_QA) - len(r)) if len(r) < len(ESQUEMA_QA) else list(r)
+        for r in filas
+    ]
+
+new_rows = normalizar_filas(new_rows)
+
 if strict_mode:
-    new_rows = [r for r in new_rows if len(r) == len(ESQUEMA_CONFTEST) and coincide_estricto(r[IDX_TEST])]
+    new_rows = [r for r in new_rows if coincide_estricto(r[IDX_TEST])]
     if not new_rows:
         print("EMPTY_NEW 0 0 0")
         sys.exit(0)
 
 orig_header, orig_rows = leer_csv(orig_path)
-if orig_header is not None and tuple(h.strip() for h in orig_header) != ESQUEMA_CONFTEST:
+if orig_header is not None and tuple(h.strip() for h in orig_header) not in ESQUEMAS_VALIDOS:
     if filtro_tests_activo or strict_mode:
         print("ERROR_ORIG_SCHEMA 0 0 0")
         sys.exit(0)
     orig_header, orig_rows = None, []
+orig_rows = normalizar_filas(orig_rows)
+
+# Observaciones QA por test: primero las del respaldo original, luego las del CSV vigente (prevalece)
+obs_por_clave, obs_por_nombre = {}, {}
+fuentes_obs = []
+if obs_source and os.path.abspath(obs_source) != os.path.abspath(orig_path):
+    bak_header, bak_rows = leer_csv(obs_source)
+    if bak_header and tuple(h.strip() for h in bak_header) in ESQUEMAS_VALIDOS:
+        fuentes_obs.append(normalizar_filas(bak_rows))
+fuentes_obs.append(orig_rows)
+for filas in fuentes_obs:
+    for r in filas:
+        obs = r[IDX_QA].strip()
+        if not obs:
+            continue
+        nombre = r[IDX_TEST].strip().lower()
+        obs_por_clave[(r[IDX_RUTA].strip().lower(), nombre)] = obs
+        obs_por_nombre[nombre] = obs
+
+for r in new_rows:
+    if r[IDX_QA].strip():
+        continue
+    nombre = r[IDX_TEST].strip().lower()
+    obs = obs_por_clave.get((r[IDX_RUTA].strip().lower(), nombre)) or obs_por_nombre.get(nombre, "")
+    if obs:
+        r[IDX_QA] = obs
 
 if not orig_header or not orig_rows:
     escribir_atomico(orig_path, new_rows)
@@ -1445,7 +1481,7 @@ fusionar_commit_en_acumulados() {  # fusionar_commit_en_acumulados FULL_SHA SHOR
     local target_rel="${rel_dest:-$DIRECTORIO_SRC/$base_csv}"
     orig_csv="$ACUM/$target_rel"
     mkdir -p "$(dirname "$orig_csv")" "$(dirname "$SALIDA/acumulados/$target_rel")"
-    res="$(reemplazar_commit_en_csv "$RAMA_COMMITS_FILE" "$orig_csv" "$f" "$c_full" "$wipe_commit" "$FILTRO_TESTS_ACTIVO" "$strict_tests_arg")"
+    res="$(reemplazar_commit_en_csv "$RAMA_COMMITS_FILE" "$orig_csv" "$f" "$c_full" "$wipe_commit" "$FILTRO_TESTS_ACTIVO" "$strict_tests_arg" "$SALIDA/respaldo_original/$target_rel")"
     IFS=' ' read -r est prev_n new_n n_tests <<< "$res"   # --estricto deja IFS=, en la función
     case "$est" in
       MERGED)
@@ -1623,13 +1659,10 @@ else
   tomar_snapshot "$WORKTREE"
 fi
 
-# 4) Respaldo de los originales y parche temporal de MAX_RESULTADOS
+# 4) Respaldo de los originales
 mkdir -p "$SALIDA/respaldo_original"
 cp -a "$SNAP/." "$SALIDA/respaldo_original/" 2>/dev/null
 cp -a "$ACUM/." "$SALIDA/respaldo_original/" 2>/dev/null
-while IFS= read -r -d '' f; do
-  sed -i -E "s/^MAX_RESULTADOS[[:space:]]*=.*/MAX_RESULTADOS = $MAX_RESULTADOS_TEMPORAL/" "$f"
-done < <(find "$SNAP" -name conftest.py -print0)
 
 # 5) Resolver selectores --test/--py sobre el snapshot y construir comando pytest
 if (( ${#TESTS_OBJETIVO_RAW[@]} > 0 )); then
@@ -1827,7 +1860,7 @@ else
         exit 1
         ;;
       *)
-        echo "ERROR: el CSV no cumple el esquema exacto de 19 columnas de conftest.py ($estado_falt)." >&2
+        echo "ERROR: el CSV no cumple el esquema de conftest.py: 19 columnas + qa_observacion opcional ($estado_falt)." >&2
         echo "Regenéralo desde cero ejecutando con --reemplazar (sin filtro --test)." >&2
         exit 1
         ;;
