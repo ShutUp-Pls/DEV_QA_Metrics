@@ -155,8 +155,6 @@ export const FALLBACK_CFG = {
   DUP_OK: 2,
   DUP_RISK: 10,
   REF_MODE: 'mediana',
-  FALLO_UMBRAL: 0.5,
-  TOPE_SALUD_FALLANDO: 39,
   PISO: {},
   AUTO_NO_APLICA: [
     {
@@ -218,12 +216,6 @@ export function setCFG(cfg = {}) {
     ...FALLBACK_CFG,
     ...restCfg,
     REF_MODE: restCfg.REF_MODE === 'promedio' ? 'promedio' : FALLBACK_CFG.REF_MODE,
-    FALLO_UMBRAL: typeof restCfg.FALLO_UMBRAL === 'number' && restCfg.FALLO_UMBRAL >= 0 && restCfg.FALLO_UMBRAL < 1
-      ? restCfg.FALLO_UMBRAL
-      : FALLBACK_CFG.FALLO_UMBRAL,
-    TOPE_SALUD_FALLANDO: typeof restCfg.TOPE_SALUD_FALLANDO === 'number' && restCfg.TOPE_SALUD_FALLANDO >= 0 && restCfg.TOPE_SALUD_FALLANDO <= 100
-      ? restCfg.TOPE_SALUD_FALLANDO
-      : FALLBACK_CFG.TOPE_SALUD_FALLANDO,
     SHORT: { ...FALLBACK_CFG.SHORT, ...(restCfg.SHORT || {}) },
     PISO: { ...FALLBACK_CFG.PISO, ...(restCfg.PISO || {}) },
     AUTO_NO_APLICA: Array.isArray(restCfg.AUTO_NO_APLICA) ? restCfg.AUTO_NO_APLICA : FALLBACK_CFG.AUTO_NO_APLICA,
@@ -315,17 +307,7 @@ export const isFail = r => !isSkip(r) && !isPass(r);
 /** ¿La métrica se muestra en gris? (test sin ejecuciones, omitido o métrica no aplicable). */
 export const metricaOculta = (t, m) => Boolean(m.ignored || t.unexecuted || (t.skipping && !m.abs));
 
-/** Resultado del test en el último commit (desenlace de pytest, no una etiqueta de salud). */
-export const resultadoTest = t =>
-  t?.unexecuted ? 'Sin ejecuciones' : t?.skipping ? 'Omitido' : t?.failing ? 'Fallando' : 'Exitoso';
 
-/** Resultado del test en el último commit (desenlace de pytest). */
-export const RESULTADOS_TEST = Object.freeze([
-  Object.freeze({ value: 'Exitoso', regla: 'El último commit no falla ni se omite.' }),
-  Object.freeze({ value: 'Fallando', regla: 'En el último commit falló más del umbral de repeticiones. Limita la salud del test.' }),
-  Object.freeze({ value: 'Omitido', regla: 'En el último commit se omitió más del umbral de repeticiones. No entra en la salud global.' }),
-  Object.freeze({ value: 'Sin ejecuciones', regla: 'Sin filas en el .csv. Se muestra en gris y no entra en ningún cálculo.' })
-]);
 
 /** Color de fondo para celdas sin salud evaluable (omitidos, sin ejecuciones, no aplica). */
 export const COLOR_SIN_DATOS = Object.freeze(scoreColor(null));

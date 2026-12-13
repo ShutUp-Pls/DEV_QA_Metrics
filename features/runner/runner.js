@@ -250,9 +250,6 @@ export class QaRunner extends HTMLElement {
         } else if (actionId === 'none') {
           this._testMode = 'selected';
           this._selectedTests.clear();
-        } else if (actionId === 'fail') {
-          this._testMode = 'selected';
-          this._selectedTests = new Set(tests.filter(t => t.failing).map(t => t.name));
         }
         this._testsChecklist.setState({
           selected: this._selectedTests,
@@ -789,8 +786,7 @@ export class QaRunner extends HTMLElement {
         pressed: allActive,
         title: 'Ejecutar toda la historia (sin filtro --test)'
       },
-      { id: 'none', label: 'Ninguno', title: 'Deseleccionar todos' },
-      { id: 'fail', label: 'Fallando', title: 'Seleccionar solo tests fallando' }
+      { id: 'none', label: 'Ninguno', title: 'Deseleccionar todos' }
     ];
   }
 

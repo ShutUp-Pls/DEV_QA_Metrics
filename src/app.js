@@ -604,9 +604,12 @@ async function guardarObservacionQa({ priority = '', comment = '' } = {}) {
   state.md.raw = raw;
   doc.etiqueta = etiqueta;
   doc.observacion = cleanComment;
+  aplicarAlcanceMetricas();
   state.md.dirty = true;
 
   render();
+  refrescarListaTests(true, true);
+  drawGlobalCharts();
   await guardarMdActualizado({ silentToast: true });
   if (state.md.dirty) return false;
 
@@ -1443,9 +1446,8 @@ function describirTests(R = state.report.data) {
       score: {
         value: (item.skipping || item.unexecuted) ? null : item.score,
         label: testScoreLabel(item, { withDenominator: true }),
-        title: item.failing ? 'Test fallando en el último commit' : 'Salud del test en el último commit'
+        title: 'Salud del test en el último commit'
       },
-      failing: item.failing,
       searchExtra: `${md?.labelId || ''} ${md?.data?.titulo || ''}`.trim()
     };
   }) || [];

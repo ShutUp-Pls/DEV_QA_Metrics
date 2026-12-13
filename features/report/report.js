@@ -10,7 +10,7 @@
 
 import {
   CFG, label, DUP, ABSOLUTE, metricaOculta, prioridadQaInfo,
-  colorSalud, colorTest, colorMetrica, resultadoTest,
+  colorSalud, colorTest, colorMetrica,
   readConfigJson, updateConfigJson
 } from '../common.js';
 import {
@@ -70,14 +70,13 @@ const REPORT_BLOCKS = Object.freeze([
   { id: 'states', group: 'general', label: 'Información introductoria', formats: ['pdf', 'md'], on: true },
   { id: 'weakest', group: 'general', label: 'Top 10 métricas más débiles', formats: ['pdf', 'md'], on: true },
   { id: 'duplicates', group: 'general', label: 'Consultas duplicadas (top 10)', formats: ['pdf', 'md'], on: true },
-  { id: 'descriptions', group: 'general', label: 'Descripciones de implementación (fallos y omitidos)', formats: ['pdf', 'md'], on: true },
   { id: 'commitHistory', group: 'general', label: 'Evolución de ejecuciones por commit', formats: ['pdf', 'md'], on: true },
   { id: 'globalCharts', group: 'general', label: 'Visión gráfica global', formats: ['pdf'], on: false },
   { id: 'qaObservations', group: 'general', label: 'Observaciones QA (resumen por prioridad)', formats: ['pdf', 'md'], on: true },
   { id: 'heatmap', group: 'general', label: 'Mapa de calor', formats: ['pdf', 'md'], on: true },
   { id: 'methodology', group: 'general', label: 'Metodología', formats: ['pdf', 'md'], on: true },
   { id: 'testHeader', group: 'test', label: 'Información introductoria', formats: ['pdf', 'md'], on: true },
-  { id: 'testError', group: 'test', label: 'Mensaje de error (tests fallando)', formats: ['pdf', 'md'], on: true },
+  { id: 'testError', group: 'test', label: 'Mensaje de error', formats: ['pdf', 'md'], on: true },
   { id: 'testMetrics', group: 'test', label: 'Tabla de métricas del último commit', formats: ['pdf', 'md'], on: true },
   { id: 'testDocs', group: 'test', label: 'Documentación funcional', formats: ['pdf', 'md'], on: true },
   { id: 'testNote', group: 'test', label: 'Nota (.md)', formats: ['pdf', 'md'], on: true },
@@ -179,18 +178,7 @@ function scopeReport(R, indices = null, mode = 'all') {
     ? Math.round(evaluados.reduce((s, t) => s + t.score, 0) / evaluados.length)
     : 0;
   const dupTests = tests.filter(t => !t.unexecuted && t.dup > (t.metrics[DUP]?.ok ?? CFG.DUP_OK)).length;
-  const perCommit = R.commits.map((_, i) => {
-    let n = 0, f = 0, s = 0;
-    tests.forEach(t => {
-      const k = t.xs.indexOf(i);
-      if (k >= 0) {
-        n++;
-        if (t.states[k] === 'fail') f++;
-        else if (t.states[k] === 'skip') s++;
-      }
-    });
-    return { n, f, s };
-  });
+  const perCommit = R.commits.map((_, i) => ({ n: tests.filter(t => t.xs.includes(i)).length }));
 
   const effMode = tests.length === 1
     ? 'single'
@@ -203,8 +191,6 @@ function scopeReport(R, indices = null, mode = 'all') {
     tests,
     global,
     globalEvaluable: evaluados.length > 0,
-    failing: tests.filter(t => t.failing).length,
-    skipping: tests.filter(t => t.skipping && !t.unexecuted).length,
     dupTests,
     perCommit,
     scope: {
@@ -217,22 +203,14 @@ function scopeReport(R, indices = null, mode = 'all') {
 }
 
 /** Datos agregados que consumen los informes (PDF y Markdown). */
-function buildReportSummary(R, descOf) {
-  const cnt = {};
-  for (const k of ['Exitoso', 'Fallando', 'Omitido', 'Sin ejecuciones']) {
-    const n = R.tests.filter(t => resultadoTest(t) === k).length;
-    if (n) cnt[k] = n;
-  }
+function buildReportSummary(R) {
   const peores = [];
   R.tests.filter(t => !t.skipping && !t.unexecuted).forEach(t =>
     R.cols.filter(c => !ABSOLUTE.has(c) && !t.metrics[c].ignored).forEach(c => peores.push({ t, c, m: t.metrics[c] }))
   );
   peores.sort((a, b) => a.m.score - b.m.score);
   const dups = R.tests.filter(t => !t.unexecuted && t.dup > 0).sort((a, b) => b.dup - a.dup);
-  const descs = R.tests
-    .filter(t => descOf(t) && (t.failing || t.skipping))
-    .sort((a, b) => Number(b.failing) - Number(a.failing) || a.name.localeCompare(b.name));
-  return { cnt, peores, dups, descs };
+  return { peores, dups };
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -302,26 +280,16 @@ function exportFileName(R, ext, fileBase = '') {
   return `informe_${base}_${sc.selectedCount}tests_${sh}.${ext}`;
 }
 
-const histStateMeta = s =>
-  s === 'fail' ? { text: 'Fallo', fill: colorSalud(0) }
-  : s === 'skip' ? { text: 'Omitido', fill: colorSalud(null) }
-  : { text: 'OK', fill: colorSalud(100) };
 
 /** Datos tabulares de evolución por commit para un test (excluye métricas no aplicables). */
 function buildTestHistoryData(R, t) {
   const cols = R.cols.filter(c => !t.metrics[c].ignored);
   const rows = t.xs.map((ci, k) => {
     const cObj = R.commits[ci] || { hash: '', fecha: '' };
-    const st = t.states[k];
-    const stMeta = histStateMeta(st);
     const hashShort = String(cObj.hash || '').slice(0, 7);
     const fechaShort = String(cObj.fecha || '').slice(0, 10);
-    const vals = cols.map(c => {
-      const m = t.metrics[c];
-      if (st === 'skip' && !m.abs) return null;
-      return m.vals[k];
-    });
-    return { hashShort, fechaShort, st, stMeta, vals };
+    const vals = cols.map(c => t.metrics[c].vals[k]);
+    return { hashShort, fechaShort, passed: t.passRatios[k] || '-', vals };
   });
   return { cols, rows };
 }
@@ -344,15 +312,11 @@ function collectObservations(R, getObservations) {
 /** Datos tabulares de evolución global por commit (equivalente tabular del gráfico global). */
 function buildGlobalHistoryRows(R) {
   return R.commits.map((c, i) => {
-    const p = R.perCommit[i] || { n: 0, f: 0, s: 0 };
-    const ok = Math.max(0, p.n - p.f - p.s);
+    const p = R.perCommit[i] || { n: 0 };
     return {
       hashShort: String(c.hash || '').slice(0, 7),
       fechaShort: String(c.fecha || '').slice(0, 10),
-      n: p.n,
-      ok,
-      f: p.f,
-      s: p.s
+      n: p.n
     };
   });
 }
@@ -477,15 +441,13 @@ function pdfSheetTitle(td, text, y, W) {
 }
 
 /** Pares campo/valor de la información introductoria de la hoja general (sin repetir la hoja introductoria). */
-function generalIntroRows(R, S, withTotal = true) {
-  const cntOf = k => String(S.cnt[k] || 0);
+function generalIntroRows(R, withTotal = true) {
+  const cntOf = fn => String(R.tests.filter(fn).length);
   return [
     ['Salud global', { content: R.globalEvaluable ? `${R.global}/100` : '-', fill: colorSalud(R.globalEvaluable ? R.global : null) }],
     ...(withTotal ? [['Tests totales', String(R.tests.length)]] : []),
-    ['Exitosos', cntOf('Exitoso')],
-    ['Fallando', cntOf('Fallando')],
-    ['Omitidos', cntOf('Omitido')],
-    ['Sin ejecuciones', cntOf('Sin ejecuciones')]
+    ['Omitidos', cntOf(t => t.skipping && !t.unexecuted)],
+    ['Sin ejecuciones', cntOf(t => t.unexecuted)]
   ];
 }
 
@@ -503,12 +465,11 @@ function testIntroRows(R, t, story, dData) {
   const evaluable = !t.skipping && !t.unexecuted;
   const acTxt = ac ? `${ac.label || `AC${acNum}`}${acName ? ': ' + acName : ''}` : (acNum ? `AC${acNum}` : '-');
   return [
-    ['Resultado', resultadoTest(t)],
     ['Salud', { content: evaluable ? `${t.score}/100` : '-', fill: colorTest(t) }],
     ['Última ejecución', commitTxt(lastC)],
     ['Commits ejecutados', String(t.nCommits)],
-    ['Repeticiones fallidas (última ejecución)', t.unexecuted ? '-' : t.errRatio],
-    ['Caso de prueba', caseId ? `[${caseId}]` : '-'],
+    ['Repeticiones PASSED (última ejecución)', t.unexecuted ? '-' : (t.passRatios.at(-1) || '-')],
+    ['Caso de prueba', caseId ? `[${caseId}]` : '-', true],
     ['Archivo de implementación', t.filePath || '-', true],
     ['Criterio de aceptación', acTxt, true],
     ['Descripción del criterio', acDesc || '-', true],
@@ -542,7 +503,7 @@ async function buildPdf(R, {
   const globalSpec = typeof chartSpecs?.global === 'function' ? chartSpecs.global : null;
   const descOf = t => String(getDoc(t)?.descripcion || '');
   const storyText = String(story?.text || '');
-  const S = buildReportSummary(R, descOf);
+  const S = buildReportSummary(R);
   const scLbl = scopeLabel(R);
   const testsTxt = scLbl ? `${R.tests.length} (${scLbl})` : `${R.tests.length}`;
 
@@ -550,7 +511,6 @@ async function buildPdf(R, {
   const showStory = on('story') && hasStoryContent(story);
   const criteria = on('criteria') ? acceptanceCriteria(story) : [];
   const showCriteria = criteria.length > 0;
-  const showDescs = on('descriptions') && (R.failing > 0 || R.skipping > 0);
   const showCommitHistory = on('commitHistory') && R.tests.length > 1 && R.commits.length > 0;
   const showGlobalCharts = Boolean(withGlobalCharts && globalSpec);
   const showHeatmap = on('heatmap') && R.tests.length > 1;
@@ -655,7 +615,7 @@ async function buildPdf(R, {
   });
 
   // === 2) Hoja general: información de todos los tests ===
-  const generalVisible = on('states') || on('weakest') || on('duplicates') || showDescs
+  const generalVisible = on('states') || on('weakest') || on('duplicates')
     || showCommitHistory || showGlobalCharts || obsList.length > 0 || showHeatmap || showMethod;
 
   if (generalVisible) addSheet((td, startY, measure) => {
@@ -668,7 +628,7 @@ async function buildPdf(R, {
 
     parts.states = () => {
       if (!on('states')) return;
-      y = pdfFieldGrid(td, generalIntroRows(R, S, !showInfo), y, W) + 8;
+      y = pdfFieldGrid(td, generalIntroRows(R, !showInfo), y, W) + 8;
     };
 
     parts.weakest = () => {
@@ -711,22 +671,6 @@ async function buildPdf(R, {
       y = td.lastAutoTable.finalY + 8;
     }
 
-    parts.descriptions = () => {
-      if (!showDescs) return;
-      y = pdfHeading(td, 'Descripciones de implementación (fallos y omitidos)', y);
-      if (S.descs.length) {
-        td.autoTable({
-          startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8, cellPadding: 2, valign: 'middle' }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid',
-          columnStyles: { 0: { cellWidth: 52, fontSize: 7.2 }, 1: { cellWidth: 28 }, 2: { cellWidth: 14, halign: 'center' } },
-          head: [['Test', 'Resultado', 'Salud', 'Descripción']],
-          body: S.descs.map(t => [t.name.replace(/^test_/, ''), resultadoTest(t), { content: t.skipping ? '-' : String(t.score), fill: colorTest(t) }, pdfSafe(descOf(t)) || '-']),
-          didParseCell: colorCell
-        });
-        y = td.lastAutoTable.finalY + 8;
-      } else {
-        td.setFontSize(9); td.setTextColor(110); td.text('Sin descripciones para tests fallando u omitidos.', 8, y + 2); y += 8;
-      }
-    }
 
     parts.commitHistory = () => {
       if (!showCommitHistory) return;
@@ -737,8 +681,8 @@ async function buildPdf(R, {
         styles: { fontSize: 7.5, halign: 'center', cellPadding: 1.5 },
         headStyles: { fillColor: [55, 65, 81] },
         columnStyles: { 0: { halign: 'left', font: 'courier' } },
-        head: [['Commit', 'Fecha', 'Ejecutados', 'Exitosos', 'Fallando', 'Omitidos']],
-        body: gHist.map(r => [r.hashShort, r.fechaShort, r.n, r.ok, r.f, r.s]),
+        head: [['Commit', 'Fecha', 'Ejecutados']],
+        body: gHist.map(r => [r.hashShort, r.fechaShort, r.n]),
         didParseCell: d => {
           if (d.section === 'body' && d.row.index === gHist.length - 1) d.cell.styles.fontStyle = 'bold';
         }
@@ -824,7 +768,7 @@ async function buildPdf(R, {
     };
 
     parts.testError = () => {
-      if (!(on('testError') && t.failing && t.errMsg)) return;
+      if (!(on('testError') && t.errMsg)) return;
       td.setTextColor(185, 28, 28); td.setFont('courier', 'bold'); td.setFontSize(8.5);
       const L = td.splitTextToSize(pdfSafe(t.errMsg), W - 18).slice(0, 6);
       td.text(L, 10, y); td.setFont('helvetica', 'normal'); td.setTextColor(0); y += L.length * 3.7 + 3;
@@ -938,11 +882,11 @@ async function buildPdf(R, {
         styles: { fontSize: 6.8, halign: 'center', cellPadding: 1.4 },
         headStyles: { fillColor: [55, 65, 81], halign: 'center' },
         columnStyles: { 0: { halign: 'left', font: 'courier' } },
-        head: [['Commit', 'Fecha', 'Estado', ...hist.cols.map(label)]],
+        head: [['Commit', 'Fecha', 'PASSED', ...hist.cols.map(label)]],
         body: hist.rows.map(r => [
           r.hashShort,
           r.fechaShort,
-          { content: r.stMeta.text, fill: r.stMeta.fill },
+          r.passed,
           ...r.vals.map(v => v == null ? '-' : fmt(v))
         ]),
         didParseCell: d => {
@@ -991,7 +935,7 @@ async function buildMarkdown(R, {
   const obsList = on('qaObservations') ? collectObservations(R, getObservations) : [];
   const descOf = t => String(getDoc(t)?.descripcion || '');
   const storyText = String(story?.text || '');
-  const S = buildReportSummary(R, descOf);
+  const S = buildReportSummary(R);
   const scLbl = scopeLabel(R);
   const testsTxt = scLbl ? `${R.tests.length} (${scLbl})` : `${R.tests.length}`;
   const cell = v => String(v ?? '').replace(/\r\n/g, '\n').replace(/\|/g, '\\|').replace(/\n/g, '<br>').trim();
@@ -1030,7 +974,7 @@ async function buildMarkdown(R, {
   const general = [];
   const genRec = sectionRecorder(general, idsOf(order, 'general'));
   genRec.mark('states');
-  if (on('states')) general.push(tbl(['Campo', 'Valor'], mdRows(generalIntroRows(R, S, !on('info')))));
+  if (on('states')) general.push(tbl(['Campo', 'Valor'], mdRows(generalIntroRows(R, !on('info')))));
   genRec.mark('weakest');
   if (on('weakest')) general.push('### Top 10 métricas más débiles', S.peores.length ? tbl(
     ['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Diagnóstico'],
@@ -1044,21 +988,12 @@ async function buildMarkdown(R, {
       return [i + 1, t.name, fmt(dm.v), dm.score, fmt(dm.hMax), diagTxt(dm)];
     })
   ) : '_Sin consultas duplicadas._');
-  genRec.mark('descriptions');
-  if (on('descriptions') && (R.failing > 0 || R.skipping > 0)) {
-    general.push(
-      '### Descripciones de implementación (fallos y omitidos)',
-      S.descs.length
-        ? tbl(['Test', 'Resultado', 'Salud', 'Descripción'], S.descs.map(t => [t.name.replace(/^test_/, ''), resultadoTest(t), t.skipping ? '—' : t.score, descOf(t)]))
-        : '_Sin descripciones para tests fallando u omitidos._'
-    );
-  }
   genRec.mark('commitHistory');
   if (on('commitHistory') && R.tests.length > 1 && R.commits.length) {
     const gHist = buildGlobalHistoryRows(R);
     general.push('### Evolución de ejecuciones por commit', tbl(
-      ['Commit', 'Fecha', 'Ejecutados', 'Exitosos', 'Fallando', 'Omitidos'],
-      gHist.map(r => [`\`${r.hashShort}\``, r.fechaShort, r.n, r.ok, r.f, r.s])
+      ['Commit', 'Fecha', 'Ejecutados'],
+      gHist.map(r => [`\`${r.hashShort}\``, r.fechaShort, r.n])
     ));
   }
   genRec.mark('qaObservations');
@@ -1074,7 +1009,7 @@ async function buildMarkdown(R, {
       ['Test', 'Salud', ...R.cols.map(label)],
       R.tests.map(t => [
         t.name.replace(/^test_/, ''),
-        (t.skipping || t.unexecuted) ? `— (${resultadoTest(t)})` : `${t.score}${t.failing ? ' (Fallando)' : ''}`,
+        (t.skipping || t.unexecuted) ? '—' : t.score,
         ...R.cols.map(c => {
           const m = t.metrics[c];
           return metricaOculta(t, m) ? '—' : (m.abs ? fmt(m.v) : m.score);
@@ -1103,7 +1038,7 @@ async function buildMarkdown(R, {
     rec.mark('testHeader');
     if (on('testHeader')) out.push(tbl(['Campo', 'Valor'], mdRows(testIntroRows(R, t, story, getDoc(t)))));
     rec.mark('testError');
-    if (on('testError') && t.failing && t.errMsg) out.push(`\`\`\`text\n${t.errMsg}\n\`\`\``);
+    if (on('testError') && t.errMsg) out.push(`\`\`\`text\n${t.errMsg}\n\`\`\``);
     rec.mark('testMetrics');
     if (on('testMetrics')) out.push(tbl(
       ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Diagnóstico'],
@@ -1165,11 +1100,11 @@ async function buildMarkdown(R, {
     const hist = on('testHistory') ? buildTestHistoryData(R, t) : null;
     if (hist?.rows.length) {
       out.push('#### Histórico de métricas por commit', tbl(
-        ['Commit', 'Fecha', 'Estado', ...hist.cols.map(label)],
+        ['Commit', 'Fecha', 'PASSED', ...hist.cols.map(label)],
         hist.rows.map(r => [
           `\`${r.hashShort}\``,
           r.fechaShort,
-          r.stMeta.text,
+          r.passed,
           ...r.vals.map(v => v == null ? '—' : fmt(v))
         ])
       ));

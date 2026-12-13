@@ -86,7 +86,7 @@
       "items": [
         "Entrada: CSV de ejecución y .md de la Historia de Usuario (pares x-us-yy), cuya portada y documentación de cada test se anexan al informe.",
         "Los commits conservan el orden cronológico registrado en el CSV (orden de la rama git). Cada test se analiza por separado: no se promedian métricas entre tests.",
-        "Valor de una métrica en un commit = mínimo de las repeticiones exitosas para métricas de tiempo (filtrando picos externos del sistema) y mediana para métricas de conteo y memoria. Un test se considera fallando en un commit si más de la mitad de sus repeticiones terminó con un estado distinto de PASSED y de SKIPPED.",
+        "Valor de una métrica en un commit = mínimo de las repeticiones PASSED para métricas de tiempo (filtrando picos externos del sistema) y mediana para métricas de conteo y memoria. Un commit sin ninguna repetición PASSED no aporta a los puntos de referencia de la salud.",
         "Métricas no aplicables: cada caso del .md puede declarar en la sección \"5. Métricas (No aplicables)\" las métricas que no tienen sentido para ese test (o forzar que apliquen anteponiendo \"!\"). Además, si en todos los commits exitosos (PASSED) de un test las métricas clave de BD (consultas_db y tiempo_db_total_s) son 0, las métricas de BD se marcan automáticamente como no aplicables hasta que el test realice alguna consulta. Las métricas no aplicables se muestran en gris como \"—\", no generan gráfico y no entran en ningún cálculo de salud, duplicadas ni ranking.",
         "Diagnóstico: no se genera automáticamente. Es texto escrito por el equipo en la sección \"6. Diagnóstico\" de cada caso del .md (una línea por métrica) y se edita desde la columna Diagnóstico del análisis detallado.",
         "Todas las métricas numéricas del CSV se analizan; menor valor se asume como mejor (tiempos, consultas, memoria)."
@@ -95,7 +95,7 @@
     {
       "title": "2. Salud de las métricas evaluadas por evolución (0-100)",
       "items": [
-        "Los puntos de referencia se calculan únicamente sobre los commits en que el test fue exitoso (PASSED), excluyendo commits fallidos y omitidos.",
+        "Los puntos de referencia se calculan únicamente sobre las repeticiones PASSED de cada commit; un commit sin ninguna repetición PASSED no aporta a esos puntos.",
         "Tres puntos determinan la puntuación: el mínimo histórico exitoso, el máximo histórico exitoso y la referencia seleccionada por el usuario (mediana por defecto, o promedio).",
         "Objetivo de 100 puntos: por defecto es la referencia (mediana o promedio). Sin embargo, si en algún momento posterior a haber alcanzado o superado esa referencia la métrica logró disminuir por debajo de ella sin fallar (superando el piso de ruido), ese mínimo especial pasa a ser el objetivo de 100 puntos.",
         "La puntuación se calcula de forma lineal entre el objetivo (100 puntos) y el máximo histórico exitoso (0 puntos): cuanto más cerca del objetivo, más cerca de 100; cuanto más cerca del máximo, más cerca de 0.",
@@ -105,7 +105,7 @@
     {
       "title": "3. Consultas duplicadas: métrica absoluta",
       "items": [
-        "No se compara contra su evolución, no entra en la salud del test ni en el puntaje global, y se evalúa igual aunque el test esté fallando u omitido.",
+        "No se compara contra su evolución, no entra en la salud del test ni en el puntaje global, y se evalúa igual aunque el test esté omitido.",
         "Puntuación sobre el último commit: 100 puntos con DUP_OK (2) o menos, 0 puntos con DUP_RISK (10) o más y lineal entre ambos límites.",
         "En el informe se muestra un top 10 con las mayores cantidades."
       ]
@@ -113,15 +113,15 @@
     {
       "title": "4. Salud del test, global y colores",
       "items": [
-        "Salud del test = promedio de la salud de sus métricas evaluadas por evolución, sin contar las marcadas como no aplicables. Si falla en el último commit, su salud se limita a 39.",
-        "Salud global = promedio de la salud de todos los tests, excluyendo los tests omitidos en el último commit.",
+        "Salud del test = promedio de la salud de sus métricas evaluadas por evolución, sin contar las marcadas como no aplicables.",
+        "Salud global = promedio de la salud de todos los tests, excluyendo los tests etiquetados como Omitido por el QA.",
         "Colores: 100 se marca con un verde especial y 0 con un rojo especial para identificarlos de inmediato; de 99 a 1 la salud se pinta con un degradado continuo de verde a rojo pasando por amarillo en 50, sin etiquetas por intervalos; tests omitidos, sin ejecuciones y métricas no aplicables en gris. La única etiqueta de riesgo es la que el QA asigna a cada test (Crítica, Alta, Media, Baja u Omitido) en el campo Etiqueta QA del .md, junto con su Observación QA; Omitido además añade @pytest.mark.skip al código del test."
       ]
     },
     {
       "title": "5. Contenido del informe y gráficos",
       "items": [
-        "El informe tiene tres tipos de hoja: (1) hoja introductoria con el título, los datos del informe y la Historia de Usuario; (2) hoja general con resultados y salud global, top 10 métricas débiles, duplicadas, descripciones de tests fallando u omitidos, evolución por commit, observaciones QA, mapa de calor y esta metodología; (3) una hoja por cada test con métricas, documentación, histórico de métricas por commit y gráficos.",
+        "El informe tiene tres tipos de hoja: (1) hoja introductoria con el título, los datos del informe y la Historia de Usuario; (2) hoja general con salud global, top 10 métricas débiles, duplicadas, evolución por commit, observaciones QA, mapa de calor y esta metodología; (3) una hoja por cada test con métricas, documentación, histórico de métricas por commit y gráficos.",
         "En PDF, la altura de cada hoja se ajusta al alto de su contenido para evitar cortes de texto en saltos de página.",
         "Las opciones de contenido del último informe descargado se recuerdan en config.json (REPORT_PREFS) y se aplican en la siguiente descarga.",
         "Ajustes de gráficos (parámetros manuales): si el usuario modifica por teclado el objetivo, máximo, mínimo o los umbrales de una métrica, los cambios se guardan individualmente por test en la sección \"7. Ajustes de gráficos (Parámetros manuales)\" del .md junto con su motivo opcional. Al restablecer los valores por defecto, la entrada y la sección se eliminan automáticamente del .md."

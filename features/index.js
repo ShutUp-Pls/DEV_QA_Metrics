@@ -20,7 +20,6 @@ export {
   isPass,
   isFail,
   metricaOculta,
-  resultadoTest,
   COLOR_SIN_DATOS,
   colorSalud,
   colorTest,

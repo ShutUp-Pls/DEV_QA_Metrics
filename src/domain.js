@@ -13,7 +13,7 @@ import {
   median, mean, clamp, approxEq, escapeRegExp, fmt
 } from '../components/index.js';
 import {
-  CFG, label, piso, DUP, ABSOLUTE, isFail, isSkip, normalizeRelPath,
+  CFG, label, piso, DUP, ABSOLUTE, isFail, isPass, esEtiquetaOmitida, normalizeRelPath,
   MD_FORMAT, PY_FORMAT,
   getProjectRouteActiveStory, getProjectRouteActivePy, getProjectRoutePyFiles,
   getProjectRouteCommits
@@ -267,7 +267,7 @@ export function recalcularPuntuaciones(R = state.report.data, refMode = state.ui
       for (const c of R.cols) t.metrics[c].refMode = mode;
       continue;
     }
-    const okMask = t.states.map(s => s === 'pass');
+    const okMask = t.ok;
     for (const c of R.cols) {
       if (ABSOLUTE.has(c)) {
         t.metrics[c].refMode = mode;
@@ -350,11 +350,9 @@ export function analyze(rows, refMode = state.ui.refMode) {
   const last = commits.length - 1, tests = [];
   for (const name of [...bt.keys()].sort()) {
     const ent = [...bt.get(name).values()].sort((a, b) => a.i - b.i).map(e => {
-      const failCount = e.reps.filter(isFail).length, skipCount = e.reps.filter(isSkip).length;
-      const failed = failCount / e.reps.length > CFG.FALLO_UMBRAL;
-      const skipped = skipCount / e.reps.length > CFG.FALLO_UMBRAL;
-      const passReps = (!failed && !skipped) ? e.reps.filter(r => !isFail(r) && !isSkip(r)) : [];
-      const sampleReps = passReps.length ? passReps : e.reps;
+      const passReps = e.reps.filter(isPass);
+      const ok = passReps.length > 0;
+      const sampleReps = ok ? passReps : e.reps;
       const vals = Object.fromEntries(cols.map(c => {
         // Una celda vacía significa "no medido en esta repetición", no cero
         const conValor = rs => rs.filter(r => String(r[c] ?? '').trim() !== '');
@@ -368,19 +366,17 @@ export function analyze(rows, refMode = state.ui.refMode) {
       const sample = e.reps.at(-1) || {};
       return {
         i: e.i,
-        failed,
-        skipped,
-        vals, nf: failCount, ns: skipCount, nr: e.reps.length,
-        err: ems[0]?.[0] || '', errN: ems.length,
+        ok,
+        vals, np: passReps.length, nr: e.reps.length,
+        err: ems[0]?.[0] || '',
         rutaCompleta: String(sample.ruta_completa || '').trim(),
         moduloArchivo: String(sample.modulo_archivo || '').trim(),
         marcadores: String(sample.marcadores || '').trim()
       };
     });
 
-    const util = e => !e.failed && !e.skipped;
-    const lastE = ent.at(-1), failing = lastE.failed, skipping = lastE.skipped;
-    const okMask = ent.map(util);
+    const lastE = ent.at(-1);
+    const okMask = ent.map(e => e.ok);
     const metrics = Object.fromEntries(cols.map(c => [
       c,
       (ABSOLUTE.has(c) ? absMetric : scoreMetric)(
@@ -395,12 +391,13 @@ export function analyze(rows, refMode = state.ui.refMode) {
     const nodeFunc = String((rutaParts.length > 1 ? rutaParts.at(-1) : name) || name).replace(/\[.*\]$/, '').trim();
 
     tests.push({
-      name, failing, skipping, unexecuted: false,
-      errMsg: failing ? lastE.err : '', errRatio: `${lastE.nf}/${lastE.nr}`, errDistinct: lastE.errN,
+      name, skipping: false, unexecuted: false,
+      errMsg: lastE.ok ? '' : lastE.err,
       absent: last >= 0 ? lastE.i !== last : false, score: 100,
       nCommits: ent.length, metrics,
       dup: 0, xs: ent.map(e => e.i),
-      states: ent.map(e => e.failed ? 'fail' : e.skipped ? 'skip' : 'pass'),
+      ok: okMask,
+      passRatios: ent.map(e => `${e.np}/${e.nr}`),
       rutaCompleta: lastE.rutaCompleta, filePath, nodeFunc,
       moduloArchivo: lastE.moduloArchivo, marcadores: lastE.marcadores
     });
@@ -421,19 +418,17 @@ export function analyze(rows, refMode = state.ui.refMode) {
     const metrics = Object.fromEntries(cols.map(c => [c, unexecutedMetric(c, mode)]));
     tests.push({
       name: firma,
-      failing: false,
       skipping: false,
       unexecuted: true,
       errMsg: '',
-      errRatio: '0/0',
-      errDistinct: 0,
       absent: commits.length > 0,
       score: 0,
       nCommits: 0,
       metrics,
       dup: 0,
       xs: [],
-      states: [],
+      ok: [],
+      passRatios: [],
       rutaCompleta: filePath ? `${filePath}::${firma}` : firma,
       filePath,
       nodeFunc: firma,
@@ -448,17 +443,8 @@ export function analyze(rows, refMode = state.ui.refMode) {
     cols, commits, last: last >= 0 ? commits[last] : null, tests, global: 0, globalEvaluable: false,
     refMode: mode,
     excludedNonMainCommits,
-    failing: tests.filter(t => t.failing).length,
-    skipping: tests.filter(t => t.skipping && !t.unexecuted).length,
     dupTests: 0,
-    perCommit: commits.map((_, i) => {
-      let n = 0, f = 0, s = 0;
-      tests.forEach(t => {
-        const k = t.xs.indexOf(i);
-        if (k >= 0) { n++; if (t.states[k] === 'fail') f++; else if (t.states[k] === 'skip') s++; }
-      });
-      return { n, f, s };
-    })
+    perCommit: commits.map((_, i) => ({ n: tests.filter(t => t.xs.includes(i)).length }))
   };
   aplicarAlcanceMetricas(R);
   return R;
@@ -553,7 +539,7 @@ export function metricasAutoNoAplicablesDe(t, cols) {
   if (!t || !reglas.length) return out;
 
   const passIdx = [];
-  (t.states || []).forEach((s, k) => { if (s === 'pass') passIdx.push(k); });
+  (t.ok || []).forEach((flag, k) => { if (flag) passIdx.push(k); });
   if (!passIdx.length) return out;
 
   for (const regla of reglas) {
@@ -866,6 +852,7 @@ export function editarEntradaMetrica(seccion, cols, col, texto = null, { forceAp
 export function aplicarAlcanceMetricas(R = state.report.data) {
   if (!R) return;
   for (const t of R.tests) {
+    t.skipping = esEtiquetaOmitida(mdInfoDe(t)?.data?.etiqueta);
     const { ignored: manualIgn, forced } = resolverAlcanceManual(mdInfoDe(t)?.data?.metricas, R.cols);
     const autoIgn = metricasAutoNoAplicablesDe(t, R.cols);
     const ign = new Map();
@@ -896,7 +883,6 @@ export function aplicarAlcanceMetricas(R = state.report.data) {
     }
     const sc = R.cols.filter(c => !ABSOLUTE.has(c) && !ign.has(c));
     let score = sc.length ? Math.round(sc.reduce((s, c) => s + t.metrics[c].score, 0) / sc.length) : 100;
-    if (t.failing) score = Math.min(score, CFG.TOPE_SALUD_FALLANDO);
     t.score = score;
     t.dup = (!ign.has(DUP) && t.metrics[DUP]?.v) || 0;
   }

@@ -92,7 +92,7 @@ function testOptionMeta(t) {
     score: {
       value: (t.skipping || t.unexecuted) ? null : t.score,
       label: testScoreLabel(t, { withDenominator: true }),
-      title: t.failing ? 'Test fallando en el último commit' : 'Salud del test en el último commit'
+      title: 'Salud del test en el último commit'
     }
   };
 }
@@ -489,7 +489,7 @@ function renderTestScoreBadge(t) {
     ? 'Sin ejecuciones'
     : test.skipping
       ? 'Omitido'
-      : `Salud: ${test.score}/100${test.failing ? ' · Fallando' : ''}`;
+      : `Salud: ${test.score}/100`;
   el.title = 'Puntuación del test en el último commit';
   el.classList.remove('hidden');
 }
@@ -893,12 +893,11 @@ export function renderCodeReportPanel({
   }));
 
   const notices = [];
-  if (t.failing) {
+  if (t.errMsg) {
     notices.push({
       kind: 'error',
-      title: `❌ Fallando (${t.errRatio} repeticiones)`,
-      code: t.errMsg || '',
-      text: t.errMsg ? '' : 'Sin mensaje de error en CSV.'
+      title: `Mensaje de error del último commit (${t.passRatios.at(-1) || '0/0'} PASSED)`,
+      code: t.errMsg
     });
   }
 
@@ -928,7 +927,7 @@ export function renderCodeReportPanel({
     note: {
       title: '📝 Nota (.md)',
       value: desc,
-      tone: t.skipping ? 'skip' : t.failing ? 'fail' : 'pass',
+      tone: t.skipping ? 'skip' : 'pass',
       emptyText: 'Sin descripción registrada en el .md.',
       placeholder: 'Nota del caso de prueba...'
     }
@@ -1340,9 +1339,8 @@ export function metricChartSpec(t, c, report = state.report.data) {
   const m = t.metrics[c], n = m.vals.length;
   const labels = t.xs.map(i => String(R.commits[i].hash).slice(0, 5));
   const fill = v => Array(n).fill(v);
-  const ptCol = k => t.states[k] === 'fail' ? '#dc2626' : t.states[k] === 'skip' ? '#9ca3af' : '#2563eb';
+  const ptCol = k => t.ok[k] ? '#2563eb' : '#9ca3af';
 
-  const lastFailIdx = t.states.lastIndexOf('fail');
   const passMed = m.passMed;
   const passAvg = m.passAvg;
   const okLim = m.ok ?? CFG.DUP_OK;
@@ -1473,7 +1471,6 @@ export function metricChartSpec(t, c, report = state.report.data) {
     refDatasetIndices,
     bands,
     actualY: v,
-    lastFailIndex: lastFailIdx >= 0 ? lastFailIdx : null,
     title: `${label(c)}  |  ${m.abs ? `${fmt(m.v)} (${m.score} pts)` : `${m.score} pts`}`,
     subtitle,
     xTicksLimit: 7,
@@ -1509,12 +1506,10 @@ export function globalChartSpec(kind, report = state.report.data) {
     type: 'line',
     labels: R.commits.map(c => String(c.hash).slice(0, 5)),
     datasets: [
-      { label: 'Tests ejecutados', data: P.map(p => p.n), borderColor: '#9ca3af', pointRadius: 1.5 },
-      { label: 'Tests fallando', data: P.map(p => p.f), borderColor: '#dc2626', backgroundColor: '#dc262633', fill: true, pointRadius: 1.5 },
-      { label: 'Tests omitidos', data: P.map(p => p.s), borderColor: '#3b82f6', backgroundColor: '#3b82f633', fill: true, pointRadius: 1.5 }
+      { label: 'Tests ejecutados', data: P.map(p => p.n), borderColor: '#2563eb', pointRadius: 1.5 }
     ],
-    title: 'Tests ejecutados, fallando y omitidos por commit',
-    legend: true,
+    title: 'Tests ejecutados por commit',
+    legend: false,
     xTicksLimit: 10,
     onPointClick: i => {
       const commit = R.commits[i];

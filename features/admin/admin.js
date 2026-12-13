@@ -12,7 +12,6 @@ import {
   label,
   QA_PRIORIDADES,
   QA_ETIQUETA_OMITIDO,
-  RESULTADOS_TEST,
   updateConfigJson
 } from '../common.js';
 import {
@@ -125,40 +124,21 @@ export class QaAdmin extends HTMLElement {
 
     const sections = [];
 
-    sections.push(this._section(
-      'Resultado del test',
-      'Desenlace de pytest en el último commit; la herramienta no asigna otras etiquetas a los tests.',
-      [
-        ...RESULTADOS_TEST.map(r => this._row({ name: `Resultado: ${r.value}`, desc: r.regla })),
-        this._row({
-          name: 'Umbral de fallo y omisión',
-          desc: 'Fracción de repeticiones de un commit. El commit cuenta como fallido (o como omitido) cuando más de esta fracción terminó así (0,5 = más de la mitad).',
-          control: this._num('FALLO_UMBRAL', 'Umbral de fallo y omisión', { max: 0.99, step: '0.05' }),
-          kind: 'config'
-        })
-      ]
-    ));
 
     sections.push(this._section(
       'Salud de las métricas y del test (0-100)',
       'Cómo se calcula la puntuación a partir de los commits exitosos.',
       [
-        this._row({ name: 'Referencia de puntuación', desc: 'Mediana o promedio de los commits exitosos.', control: escapeHtml(refTxt), kind: 'ui' }),
+        this._row({ name: 'Referencia de puntuación', desc: 'Mediana o promedio de las mediciones de repeticiones PASSED.', control: escapeHtml(refTxt), kind: 'ui' }),
         this._row({
           name: 'Valor de una métrica por commit',
-          desc: 'Métricas de tiempo: mínimo de las repeticiones exitosas. Conteos y memoria: mediana. Una celda vacía significa "no medido", no cero.'
+          desc: 'Métricas de tiempo: mínimo de las repeticiones PASSED. Conteos y memoria: mediana. Una celda vacía significa "no medido", no cero.'
         }),
         this._row({
           name: 'Objetivo de 100 puntos',
           desc: 'Es la referencia; si tras alcanzarla la métrica logró bajar de ella sin fallar (superando el piso de ruido), ese mínimo especial pasa a ser el objetivo. 0 puntos en el máximo histórico exitoso, lineal entre ambos.'
         }),
-        this._row({
-          name: 'Tope de salud si el test falla',
-          desc: 'Si falla en el último commit, su salud no supera este valor.',
-          control: this._num('TOPE_SALUD_FALLANDO', 'Tope de salud si el test falla', { max: 100, step: '1' }),
-          kind: 'config'
-        }),
-        this._row({ name: 'Salud del test y global', desc: 'Test: promedio de sus métricas evaluadas por evolución, sin las no aplicables. Global: promedio de los tests, sin los omitidos ni los sin ejecuciones.' }),
+        this._row({ name: 'Salud del test y global', desc: 'Test: promedio de sus métricas evaluadas por evolución, sin las no aplicables. Global: promedio de los tests, sin los omitidos por el QA ni los sin ejecuciones.' }),
         this._row({ name: 'Colores', desc: 'Verde especial en 100, rojo especial en 0, degradado continuo de verde a rojo pasando por amarillo en 50; gris para omitidos, sin ejecuciones y métricas no aplicables.' })
       ]
     ));
@@ -262,12 +242,6 @@ export class QaAdmin extends HTMLElement {
       else scalars[key] = num;
     }
 
-    if (!(scalars.FALLO_UMBRAL >= 0 && scalars.FALLO_UMBRAL < 1)) {
-      return this._setErr('El umbral de fallo debe ser un valor entre 0 y 0,99.');
-    }
-    if (scalars.TOPE_SALUD_FALLANDO > 100) {
-      return this._setErr('El tope de salud no puede superar 100.');
-    }
     if (!(scalars.DUP_RISK > scalars.DUP_OK)) {
       return this._setErr('El límite de 0 puntos debe ser mayor que el de 100 puntos.');
     }
