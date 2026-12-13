@@ -162,7 +162,7 @@ export class QaAdmin extends HTMLElement {
 
     sections.push(this._section(
       'Métricas no aplicables y etiquetas del sistema',
-      'Una métrica queda sin uso por la sección 5 del caso (manual) o por una etiqueta de la sección 10. Para cada etiqueta, la verificación escribe y la aplicación solo lee; "!etiqueta" evita ambas.',
+      'Una métrica queda sin uso por una etiqueta de la sección 8 del caso. Para cada etiqueta, la verificación escribe y la aplicación solo lee; "!etiqueta" evita ambas.',
       etiquetas.length
         ? etiquetas.map(r => this._row({
             name: `Etiqueta: ${r.id}`,

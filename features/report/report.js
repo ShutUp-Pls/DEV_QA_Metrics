@@ -219,9 +219,6 @@ function buildReportSummary(R) {
 
 const SMALL_MARGIN = { top: 5, bottom: 5, left: 8, right: 8 };
 
-/** Diagnóstico de una métrica tal como se escribió en el .md (el estado "No aplica" ya va en su columna). */
-const diagTxt = m => (m.ignored ? m.ignoredReason : m.diag) || '-';
-
 const refLbl = m => (m === 'promedio' ? 'Promedio' : 'Mediana');
 const targetKindLbl = m =>
   m.abs ? 'Absoluta'
@@ -636,7 +633,7 @@ async function buildPdf(R, {
       y = pdfHeading(td, 'Top 10 métricas más débiles (último commit)', y);
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8 }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid',
-        head: [['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Diagnóstico']],
+        head: [['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score']],
         body: S.peores.length
           ? S.peores.slice(0, 10).map(p => [
               p.t.name,
@@ -645,10 +642,9 @@ async function buildPdf(R, {
               fmt(p.m.target),
               targetKindLbl(p.m),
               fmt(p.m.hMax),
-              { content: p.m.score, fill: colorSalud(p.m.score) },
-              pdfSafe(diagTxt(p.m))
+              { content: p.m.score, fill: colorSalud(p.m.score) }
             ])
-          : [['', 'Sin métricas evaluadas (tests omitidos)', '', '', '', '', '', '']],
+          : [['', 'Sin métricas evaluadas (tests omitidos)', '', '', '', '', '']],
         didParseCell: colorCell
       });
       y = td.lastAutoTable.finalY + 8;
@@ -659,13 +655,13 @@ async function buildPdf(R, {
       y = pdfHeading(td, 'Consultas duplicadas (top 10)', y);
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8 }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid',
-        head: [['#', 'Test', 'Duplicadas', 'Score', 'Máx. hist.', 'Diagnóstico']],
+        head: [['#', 'Test', 'Duplicadas', 'Score', 'Máx. hist.']],
         body: S.dups.length
           ? S.dups.slice(0, 10).map((t, i) => {
               const dm = t.metrics[DUP];
-              return [String(i + 1), t.name, fmt(dm.v), { content: dm.score, fill: colorSalud(dm.score) }, fmt(dm.hMax), pdfSafe(diagTxt(dm) === '-' ? '' : diagTxt(dm))];
+              return [String(i + 1), t.name, fmt(dm.v), { content: dm.score, fill: colorSalud(dm.score) }, fmt(dm.hMax)];
             })
-          : [['', 'Sin consultas duplicadas', '', '', '', '']],
+          : [['', 'Sin consultas duplicadas', '', '', '']],
         didParseCell: colorCell
       });
       y = td.lastAutoTable.finalY + 8;
@@ -778,7 +774,7 @@ async function buildPdf(R, {
       if (!on('testMetrics')) return;
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 8, cellPadding: 1.8 }, headStyles: { fillColor: [55, 65, 81], halign: 'center' },
-        head: [['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Diagnóstico']],
+        head: [['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score']],
         body: R.cols.map(c => {
           const m = t.metrics[c];
           const hide = metricaOculta(t, m);
@@ -791,8 +787,7 @@ async function buildPdf(R, {
             m.abs ? `<=${fmt(m.ok ?? CFG.DUP_OK)}` : fmt(m.target),
             targetKindLbl(m),
             fmt(m.hMax),
-            { content: hide ? (m.ignored ? 'No aplica' : 'Omitido') : m.score, fill: colorMetrica(t, m) },
-            pdfSafe(diagTxt(m))
+            { content: hide ? (m.ignored ? 'No aplica' : 'Omitido') : m.score, fill: colorMetrica(t, m) }
           ];
         }),
         didParseCell: d => {
@@ -806,13 +801,12 @@ async function buildPdf(R, {
 
     const dData = on('testDocs') ? getDoc(t) : null;
     parts.testDocs = () => {
-      if (!(dData && (dData.setup || dData.pasos || dData.oraculo || dData.teardown || dData.metricas || dData.ajustes))) return;
+      if (!(dData && (dData.setup || dData.pasos || dData.oraculo || dData.teardown || dData.ajustes))) return;
       const docRows = [
         ['Setup', pdfSafe(dData.setup) || '-'],
         ['Ejecución', pdfSafe(dData.pasos) || '-'],
         ['Verificación', pdfSafe(dData.oraculo) || '-'],
-        ['Teardown', pdfSafe(dData.teardown) || '-'],
-        ['Métricas no aplicables', pdfSafe(dData.metricas) || '-']
+        ['Teardown', pdfSafe(dData.teardown) || '-']
       ];
       if (dData.ajustes) docRows.push(['Ajustes de gráficos', pdfSafe(dData.ajustes)]);
       td.autoTable({
@@ -977,15 +971,15 @@ async function buildMarkdown(R, {
   if (on('states')) general.push(tbl(['Campo', 'Valor'], mdRows(generalIntroRows(R, !on('info')))));
   genRec.mark('weakest');
   if (on('weakest')) general.push('### Top 10 métricas más débiles', S.peores.length ? tbl(
-    ['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Diagnóstico'],
-    S.peores.slice(0, 10).map(p => [p.t.name, label(p.c), fmt(p.m.v), fmt(p.m.target), targetKindLbl(p.m), fmt(p.m.hMax), p.m.score, diagTxt(p.m)])
+    ['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score'],
+    S.peores.slice(0, 10).map(p => [p.t.name, label(p.c), fmt(p.m.v), fmt(p.m.target), targetKindLbl(p.m), fmt(p.m.hMax), p.m.score])
   ) : '_Sin datos._');
   genRec.mark('duplicates');
   if (on('duplicates')) general.push('### Consultas duplicadas (top 10)', S.dups.length ? tbl(
-    ['#', 'Test', 'Duplicadas', 'Score', 'Máx. hist.', 'Diagnóstico'],
+    ['#', 'Test', 'Duplicadas', 'Score', 'Máx. hist.'],
     S.dups.slice(0, 10).map((t, i) => {
       const dm = t.metrics[DUP];
-      return [i + 1, t.name, fmt(dm.v), dm.score, fmt(dm.hMax), diagTxt(dm)];
+      return [i + 1, t.name, fmt(dm.v), dm.score, fmt(dm.hMax)];
     })
   ) : '_Sin consultas duplicadas._');
   genRec.mark('commitHistory');
@@ -1041,7 +1035,7 @@ async function buildMarkdown(R, {
     if (on('testError') && t.errMsg) out.push(`\`\`\`text\n${t.errMsg}\n\`\`\``);
     rec.mark('testMetrics');
     if (on('testMetrics')) out.push(tbl(
-      ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Diagnóstico'],
+      ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score'],
       R.cols.map(c => {
         const m = t.metrics[c];
         const hide = metricaOculta(t, m);
@@ -1054,20 +1048,18 @@ async function buildMarkdown(R, {
           m.abs ? `≤${fmt(m.ok ?? CFG.DUP_OK)}` : fmt(m.target),
           targetKindLbl(m),
           fmt(m.hMax),
-          hide ? (m.ignored ? 'No aplica' : 'Omitido') : m.score,
-          diagTxt(m)
+          hide ? (m.ignored ? 'No aplica' : 'Omitido') : m.score
         ];
       })
     ));
     rec.mark('testDocs');
     const dData = on('testDocs') ? getDoc(t) : null;
-    if (dData && (dData.setup || dData.pasos || dData.oraculo || dData.teardown || dData.metricas || dData.ajustes)) {
+    if (dData && (dData.setup || dData.pasos || dData.oraculo || dData.teardown || dData.ajustes)) {
       const docRows = [
         ['Setup', dData.setup || '-'],
         ['Ejecución', dData.pasos || '-'],
         ['Verificación', dData.oraculo || '-'],
-        ['Teardown', dData.teardown || '-'],
-        ['Métricas no aplicables', dData.metricas || '-']
+        ['Teardown', dData.teardown || '-']
       ];
       if (dData.ajustes) docRows.push(['Ajustes de gráficos', dData.ajustes]);
       out.push('#### Documentación funcional', tbl(['Sección', 'Detalle'], docRows));

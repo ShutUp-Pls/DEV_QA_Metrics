@@ -12,7 +12,7 @@ import {
 import {
   render, showTab, onTabShow, initDetailTabs, resetDetalleUiState,
   refrescarListaTests, seleccionarTest, drawGlobalCharts,
-  destroyAllCharts, closeMetricsMenu, openAddTestDialog, openCreateStoryDialog,
+  destroyAllCharts, openAddTestDialog, openCreateStoryDialog,
   sincronizarVistaDesdeMd, guardarMdActualizado, notificarMdGuardado,
   guardarDocCampoEnInforme, anadirCriterioEnInforme,
   guardarNotaEnInforme, renderCodeReportPanel,
@@ -1429,7 +1429,6 @@ function bindEvents() {
     collectCode: tests => collectTestsCode(tests),
     onBeforeOpen: () => {
       flushWorkspaceMdSync();
-      closeMetricsMenu();
     },
     onError: msg => {
       $('err').textContent = msg;

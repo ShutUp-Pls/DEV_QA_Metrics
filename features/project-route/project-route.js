@@ -75,26 +75,22 @@ export const CSV_FORMAT = Object.freeze({
 });
 
 export const MD_FORMAT = Object.freeze({
-  requiredFields: Object.freeze(['setup', 'pasos', 'oraculo', 'teardown', 'metricas', 'diagnostico']),
+  requiredFields: Object.freeze(['setup', 'pasos', 'oraculo', 'teardown']),
   defaultValues: Object.freeze({
     setup: 'Pendiente de definir.',
     pasos: 'Pendiente de definir.',
     oraculo: 'Pendiente de definir.',
-    teardown: 'Pendiente de definir.',
-    metricas: 'Ninguna.',
-    diagnostico: 'Ninguna.'
+    teardown: 'Pendiente de definir.'
   }),
   fieldHeaders: Object.freeze({
     setup: '1. **Setup (Precondiciones):**',
     pasos: '2. **Ejecución (Pasos a seguir):**',
     oraculo: '3. **Verificación (Resultado Esperado / Oráculo):**',
     teardown: '4. **Teardown (Postcondiciones/Limpieza):**',
-    metricas: '5. **Métricas (No aplicables):**',
-    diagnostico: '6. **Diagnóstico (Detalle por métrica):**',
-    ajustes: '7. **Ajustes de gráficos (Parámetros manuales):**',
-    etiqueta: '8. **Etiqueta QA (Prioridad):**',
-    observacion: '9. **Observación QA (Comentario):**',
-    etiquetas: '10. **Etiquetas:**'
+    ajustes: '5. **Ajustes de gráficos (Parámetros manuales):**',
+    etiqueta: '6. **Etiqueta QA (Prioridad):**',
+    observacion: '7. **Observación QA (Comentario):**',
+    etiquetas: '8. **Etiquetas:**'
   }),
   storyDefaultValue: 'Pendiente de definir.',
   acSectionHeader: '## Criterios de Aceptación',
@@ -211,8 +207,6 @@ export const MD_FORMAT = Object.freeze({
       `${this.fieldHeaders.pasos}\n    - ${this.defaultValues.pasos}`,
       `${this.fieldHeaders.oraculo}\n    - ${this.defaultValues.oraculo}`,
       `${this.fieldHeaders.teardown}\n    - ${this.defaultValues.teardown}`,
-      `${this.fieldHeaders.metricas}\n    - ${this.defaultValues.metricas}`,
-      `${this.fieldHeaders.diagnostico}\n    - ${this.defaultValues.diagnostico}`,
       '',
       '#### Notas:',
       '>'
