@@ -2,7 +2,6 @@
   "RUTAS_DEFECTO": {
     "proyecto": "/home/shutuppls/Documentos/001 - Desarrollo/oev-sala-grabacion"
   },
-  "EXCLUDED_COLS": [],
   "AUTO_NO_APLICA": [
     {
       "id": "sin_db",
@@ -90,18 +89,11 @@
         "Valor de una métrica en un commit = mínimo de las repeticiones exitosas para métricas de tiempo (filtrando picos externos del sistema) y mediana para métricas de conteo y memoria. Un test se considera fallando en un commit si más de la mitad de sus repeticiones terminó con un estado distinto de PASSED y de SKIPPED.",
         "Métricas no aplicables: cada caso del .md puede declarar en la sección \"5. Métricas (No aplicables)\" las métricas que no tienen sentido para ese test (o forzar que apliquen anteponiendo \"!\"). Además, si en todos los commits exitosos (PASSED) de un test las métricas clave de BD (consultas_db y tiempo_db_total_s) son 0, las métricas de BD se marcan automáticamente como no aplicables hasta que el test realice alguna consulta. Las métricas no aplicables se muestran en gris como \"—\", no generan gráfico y no entran en ningún cálculo de salud, duplicadas ni ranking.",
         "Diagnóstico: no se genera automáticamente. Es texto escrito por el equipo en la sección \"6. Diagnóstico\" de cada caso del .md (una línea por métrica) y se edita desde la columna Diagnóstico del análisis detallado.",
-        "Todas las métricas numéricas del CSV se analizan salvo las excluidas en configuración; menor valor se asume como mejor (tiempos, consultas, memoria)."
+        "Todas las métricas numéricas del CSV se analizan; menor valor se asume como mejor (tiempos, consultas, memoria)."
       ]
     },
     {
-      "title": "2. Ciclo de vida del test",
-      "items": [
-        "Punto de solución = primer commit en que el test pasa (PASSED) después de haber fallado. Los commits OMITIDOS (SKIPPED) no cuentan ni como fallo ni como solución.",
-        "Nunca falló: todo su historial cuenta como \"después\". Sin resolver: todo es \"antes\". Regresión: pasó, y volvió a fallar en el último commit. Omitido: el último commit tiene SKIPPED como mayoría."
-      ]
-    },
-    {
-      "title": "3. Salud de las métricas evaluadas por evolución (0-100)",
+      "title": "2. Salud de las métricas evaluadas por evolución (0-100)",
       "items": [
         "Los puntos de referencia se calculan únicamente sobre los commits en que el test fue exitoso (PASSED), excluyendo commits fallidos y omitidos.",
         "Tres puntos determinan la puntuación: el mínimo histórico exitoso, el máximo histórico exitoso y la referencia seleccionada por el usuario (mediana por defecto, o promedio).",
@@ -111,7 +103,7 @@
       ]
     },
     {
-      "title": "4. Consultas duplicadas: métrica absoluta",
+      "title": "3. Consultas duplicadas: métrica absoluta",
       "items": [
         "No se compara contra su evolución, no entra en la salud del test ni en el puntaje global, y se evalúa igual aunque el test esté fallando u omitido.",
         "Puntuación sobre el último commit: 100 puntos con DUP_OK (2) o menos, 0 puntos con DUP_RISK (10) o más y lineal entre ambos límites.",
@@ -119,7 +111,7 @@
       ]
     },
     {
-      "title": "5. Salud del test, global y colores",
+      "title": "4. Salud del test, global y colores",
       "items": [
         "Salud del test = promedio de la salud de sus métricas evaluadas por evolución, sin contar las marcadas como no aplicables. Si falla en el último commit, su salud se limita a 39.",
         "Salud global = promedio de la salud de todos los tests, excluyendo los tests omitidos en el último commit.",
@@ -127,7 +119,7 @@
       ]
     },
     {
-      "title": "6. Contenido del informe y gráficos",
+      "title": "5. Contenido del informe y gráficos",
       "items": [
         "El informe tiene tres tipos de hoja: (1) hoja introductoria con el título, los datos del informe y la Historia de Usuario; (2) hoja general con resultados y salud global, top 10 métricas débiles, duplicadas, descripciones de tests fallando u omitidos, evolución por commit, observaciones QA, mapa de calor y esta metodología; (3) una hoja por cada test con métricas, documentación, histórico de métricas por commit y gráficos.",
         "En PDF, la altura de cada hoja se ajusta al alto de su contenido para evitar cortes de texto en saltos de página.",
@@ -136,7 +128,7 @@
       ]
     },
     {
-      "title": "7. Limitaciones",
+      "title": "6. Limitaciones",
       "items": [
         "Pesos, tolerancias y umbrales son heurísticos y ajustables desde config.json.",
         "La salud mide comportamiento frente a la propia evolución del test, no frente a un estándar externo (salvo métricas absolutas).",

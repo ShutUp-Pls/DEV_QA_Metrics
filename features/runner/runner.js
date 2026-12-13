@@ -928,18 +928,14 @@ export class QaRunner extends HTMLElement {
 
   _renderCommitPicker() {
     const commits = this._resolveCommits();
-    const detail = this._isDetailMode();
     const lastHash = this._getLastCommitHash();
-    const fixHash = detail ? (this._context?.test?.fixHash || null) : null;
     const missingSet = new Set(this._getMissingCommitHashes());
 
     const items = [...commits].reverse().map(c => {
       const isLast = c.hash === lastHash;
-      const isFix = Boolean(fixHash && hashMatches(c.hash, fixHash));
       const isMissing = missingSet.has(c.hash);
       const badges = [];
       if (isLast) badges.push({ label: 'último', tone: 'info', size: 'xs', pill: true });
-      if (isFix) badges.push({ label: 'fix', tone: 'ok', size: 'xs', pill: true });
       if (isMissing) badges.push({ label: 'faltante', tone: 'warn', size: 'xs', pill: true, bordered: true });
 
       const titleParts = [c.hash];
@@ -958,7 +954,6 @@ export class QaRunner extends HTMLElement {
           c.autor || '',
           c.asunto || '',
           isLast ? 'ultimo último' : '',
-          isFix ? 'fix solucion solución' : '',
           isMissing ? 'faltante' : ''
         ].join(' '),
         badges

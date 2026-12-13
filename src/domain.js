@@ -67,7 +67,6 @@ export const state = {
  * 1 · Motor de salud de métricas
  * ══════════════════════════════════════════════════════════════════════ */
 
-const minMax = a => a.length ? { min: Math.min(...a), max: Math.max(...a) } : { min: null, max: null };
 const minVal = a => (a?.length ? Math.min(...a) : 0);
 const isTimeMetric = c => /^(?:duracion|tiempo)_|_s$/i.test(String(c || ''));
 const normRefMode = m => (m === 'promedio' ? 'promedio' : 'mediana');
@@ -84,7 +83,7 @@ const absScore = (v, okLim, riskLim) => {
  * Métrica absoluta (no evoluciona): sólo cuenta y umbrales fijos.
  * Se usa para las consultas duplicadas, que no entran en la salud del test.
  */
-function absMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMode) {
+function absMetric(vals, col, ok, refMode = state.ui.refMode) {
   const n = vals.length, v = vals[n - 1];
   const passVals = ok ? vals.filter((_, k) => ok[k]) : vals;
   const okLim = CFG.DUP_OK;
@@ -103,13 +102,10 @@ function absMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMode)
     targetKind: null,
     ok: okLim,
     risk: riskLim,
-    pre: minMax(preVals),
-    post: minMax(postVals),
     delta: null,
     score,
     ref: 'absoluta',
     vals,
-    hasPost: false,
     band: { min: 0, max: 0 },
     abs: true,
     custom: null,
@@ -127,7 +123,7 @@ function absMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMode)
  *    logró bajar por debajo de ella sin fallar, ese mínimo se vuelve el objetivo
  *    de 100 puntos; en caso contrario el objetivo es la referencia.
  */
-function scoreMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMode) {
+function scoreMetric(vals, col, ok, refMode = state.ui.refMode) {
   const mode = normRefMode(refMode);
   const v = vals.at(-1);
   const passVals = ok ? vals.filter((_, k) => ok[k]) : vals;
@@ -145,13 +141,10 @@ function scoreMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMod
       minEspecial: null,
       target: null,
       targetKind: null,
-      pre: minMax(preVals),
-      post: minMax(postVals),
       delta: null,
       score: 0,
       ref: mode,
       vals,
-      hasPost: false,
       band: { min: 0, max: 0 },
       abs: false,
       custom: null,
@@ -208,13 +201,10 @@ function scoreMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMod
     minEspecial,
     target,
     targetKind,
-    pre: minMax(preVals),
-    post: minMax(postVals),
     delta,
     score,
     ref: targetKind,
     vals,
-    hasPost: false,
     band: { min: target, max: hMax },
     abs: false,
     custom: null,
@@ -246,13 +236,10 @@ function unexecutedMetric(col, refMode = state.ui.refMode) {
     targetKind: null,
     ok: okLim,
     risk: riskLim,
-    pre: { min: null, max: null },
-    post: { min: null, max: null },
     delta: null,
     score: 0,
     ref: abs ? 'absoluta' : mode,
     vals: [],
-    hasPost: false,
     band: { min: 0, max: 0 },
     abs,
     custom: null,
@@ -287,9 +274,7 @@ export function recalcularPuntuaciones(R = state.report.data, refMode = state.ui
         continue;
       }
       const prev = t.metrics[c];
-      const next = scoreMetric(prev.vals, [], [], c, okMask, mode);
-      next.pre = prev.pre;
-      next.post = prev.post;
+      const next = scoreMetric(prev.vals, c, okMask, mode);
       t.metrics[c] = next;
     }
   }
@@ -315,7 +300,6 @@ function findBranchCommitIndex(rawHash, branchCommits) {
 
 export function analyze(rows, refMode = state.ui.refMode) {
   const mode = normRefMode(refMode);
-  const excluded = new Set(CFG.EXCLUDED_COLS || []);
   const branchCommits = getProjectRouteCommits();
   const filterByBranch = branchCommits.length > 0;
   let validRows = (rows || []).filter(r => r.git_version != null && String(r.git_version).trim() !== '');
@@ -334,13 +318,11 @@ export function analyze(rows, refMode = state.ui.refMode) {
   const sampleRow = validRows[0] || {};
   let cols = Object.keys(sampleRow).filter(
     k => k !== 'git_version'
-      && !excluded.has(k)
       && !/(^|_)id$/i.test(k)
       && validRows.some(r => typeof r[k] === 'number' && Number.isFinite(r[k]))
   );
   if (!cols.length) {
-    cols = [...new Set((CFG.METRIC_SECTIONS || []).flatMap(s => s.metricas || []))]
-      .filter(c => !excluded.has(c));
+    cols = [...new Set((CFG.METRIC_SECTIONS || []).flatMap(s => s.metricas || []))];
   }
 
   const cm = new Map();
@@ -396,20 +378,13 @@ export function analyze(rows, refMode = state.ui.refMode) {
       };
     });
 
-    let seen = false, fixPos = -1;
-    ent.forEach((e, k) => { if (e.failed) seen = true; else if (!e.skipped && seen && fixPos < 0) fixPos = k; });
     const util = e => !e.failed && !e.skipped;
-    const pre = (fixPos >= 0 ? ent.slice(0, fixPos) : (seen ? ent : [])).filter(util);
-    const post = (fixPos >= 0 ? ent.slice(fixPos) : (seen ? [] : ent)).filter(util);
     const lastE = ent.at(-1), failing = lastE.failed, skipping = lastE.skipped;
-    const fase = skipping ? 'Omitido' : !seen ? 'Nunca falló' : fixPos < 0 ? 'Sin resolver' : failing ? 'Regresión (volvió a fallar)' : 'Resuelto';
     const okMask = ent.map(util);
     const metrics = Object.fromEntries(cols.map(c => [
       c,
       (ABSOLUTE.has(c) ? absMetric : scoreMetric)(
         ent.map(e => e.vals[c]),
-        pre.map(e => e.vals[c]),
-        post.map(e => e.vals[c]),
         c,
         okMask,
         mode
@@ -420,13 +395,13 @@ export function analyze(rows, refMode = state.ui.refMode) {
     const nodeFunc = String((rutaParts.length > 1 ? rutaParts.at(-1) : name) || name).replace(/\[.*\]$/, '').trim();
 
     tests.push({
-      name, fase, failing, skipping, unexecuted: false,
+      name, failing, skipping, unexecuted: false,
       errMsg: failing ? lastE.err : '', errRatio: `${lastE.nf}/${lastE.nr}`, errDistinct: lastE.errN,
       absent: last >= 0 ? lastE.i !== last : false, score: 100,
-      fixCommit: fixPos >= 0 ? commits[ent[fixPos].i] : null, nCommits: ent.length, metrics,
+      nCommits: ent.length, metrics,
       dup: 0, xs: ent.map(e => e.i),
       states: ent.map(e => e.failed ? 'fail' : e.skipped ? 'skip' : 'pass'),
-      fixK: fixPos >= 0 ? fixPos : null, rutaCompleta: lastE.rutaCompleta, filePath, nodeFunc,
+      rutaCompleta: lastE.rutaCompleta, filePath, nodeFunc,
       moduloArchivo: lastE.moduloArchivo, marcadores: lastE.marcadores
     });
   }
@@ -446,7 +421,6 @@ export function analyze(rows, refMode = state.ui.refMode) {
     const metrics = Object.fromEntries(cols.map(c => [c, unexecutedMetric(c, mode)]));
     tests.push({
       name: firma,
-      fase: 'Sin ejecuciones',
       failing: false,
       skipping: false,
       unexecuted: true,
@@ -455,13 +429,11 @@ export function analyze(rows, refMode = state.ui.refMode) {
       errDistinct: 0,
       absent: commits.length > 0,
       score: 0,
-      fixCommit: null,
       nCommits: 0,
       metrics,
       dup: 0,
       xs: [],
       states: [],
-      fixK: null,
       rutaCompleta: filePath ? `${filePath}::${firma}` : firma,
       filePath,
       nodeFunc: firma,

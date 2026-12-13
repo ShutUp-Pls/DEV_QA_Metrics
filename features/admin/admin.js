@@ -12,7 +12,6 @@ import {
   label,
   QA_PRIORIDADES,
   QA_ETIQUETA_OMITIDO,
-  CICLO_VIDA,
   RESULTADOS_TEST,
   updateConfigJson
 } from '../common.js';
@@ -121,17 +120,15 @@ export class QaAdmin extends HTMLElement {
     const t = this.theme;
     const piso = Object.keys(CFG.PISO || {});
     const auto = Array.isArray(CFG.AUTO_NO_APLICA) ? CFG.AUTO_NO_APLICA : [];
-    const excluded = Array.isArray(CFG.EXCLUDED_COLS) ? CFG.EXCLUDED_COLS : [];
     const prefs = CFG.REPORT_PREFS || {};
     const refTxt = CFG.REF_MODE === 'promedio' ? 'Promedio' : 'Mediana';
 
     const sections = [];
 
     sections.push(this._section(
-      'Ciclo de vida y resultado del test',
-      'Conclusiones que la herramienta deduce del historial del .csv; no se escriben en ningún archivo.',
+      'Resultado del test',
+      'Desenlace de pytest en el último commit; la herramienta no asigna otras etiquetas a los tests.',
       [
-        ...CICLO_VIDA.map(c => this._row({ name: c.value, desc: c.regla })),
         ...RESULTADOS_TEST.map(r => this._row({ name: `Resultado: ${r.value}`, desc: r.regla })),
         this._row({
           name: 'Umbral de fallo y omisión',
@@ -184,7 +181,7 @@ export class QaAdmin extends HTMLElement {
     ));
 
     sections.push(this._section(
-      'Métricas no aplicables y excluidas',
+      'Métricas no aplicables',
       'Cada test puede forzar el resultado contrario en la sección 5 de su caso del .md (con "!" para que aplique).',
       [
         ...(auto.length
@@ -194,12 +191,6 @@ export class QaAdmin extends HTMLElement {
               kind: 'file'
             }))
           : [this._row({ name: 'Sin reglas automáticas', desc: 'AUTO_NO_APLICA está vacío.', kind: 'file' })]),
-        this._row({
-          name: 'Columnas excluidas del análisis',
-          desc: 'Columnas numéricas del .csv que la herramienta ignora por completo.',
-          control: escapeHtml(excluded.length ? excluded.join(', ') : 'Ninguna'),
-          kind: 'file'
-        })
       ]
     ));
 
@@ -214,19 +205,13 @@ export class QaAdmin extends HTMLElement {
     ));
 
     sections.push(this._section(
-      'Etiquetas QA y omisión automática',
-      'Las etiquetas se registran en el .md del caso de prueba; esta lista es la que reconoce la herramienta.',
+      'Etiquetas QA',
+      'Única forma de etiquetar un test: la asigna el QA manualmente y se registra en el .md del caso de prueba.',
       [
         this._row({
           name: 'Etiquetas disponibles',
           desc: `"${QA_ETIQUETA_OMITIDO}" además añade @pytest.mark.skip al código del test.`,
           control: QA_PRIORIDADES.map(p => renderBadge({ label: p.value, tone: p.tone, size: 'xs', pill: true, bordered: true, theme: t })).join(' ')
-        }),
-        this._row({
-          name: 'Omitir automáticamente los tests que fallan siempre',
-          desc: 'Al cargar un .csv o terminar una ejecución, un test que falló en todos los commits sin etiqueta ni observación QA previa pasa a Omitido.',
-          control: `<input type="checkbox" class="ad-check" data-ad-key="OMITIR_AUTO" data-ad-label="Omisión automática"${CFG.OMITIR_AUTO !== false ? ' checked' : ''}>`,
-          kind: 'config'
         })
       ]
     ));
@@ -268,10 +253,6 @@ export class QaAdmin extends HTMLElement {
     const pisos = {};
     for (const inp of this._wrap.querySelectorAll('[data-ad-key]')) {
       const key = inp.dataset.adKey;
-      if (inp.type === 'checkbox') {
-        scalars[key] = inp.checked;
-        continue;
-      }
       const raw = inp.value.trim().replace(',', '.');
       const num = Number(raw);
       if (raw === '' || !Number.isFinite(num) || num < 0) {

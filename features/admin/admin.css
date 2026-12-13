@@ -53,7 +53,6 @@
   font-family: inherit; font-size: 0.78rem;
 }
 .ad-input:focus { outline: 0; border-color: var(--_ad-pri); }
-.ad-check { accent-color: var(--_ad-pri); cursor: pointer; }
 
 .ad-bar { display: flex; align-items: center; justify-content: flex-end; gap: 0.75rem; flex-wrap: wrap; }
 .ad-actions { display: inline-flex; align-items: center; gap: 0.45rem; }

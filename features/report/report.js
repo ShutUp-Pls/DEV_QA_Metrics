@@ -314,7 +314,7 @@ function buildTestHistoryData(R, t) {
     const cObj = R.commits[ci] || { hash: '', fecha: '' };
     const st = t.states[k];
     const stMeta = histStateMeta(st);
-    const hashShort = String(cObj.hash || '').slice(0, 7) + (t.fixK === k ? ' (fix)' : '');
+    const hashShort = String(cObj.hash || '').slice(0, 7);
     const fechaShort = String(cObj.fecha || '').slice(0, 10);
     const vals = cols.map(c => {
       const m = t.metrics[c];
@@ -505,8 +505,6 @@ function testIntroRows(R, t, story, dData) {
   return [
     ['Resultado', resultadoTest(t)],
     ['Salud', { content: evaluable ? `${t.score}/100` : '-', fill: colorTest(t) }],
-    ['Ciclo de vida', t.fase],
-    ['Commit de solución', commitTxt(t.fixCommit)],
     ['Última ejecución', commitTxt(lastC)],
     ['Commits ejecutados', String(t.nCommits)],
     ['Repeticiones fallidas (última ejecución)', t.unexecuted ? '-' : t.errRatio],
@@ -534,7 +532,7 @@ async function buildPdf(R, {
   const jsPDF = window.jspdf?.jsPDF;
   if (!jsPDF) throw new Error('jsPDF no está disponible.');
 
-  const A4_W = 297, sh = c => c.hash.slice(0, 7);
+  const A4_W = 297;
   const on = id => blocks.has(id);
   const withGlobalCharts = Boolean(on('globalCharts') && window.Chart);
   const withTestCharts = Boolean(on('testCharts') && window.Chart);

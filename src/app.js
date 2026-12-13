@@ -43,7 +43,6 @@ import {
   createAdmin,
   ensurePermission,
   QA_OBS_COLUMN,
-  QA_ETIQUETA_OMITIDO,
   prioridadQaInfo,
   esEtiquetaOmitida
 } from '../features/index.js';
@@ -78,61 +77,6 @@ function parseCsvAsync(csvText) {
       error: err => reject(err)
     });
   });
-}
-
-/**
- * Marca como Omitido (etiqueta QA en el .md y @pytest.mark.skip en el .py) los tests que
- * fallaron en todos los commits del historial, siempre que no tengan ya etiqueta ni observación QA.
- * Devuelve la cantidad de tests marcados.
- */
-async function omitirTestsFallidosAutomaticamente(R = state.report.data) {
-  if (!R || !CFG.OMITIR_AUTO || !state.md.raw || state.md.dirty || !isProjectRouteConnected()) return 0;
-
-  const candidatos = R.tests.filter(t =>
-    !t.unexecuted
-    && t.states.length > 0
-    && t.states.every(s => s === 'fail')
-    && mdInfoDe(t)
-    && observacionesQaDe(t).length === 0
-  );
-  if (!candidatos.length) return 0;
-
-  try {
-    const comentario = 'Omitido automáticamente: falla en todos los commits del historial.';
-    let raw = state.md.raw;
-    for (const t of candidatos) {
-      const info = mdInfoDe(t);
-      const doc = (state.md.docs[info.id] ||= {});
-      const base = { labelId: info.labelId, titulo: doc.titulo || t.name, testName: t.name };
-      raw = upsertDocCampoEnMd(raw, { ...base, campo: 'etiqueta', valor: QA_ETIQUETA_OMITIDO });
-      raw = upsertDocCampoEnMd(raw, { ...base, campo: 'observacion', valor: comentario });
-      doc.etiqueta = QA_ETIQUETA_OMITIDO;
-      doc.observacion = comentario;
-    }
-    state.md.raw = raw;
-    state.md.dirty = true;
-    await guardarMdActualizado({ silentToast: true });
-    if (state.md.dirty) return 0;
-
-    let sinPy = 0;
-    for (const t of candidatos) {
-      const res = await setTestSkipInPy(t, true);
-      if (!res.ok || !res.found) sinPy++;
-    }
-
-    render();
-    refrescarListaTests(true, true);
-    renderCodeReportPanel({ skipMdEditor: true, preserveMdScroll: true, preserveMdFocusRange: true });
-    showToast(
-      `⏭ ${candidatos.length} ${candidatos.length === 1 ? 'test fallaba' : 'tests fallaban'} en todo el historial: marcado(s) como Omitido` +
-      (sinPy ? ` (${sinPy} sin marca skip en el .py)` : ''),
-      sinPy ? 'warn' : 'ok'
-    );
-    return candidatos.length;
-  } catch (e) {
-    showToast('No se pudo omitir automáticamente los tests fallidos: ' + e.message, 'warn');
-    return 0;
-  }
 }
 
 /**
@@ -211,7 +155,6 @@ async function actualizarDatosSinReiniciar() {
       requestAnimationFrame(() => restoreWorkspaceScroll(prevScroll));
     }
 
-    await omitirTestsFallidosAutomaticamente();
     syncRunner(false);
     showToast('✔ Datos actualizados sin reiniciar la vista', 'ok');
   } catch (e) {
@@ -372,7 +315,6 @@ async function cargarParActivo(key, { preserveView = false, forceReloadMd = true
       showTab(report.tests.length ? 'resumen' : 'detalle');
     }
 
-    await omitirTestsFallidosAutomaticamente();
     syncRunner(true);
   } catch (e) {
     state.report.data = null;
@@ -1529,7 +1471,7 @@ function runnerContext() {
 
   return {
     tab: (state.ui.tab === 'detalle' && t) ? 'detalle' : 'resumen',
-    test: t ? { name: t.name, fixHash: t.fixCommit?.hash || null, presentHashes } : null,
+    test: t ? { name: t.name, presentHashes } : null,
     tests,
     commits: R?.commits?.map(c => ({ hash: c.hash, fecha: c.fecha })) || [],
     csvCommitHashes,
