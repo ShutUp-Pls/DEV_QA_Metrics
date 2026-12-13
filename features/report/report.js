@@ -67,7 +67,7 @@ const REPORT_BLOCKS = Object.freeze([
   { id: 'info', group: 'intro', label: 'Información introductoria', formats: ['pdf', 'md'], on: true },
   { id: 'story', group: 'intro', label: 'Historia de usuario', formats: ['pdf', 'md'], on: true },
   { id: 'criteria', group: 'intro', label: 'Criterios de aceptación', formats: ['pdf', 'md'], on: true },
-  { id: 'states', group: 'general', label: 'Información introductoria (salud global y resultados)', formats: ['pdf', 'md'], on: true },
+  { id: 'states', group: 'general', label: 'Información introductoria', formats: ['pdf', 'md'], on: true },
   { id: 'weakest', group: 'general', label: 'Top 10 métricas más débiles', formats: ['pdf', 'md'], on: true },
   { id: 'duplicates', group: 'general', label: 'Consultas duplicadas (top 10)', formats: ['pdf', 'md'], on: true },
   { id: 'descriptions', group: 'general', label: 'Descripciones de implementación (fallos y omitidos)', formats: ['pdf', 'md'], on: true },
@@ -76,7 +76,7 @@ const REPORT_BLOCKS = Object.freeze([
   { id: 'qaObservations', group: 'general', label: 'Observaciones QA (resumen por prioridad)', formats: ['pdf', 'md'], on: true },
   { id: 'heatmap', group: 'general', label: 'Mapa de calor', formats: ['pdf', 'md'], on: true },
   { id: 'methodology', group: 'general', label: 'Metodología', formats: ['pdf', 'md'], on: true },
-  { id: 'testHeader', group: 'test', label: 'Información introductoria (estado, criterio y caso)', formats: ['pdf', 'md'], on: true },
+  { id: 'testHeader', group: 'test', label: 'Información introductoria', formats: ['pdf', 'md'], on: true },
   { id: 'testError', group: 'test', label: 'Mensaje de error (tests fallando)', formats: ['pdf', 'md'], on: true },
   { id: 'testMetrics', group: 'test', label: 'Tabla de métricas del último commit', formats: ['pdf', 'md'], on: true },
   { id: 'testDocs', group: 'test', label: 'Documentación funcional', formats: ['pdf', 'md'], on: true },
@@ -101,6 +101,49 @@ const blocksFor = (format, group = null) =>
   REPORT_BLOCKS.filter(b => b.formats.includes(format) && (!group || b.group === group));
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/** Hoja a la que pertenece cada bloque y orden por defecto (el del catálogo). */
+const BLOCK_GROUP = new Map(REPORT_BLOCKS.map(b => [b.id, b.group]));
+const DEFAULT_ORDER = Object.freeze(REPORT_BLOCKS.map(b => b.id));
+
+/** Ids de un orden global que pertenecen a una hoja, en ese orden. */
+const idsOf = (order, group) => order.filter(id => BLOCK_GROUP.get(id) === group);
+
+/** Orden guardado depurado: solo ids válidos y, al final, los que falten en su posición por defecto. */
+function normalizeOrder(saved = []) {
+  const seen = new Set();
+  const out = [];
+  for (const id of saved) {
+    if (BLOCK_GROUP.has(id) && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  for (const id of DEFAULT_ORDER) if (!seen.has(id)) out.push(id);
+  return out;
+}
+
+/**
+ * Registra marcas de sección sobre `arr` (que va recibiendo contenido) y, con `apply()`,
+ * reordena los fragmentos entre marcas según `order`. Lo anterior a la primera marca no se mueve.
+ */
+function sectionRecorder(arr, order) {
+  const marks = [];
+  return {
+    mark: id => marks.push({ id, at: arr.length }),
+    apply() {
+      if (!marks.length) return;
+      const head = arr.slice(0, marks[0].at);
+      const segs = marks.map((m, i) => ({
+        id: m.id,
+        items: arr.slice(m.at, marks[i + 1]?.at ?? arr.length)
+      }));
+      segs.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+      arr.length = 0;
+      arr.push(...head, ...segs.flatMap(s => s.items));
+    }
+  };
+}
 
 /* ══════════════════════════════════════════════════════════════════════
  * 1 · Alcance y agregación del informe
@@ -480,6 +523,7 @@ const mdRows = rows => rows.map(([k, v]) => [k, v && typeof v === 'object' ? v.c
 
 async function buildPdf(R, {
   blocks = defaultBlocks(),
+  order = DEFAULT_ORDER,
   codeByTest = null,
   fileBase = '',
   story = null,
@@ -534,12 +578,15 @@ async function buildPdf(R, {
 
     y = pdfSheetTitle(td, 'Informe de salud de métricas de ejecución', y, W);
 
-    if (showInfo) {
-      y = pdfHeading(td, 'Información introductoria', y, 13);
-      y = pdfFieldGrid(td, infoRows(R, story, testsTxt), y, W) + 8;
-    }
+    const parts = {};
 
-    if (showStory) {
+    parts.info = () => {
+      if (!showInfo) return;
+      y = pdfFieldGrid(td, infoRows(R, story, testsTxt), y, W) + 8;
+    };
+
+    parts.story = () => {
+      if (!showStory) return;
       y = pdfHeading(td, 'Historia de usuario', y, 13);
       const heading = storyHeading(story);
       const clauses = storyClauses(story).filter(([, v]) => v);
@@ -567,7 +614,8 @@ async function buildPdf(R, {
       y = td.lastAutoTable.finalY + 8;
     }
 
-    if (showCriteria) {
+    parts.criteria = () => {
+      if (!showCriteria) return;
       y = pdfHeading(td, 'Criterios de aceptación', y, 13);
 
       // Anchos: Criterio = ancho de su título; Nombre = el doble; el resto, 1/4 descripción y 3/4 casos.
@@ -604,6 +652,7 @@ async function buildPdf(R, {
       });
       y = td.lastAutoTable.finalY + 8;
     }
+    for (const id of idsOf(order, 'intro')) parts[id]?.();
     return y;
   });
 
@@ -617,12 +666,15 @@ async function buildPdf(R, {
 
     y = pdfSheetTitle(td, 'Resumen general de los tests', y, W);
 
-    if (on('states')) {
-      y = pdfHeading(td, 'Información introductoria', y);
-      y = pdfFieldGrid(td, generalIntroRows(R, S, !showInfo), y, W) + 8;
-    }
+    const parts = {};
 
-    if (on('weakest')) {
+    parts.states = () => {
+      if (!on('states')) return;
+      y = pdfFieldGrid(td, generalIntroRows(R, S, !showInfo), y, W) + 8;
+    };
+
+    parts.weakest = () => {
+      if (!on('weakest')) return;
       y = pdfHeading(td, 'Top 10 métricas más débiles (último commit)', y);
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8 }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid',
@@ -644,7 +696,8 @@ async function buildPdf(R, {
       y = td.lastAutoTable.finalY + 8;
     }
 
-    if (on('duplicates')) {
+    parts.duplicates = () => {
+      if (!on('duplicates')) return;
       y = pdfHeading(td, 'Consultas duplicadas (top 10)', y);
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8 }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid',
@@ -660,7 +713,8 @@ async function buildPdf(R, {
       y = td.lastAutoTable.finalY + 8;
     }
 
-    if (showDescs) {
+    parts.descriptions = () => {
+      if (!showDescs) return;
       y = pdfHeading(td, 'Descripciones de implementación (fallos y omitidos)', y);
       if (S.descs.length) {
         td.autoTable({
@@ -676,7 +730,8 @@ async function buildPdf(R, {
       }
     }
 
-    if (showCommitHistory) {
+    parts.commitHistory = () => {
+      if (!showCommitHistory) return;
       const gHist = buildGlobalHistoryRows(R);
       y = pdfHeading(td, 'Evolución de ejecuciones por commit', y);
       td.autoTable({
@@ -693,7 +748,8 @@ async function buildPdf(R, {
       y = td.lastAutoTable.finalY + 8;
     }
 
-    if (showGlobalCharts) {
+    parts.globalCharts = () => {
+      if (!showGlobalCharts) return;
       y = pdfHeading(td, 'Visión gráfica global', y + 2) + 1;
       const gw = (W - 22) / 2, gh = gw * 340 / 700;
       if (!measure) ['salud', 'fallos'].forEach((k, j) => {
@@ -705,7 +761,8 @@ async function buildPdf(R, {
       y += gh + 8;
     }
 
-    if (obsList.length) {
+    parts.qaObservations = () => {
+      if (!obsList.length) return;
       y = pdfHeading(td, 'Observaciones QA', y);
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, theme: 'grid',
@@ -723,7 +780,8 @@ async function buildPdf(R, {
       y = td.lastAutoTable.finalY + 8;
     }
 
-    if (showHeatmap) {
+    parts.heatmap = () => {
+      if (!showHeatmap) return;
       y = pdfHeading(td, 'Mapa de calor: salud por test y métrica', y);
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 7, halign: 'center', cellPadding: 1.6 }, headStyles: { fillColor: [55, 65, 81] }, columnStyles: { 0: { halign: 'left', cellWidth: 48 } },
@@ -741,7 +799,8 @@ async function buildPdf(R, {
       y = td.lastAutoTable.finalY + 8;
     }
 
-    if (showMethod) {
+    parts.methodology = () => {
+      if (!showMethod) return;
       y = pdfHeading(td, 'Metodología', y + 2) + 2;
       for (const sec of CFG.METODOLOGIA) {
         td.setFont(undefined, 'bold'); td.setFontSize(10.5); td.setTextColor(37, 99, 235); td.text(pdfSafe(sec.title), 8, y); y += 5;
@@ -750,6 +809,7 @@ async function buildPdf(R, {
         y += 2;
       }
     }
+    for (const id of idsOf(order, 'general')) parts[id]?.();
     return y;
   });
 
@@ -758,18 +818,22 @@ async function buildPdf(R, {
     const W = td.internal.pageSize.getWidth();
     let y = pdfSheetTitle(td, t.name, startY, W);
 
-    if (on('testHeader')) {
-      y = pdfHeading(td, 'Información introductoria', y);
-      y = pdfFieldGrid(td, testIntroRows(R, t, story, getDoc(t)), y, W) + 6;
-    }
+    const parts = {};
 
-    if (on('testError') && t.failing && t.errMsg) {
+    parts.testHeader = () => {
+      if (!on('testHeader')) return;
+      y = pdfFieldGrid(td, testIntroRows(R, t, story, getDoc(t)), y, W) + 6;
+    };
+
+    parts.testError = () => {
+      if (!(on('testError') && t.failing && t.errMsg)) return;
       td.setTextColor(185, 28, 28); td.setFont('courier', 'bold'); td.setFontSize(8.5);
       const L = td.splitTextToSize(pdfSafe(t.errMsg), W - 18).slice(0, 6);
       td.text(L, 10, y); td.setFont('helvetica', 'normal'); td.setTextColor(0); y += L.length * 3.7 + 3;
     }
 
-    if (on('testMetrics')) {
+    parts.testMetrics = () => {
+      if (!on('testMetrics')) return;
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 8, cellPadding: 1.8 }, headStyles: { fillColor: [55, 65, 81], halign: 'center' },
         head: [['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Diagnóstico']],
@@ -799,7 +863,8 @@ async function buildPdf(R, {
     }
 
     const dData = on('testDocs') ? getDoc(t) : null;
-    if (dData && (dData.setup || dData.pasos || dData.oraculo || dData.teardown || dData.metricas || dData.ajustes)) {
+    parts.testDocs = () => {
+      if (!(dData && (dData.setup || dData.pasos || dData.oraculo || dData.teardown || dData.metricas || dData.ajustes))) return;
       const docRows = [
         ['Setup', pdfSafe(dData.setup) || '-'],
         ['Ejecución', pdfSafe(dData.pasos) || '-'],
@@ -820,13 +885,15 @@ async function buildPdf(R, {
     }
 
     const tDesc = on('testNote') ? descOf(t) : '';
-    if (tDesc) {
+    parts.testNote = () => {
+      if (!tDesc) return;
       td.autoTable({ startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 8.5, fontStyle: 'italic' }, headStyles: { fillColor: [59, 130, 246] }, head: [['Nota (.md)']], body: [[pdfSafe(tDesc)]] });
       y = td.lastAutoTable.finalY + 4;
     }
 
     const tObs = on('testObservations') ? sortObs(getObservations(t)) : [];
-    if (tObs.length) {
+    parts.testObservations = () => {
+      if (!tObs.length) return;
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, theme: 'grid',
         styles: { fontSize: 8.5, cellPadding: 2 },
@@ -842,7 +909,8 @@ async function buildPdf(R, {
       y = td.lastAutoTable.finalY + 4;
     }
 
-    if (on('testCode')) {
+    parts.testCode = () => {
+      if (!on('testCode')) return;
       const codeInfo = codeByTest?.get(t.name) || null;
       const codeHeader = codeInfo
         ? `Código del test (${pdfSafe(codeInfo.path)} · líneas ${codeInfo.startLine}-${codeInfo.endLine})`
@@ -862,7 +930,8 @@ async function buildPdf(R, {
     }
 
     const hist = on('testHistory') ? buildTestHistoryData(R, t) : null;
-    if (hist?.rows.length) {
+    parts.testHistory = () => {
+      if (!hist?.rows.length) return;
       y += 2;
       td.setFont(undefined, 'normal');
       td.setFontSize(10); td.setTextColor(0); td.text('Histórico de métricas por commit', 8, y); y += 3.5;
@@ -887,7 +956,8 @@ async function buildPdf(R, {
       y = td.lastAutoTable.finalY + 5;
     }
 
-    if (withTestCharts && metricSpec && !t.unexecuted && t.xs.length) {
+    parts.testCharts = () => {
+      if (!(withTestCharts && metricSpec && !t.unexecuted && t.xs.length)) return;
       const chartCols = R.cols.filter(c => !t.metrics[c].ignored);
       if (chartCols.length) {
         const gw = (W - 25) / 4, gh = gw * 230 / 400;
@@ -899,6 +969,7 @@ async function buildPdf(R, {
         y += Math.ceil(chartCols.length / 4) * (gh + 3) + 4;
       }
     }
+    for (const id of idsOf(order, 'test')) parts[id]?.();
     return y;
   }));
 
@@ -910,6 +981,7 @@ async function buildPdf(R, {
 
 async function buildMarkdown(R, {
   blocks = defaultBlocks(),
+  order = DEFAULT_ORDER,
   codeByTest = null,
   fileBase = '',
   story = null,
@@ -934,9 +1006,10 @@ async function buildMarkdown(R, {
 
   // 1) Hoja introductoria
   if (on('info') || storyOn || criteria.length) out.push('# Informe de salud de métricas');
-  if (on('info')) {
-    out.push('## Información introductoria', tbl(['Campo', 'Valor'], infoRows(R, story, testsTxt)));
-  }
+  const introRec = sectionRecorder(out, idsOf(order, 'intro'));
+  introRec.mark('info');
+  if (on('info')) out.push(tbl(['Campo', 'Valor'], infoRows(R, story, testsTxt)));
+  introRec.mark('story');
   if (storyOn) {
     out.push('## Historia de usuario');
     const heading = storyHeading(story);
@@ -946,22 +1019,26 @@ async function buildMarkdown(R, {
       ? clauses.map(([k, v]) => `> **${k}:** ${v}`).join('\n>\n')
       : quote(storyText));
   }
+  introRec.mark('criteria');
   if (criteria.length) {
     out.push('## Criterios de aceptación', tbl(
       ['Criterio', 'Nombre', 'Descripción', 'Casos de prueba'],
       criteria.map(c => [c.label, c.name || '-', c.description || '-', c.cases.join('\n') || '-'])
     ));
   }
+  introRec.apply();
 
   // 2) Hoja general
   const general = [];
-  if (on('states')) {
-    general.push('### Información introductoria', tbl(['Campo', 'Valor'], mdRows(generalIntroRows(R, S, !on('info')))));
-  }
+  const genRec = sectionRecorder(general, idsOf(order, 'general'));
+  genRec.mark('states');
+  if (on('states')) general.push(tbl(['Campo', 'Valor'], mdRows(generalIntroRows(R, S, !on('info')))));
+  genRec.mark('weakest');
   if (on('weakest')) general.push('### Top 10 métricas más débiles', S.peores.length ? tbl(
     ['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Diagnóstico'],
     S.peores.slice(0, 10).map(p => [p.t.name, label(p.c), fmt(p.m.v), fmt(p.m.target), targetKindLbl(p.m), fmt(p.m.hMax), p.m.score, diagTxt(p.m)])
   ) : '_Sin datos._');
+  genRec.mark('duplicates');
   if (on('duplicates')) general.push('### Consultas duplicadas (top 10)', S.dups.length ? tbl(
     ['#', 'Test', 'Duplicadas', 'Score', 'Máx. hist.', 'Diagnóstico'],
     S.dups.slice(0, 10).map((t, i) => {
@@ -969,6 +1046,7 @@ async function buildMarkdown(R, {
       return [i + 1, t.name, fmt(dm.v), dm.score, fmt(dm.hMax), diagTxt(dm)];
     })
   ) : '_Sin consultas duplicadas._');
+  genRec.mark('descriptions');
   if (on('descriptions') && (R.failing > 0 || R.skipping > 0)) {
     general.push(
       '### Descripciones de implementación (fallos y omitidos)',
@@ -977,6 +1055,7 @@ async function buildMarkdown(R, {
         : '_Sin descripciones para tests fallando u omitidos._'
     );
   }
+  genRec.mark('commitHistory');
   if (on('commitHistory') && R.tests.length > 1 && R.commits.length) {
     const gHist = buildGlobalHistoryRows(R);
     general.push('### Evolución de ejecuciones por commit', tbl(
@@ -984,12 +1063,14 @@ async function buildMarkdown(R, {
       gHist.map(r => [`\`${r.hashShort}\``, r.fechaShort, r.n, r.ok, r.f, r.s])
     ));
   }
+  genRec.mark('qaObservations');
   if (obsList.length) {
     general.push('### Observaciones QA', tbl(
       ['Test', 'Prioridad', 'Comentario'],
       obsList.map(o => [o.t.name.replace(/^test_/, ''), o.info.value, o.comment])
     ));
   }
+  genRec.mark('heatmap');
   if (on('heatmap') && R.tests.length > 1) {
     general.push('### Mapa de calor', tbl(
       ['Test', 'Salud', ...R.cols.map(label)],
@@ -1003,9 +1084,11 @@ async function buildMarkdown(R, {
       ])
     ));
   }
+  genRec.mark('methodology');
   if (on('methodology') && CFG.METODOLOGIA.length) {
     general.push('### Metodología', ...CFG.METODOLOGIA.flatMap(sec => [`#### ${sec.title}`, sec.items.map(i => `- ${i}`).join('\n')]));
   }
+  genRec.apply();
   if (general.length) {
     if (out.length) out.push('---');
     out.push('## Resumen general de los tests', ...general);
@@ -1018,10 +1101,12 @@ async function buildMarkdown(R, {
   }
   for (const t of (hasTestBlocks ? R.tests : [])) {
     out.push(`### \`${t.name}\``);
-    if (on('testHeader')) {
-      out.push('#### Información introductoria', tbl(['Campo', 'Valor'], mdRows(testIntroRows(R, t, story, getDoc(t)))));
-    }
+    const rec = sectionRecorder(out, idsOf(order, 'test'));
+    rec.mark('testHeader');
+    if (on('testHeader')) out.push(tbl(['Campo', 'Valor'], mdRows(testIntroRows(R, t, story, getDoc(t)))));
+    rec.mark('testError');
     if (on('testError') && t.failing && t.errMsg) out.push(`\`\`\`text\n${t.errMsg}\n\`\`\``);
+    rec.mark('testMetrics');
     if (on('testMetrics')) out.push(tbl(
       ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Diagnóstico'],
       R.cols.map(c => {
@@ -1041,6 +1126,7 @@ async function buildMarkdown(R, {
         ];
       })
     ));
+    rec.mark('testDocs');
     const dData = on('testDocs') ? getDoc(t) : null;
     if (dData && (dData.setup || dData.pasos || dData.oraculo || dData.teardown || dData.metricas || dData.ajustes)) {
       const docRows = [
@@ -1053,8 +1139,10 @@ async function buildMarkdown(R, {
       if (dData.ajustes) docRows.push(['Ajustes de gráficos', dData.ajustes]);
       out.push('#### Documentación funcional', tbl(['Sección', 'Detalle'], docRows));
     }
+    rec.mark('testNote');
     const tDesc = on('testNote') ? descOf(t) : '';
     if (tDesc) out.push('#### Nota del test', quote(tDesc));
+    rec.mark('testObservations');
     const tObs = on('testObservations') ? sortObs(getObservations(t)) : [];
     if (tObs.length) {
       out.push('#### Observaciones QA', tbl(
@@ -1062,6 +1150,7 @@ async function buildMarkdown(R, {
         tObs.map(o => [prioridadQaInfo(o.priority).value, o.comment])
       ));
     }
+    rec.mark('testCode');
     if (on('testCode')) {
       const codeInfo = codeByTest?.get(t.name) || null;
       if (codeInfo) {
@@ -1074,6 +1163,7 @@ async function buildMarkdown(R, {
         out.push('#### Código del test', '_Código no ubicado en el proyecto._');
       }
     }
+    rec.mark('testHistory');
     const hist = on('testHistory') ? buildTestHistoryData(R, t) : null;
     if (hist?.rows.length) {
       out.push('#### Histórico de métricas por commit', tbl(
@@ -1086,6 +1176,7 @@ async function buildMarkdown(R, {
         ])
       ));
     }
+    rec.apply();
   }
   if (!out.length) throw new Error('El contenido seleccionado no genera ninguna sección para este informe.');
   const text = out.join('\n\n') + '\n';
@@ -1113,6 +1204,7 @@ export class QaReport extends HTMLElement {
     this._format = 'pdf';
     this._selected = new Set();
     this._blocks = defaultBlocks();
+    this._order = [...DEFAULT_ORDER];
     this._advanced = false;
     this._previewTimer = null;
     this._previewSeq = 0;
@@ -1188,6 +1280,7 @@ export class QaReport extends HTMLElement {
               data-ref="blocks-${s.id}"
               class="rp-block-list"
               hide-search
+              sortable
               empty-text="Sin contenido disponible para este formato."
             ></qa-checklist>`).join('')}
           </div>
@@ -1258,7 +1351,8 @@ export class QaReport extends HTMLElement {
       createChecklist(q(`blocks-${s.id}`), {
         actions: blockActions,
         onChange: ({ selected }) => this._onBlocksChange(s.id, selected),
-        onAction: ({ actionId }) => this._onBlocksAction(s.id, actionId)
+        onAction: ({ actionId }) => this._onBlocksAction(s.id, actionId),
+        onReorder: ({ ids }) => this._onBlocksReorder(s.id, ids)
       })
     ]));
 
@@ -1429,8 +1523,10 @@ export class QaReport extends HTMLElement {
     if (!this._prefsPromise) {
       this._prefsPromise = readConfigJson()
         .then(res => {
+          const savedOrder = res?.data?.[PREFS_KEY]?.order;
+          if (Array.isArray(savedOrder)) this._order = normalizeOrder(savedOrder);
           const saved = res?.data?.[PREFS_KEY]?.blocks;
-          if (!Array.isArray(saved) || !saved.length) return;
+          if (!Array.isArray(saved) || !saved.length) return void (this._modal?.open && this._renderBody());
           const valid = new Set(REPORT_BLOCKS.map(b => b.id));
           const migrated = saved.includes('header')
             ? saved.flatMap(id => (id === 'header' ? ['info'] : id === 'story' ? ['story', 'criteria'] : [id]))
@@ -1446,12 +1542,12 @@ export class QaReport extends HTMLElement {
   }
 
   /** Guarda en config.json los bloques de contenido del informe recién descargado. */
-  async _savePrefs(blocks) {
+  async _savePrefs(blocks, order = this._order) {
     const ids = REPORT_BLOCKS.map(b => b.id).filter(id => blocks.has(id));
     if (!ids.length) return;
     const current = await readConfigJson();
     if (!current.ok) return;
-    const res = await updateConfigJson(cfg => ({ ...cfg, [PREFS_KEY]: { blocks: ids } }));
+    const res = await updateConfigJson(cfg => ({ ...cfg, [PREFS_KEY]: { blocks: ids, order: normalizeOrder(order) } }));
     if (!res.ok) console.warn('[report] No se pudieron guardar las preferencias del informe:', res.error);
   }
 
@@ -1589,7 +1685,7 @@ export class QaReport extends HTMLElement {
 
   _renderBlockLists() {
     for (const group of Object.keys(this._blockLists)) {
-      const list = blocksFor(this._format, group);
+      const list = this._orderedBlocks(group);
       const selected = list.filter(b => this._blocks.has(b.id)).map(b => b.id);
       this._blockLists[group].setState({
         items: list.map(b => ({
@@ -1612,6 +1708,22 @@ export class QaReport extends HTMLElement {
     this._renderBody();
   }
 
+  /** Bloques de una hoja que soporta el formato actual, en el orden elegido por el usuario. */
+  _orderedBlocks(group) {
+    const byId = new Map(blocksFor(this._format, group).map(b => [b.id, b]));
+    return idsOf(this._order, group).map(id => byId.get(id)).filter(Boolean);
+  }
+
+  /** Aplica un reordenamiento de la lista visible ocupando los mismos huecos del orden global. */
+  _onBlocksReorder(group, ids = []) {
+    const visible = new Set(ids);
+    const queue = [...ids];
+    this._order = this._order.map(id => (
+      BLOCK_GROUP.get(id) === group && visible.has(id) ? queue.shift() : id
+    ));
+    this._renderBody();
+  }
+
   _onBlocksAction(group, actionId) {
     for (const b of blocksFor(this._format, group)) {
       if (actionId === 'all') this._blocks.add(b.id);
@@ -1624,6 +1736,7 @@ export class QaReport extends HTMLElement {
   _buildOpts(ctx, blocks) {
     return {
       blocks,
+      order: this._order,
       fileBase: ctx?.fileBase || '',
       story: ctx?.story || null,
       getDoc: t => this._hooks.getTestDoc?.(t) || null,
@@ -1756,6 +1869,7 @@ export class QaReport extends HTMLElement {
     if (!indices.length) return;
     const format = this._format;
     const blocksSnapshot = new Set(this._blocks);
+    const orderSnapshot = [...this._order];
     const opts = {
       indices,
       blocks: this._effectiveBlocks(format),
@@ -1763,7 +1877,7 @@ export class QaReport extends HTMLElement {
     };
     this._modal.close('confirm');
     this.generate(format, opts).then(ok => {
-      if (ok) this._savePrefs(blocksSnapshot);
+      if (ok) this._savePrefs(blocksSnapshot, orderSnapshot);
     });
   }
 
@@ -1809,6 +1923,7 @@ export class QaReport extends HTMLElement {
         this._schedulePreview(0);
       } else if (ref === 'advReset') {
         this._blocks = defaultBlocks();
+        this._order = [...DEFAULT_ORDER];
         this._renderBody();
       }
     });

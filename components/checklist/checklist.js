@@ -48,13 +48,14 @@ const normalizeActions = (list = []) => (Array.isArray(list) ? list : [])
 
 export class QaChecklist extends HTMLElement {
   static get observedAttributes() {
-    return ['theme', 'search-placeholder', 'empty-text', 'no-match-text', 'aria-label', 'disabled', 'hide-search'];
+    return ['theme', 'search-placeholder', 'empty-text', 'no-match-text', 'aria-label', 'disabled', 'hide-search', 'sortable'];
   }
 
   constructor() {
     super();
 
     this._selected = new Set();
+    this._dragId = null;
     this._state = {
       items: [],
       actions: [],
@@ -132,6 +133,7 @@ export class QaChecklist extends HTMLElement {
       this._state.hideSearch = this.hasAttribute('hide-search');
       this._syncToolbarVisibility();
     }
+    if (name === 'sortable' && this.isConnected) this._renderList();
   }
 
   /* ── Propiedades reflejadas ── */
@@ -144,6 +146,9 @@ export class QaChecklist extends HTMLElement {
     this.toggleAttribute('disabled', Boolean(flag));
     this._syncDisabled();
   }
+
+  get sortable() { return this.hasAttribute('sortable'); }
+  set sortable(flag) { this.toggleAttribute('sortable', Boolean(flag)); }
 
   get query() { return this._state.query; }
   set query(val) { this.setQuery(val); }
@@ -355,6 +360,10 @@ export class QaChecklist extends HTMLElement {
     const allItems = this._state.items;
     const theme = this.theme;
     const allDisabled = this.disabled;
+    const drag = this._canSort();
+    const gripHtml = drag
+      ? '<span class="cl-grip" aria-hidden="true" title="Arrastra para reordenar">⠿</span>'
+      : '';
 
     if (!allItems.length) {
       this._listEl.innerHTML = `<div class="cl-empty">${escapeHtml(this._state.emptyText)}</div>`;
@@ -403,8 +412,8 @@ export class QaChecklist extends HTMLElement {
           })).join('')}${scoreHtml}</span>`
         : '';
 
-      return `<label class="cl-item${checked ? ' is-selected' : ''}${isDisabled ? ' is-disabled' : ''}">
-        <input type="checkbox" data-cl-check value="${escapeHtml(item.id)}"${checked ? ' checked' : ''}${isDisabled ? ' disabled' : ''}>
+      return `<label class="cl-item${checked ? ' is-selected' : ''}${isDisabled ? ' is-disabled' : ''}"${drag ? ' draggable="true"' : ''} data-cl-id="${escapeHtml(item.id)}">
+        ${gripHtml}<input type="checkbox" data-cl-check value="${escapeHtml(item.id)}"${checked ? ' checked' : ''}${isDisabled ? ' disabled' : ''}>
         ${iconHtml}
         <span class="cl-item-label${item.strong ? ' is-strong' : ''}" title="${escapeHtml(item.title)}">${escapeHtml(item.label)}</span>
         ${metaHtml}
@@ -431,6 +440,27 @@ export class QaChecklist extends HTMLElement {
 
   _emit(name, detail = {}) {
     this.dispatchEvent(new CustomEvent(name, { bubbles: true, composed: true, detail }));
+  }
+
+  /** El arrastre solo está disponible con `sortable`, sin filtro de búsqueda y sin deshabilitar. */
+  _canSort() {
+    return this.sortable && !this.disabled && !this._state.query.trim();
+  }
+
+  _moveItem(fromId, toId, after) {
+    const items = this._state.items;
+    const from = items.findIndex(i => i.id === fromId);
+    if (from < 0 || fromId === toId) return;
+    const [moved] = items.splice(from, 1);
+    const to = items.findIndex(i => i.id === toId);
+    if (to < 0) {
+      items.splice(from, 0, moved);
+      return;
+    }
+    items.splice(after ? to + 1 : to, 0, moved);
+    this._dragId = null;
+    this._renderList();
+    this._emit('checklist-reorder', { ids: items.map(i => i.id), movedId: fromId });
   }
 
   _bindInternalEvents() {
@@ -468,6 +498,47 @@ export class QaChecklist extends HTMLElement {
         selectedSet: new Set(this._selected)
       });
     });
+
+    const clearDrop = () => {
+      this._listEl
+        .querySelectorAll('.drop-before, .drop-after, .is-dragging')
+        .forEach(el => el.classList.remove('drop-before', 'drop-after', 'is-dragging'));
+    };
+    const dropTarget = e => {
+      const el = e.target.closest?.('.cl-item[data-cl-id]');
+      if (!el || !this._dragId || el.dataset.clId === this._dragId) return null;
+      const r = el.getBoundingClientRect();
+      return { el, after: e.clientY > r.top + r.height / 2 };
+    };
+
+    this._listEl.addEventListener('dragstart', e => {
+      const el = e.target.closest?.('.cl-item[data-cl-id]');
+      if (!el || !this._canSort()) return void e.preventDefault();
+      this._dragId = el.dataset.clId;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', this._dragId);
+      el.classList.add('is-dragging');
+    });
+    this._listEl.addEventListener('dragover', e => {
+      const t = dropTarget(e);
+      if (!t) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      this._listEl
+        .querySelectorAll('.drop-before, .drop-after')
+        .forEach(x => x.classList.remove('drop-before', 'drop-after'));
+      t.el.classList.add(t.after ? 'drop-after' : 'drop-before');
+    });
+    this._listEl.addEventListener('drop', e => {
+      const t = dropTarget(e);
+      if (!t) return;
+      e.preventDefault();
+      this._moveItem(this._dragId, t.el.dataset.clId, t.after);
+    });
+    this._listEl.addEventListener('dragend', () => {
+      this._dragId = null;
+      clearDrop();
+    });
   }
 }
 
@@ -480,20 +551,24 @@ export function createChecklist(target = null, cfg = {}) {
     onChange = null,
     onAction = null,
     onSearch = null,
+    onReorder = null,
     theme,
     disabled,
+    sortable,
     ...initialState
   } = cfg;
 
   const el = setupFactory(target, TAG_NAME, {
     'checklist-change': onChange ? e => onChange(e.detail) : null,
     'checklist-action': onAction ? e => onAction(e.detail) : null,
-    'checklist-search': onSearch ? e => onSearch(e.detail) : null
+    'checklist-search': onSearch ? e => onSearch(e.detail) : null,
+    'checklist-reorder': onReorder ? e => onReorder(e.detail) : null
   }, controllers);
   if (!el) return null;
 
   if (theme !== undefined) el.theme = theme;
   if (disabled !== undefined) el.disabled = Boolean(disabled);
+  if (sortable !== undefined) el.sortable = Boolean(sortable);
   if (Object.keys(initialState).length) el.setState(initialState);
   return el;
 }
