@@ -323,6 +323,49 @@ const SHEET_BOTTOM = 12;
 const SHEET_MIN_H = 40;
 const SHEET_MAX_H = 5000;
 
+/** Gris único de todas las tablas del informe (el de "Información general"). */
+const TBL_GRAY = Object.freeze({ fill: [243, 244, 246], text: [55, 65, 81] });
+const TBL_LABEL = Object.freeze({ fontStyle: 'bold', fillColor: TBL_GRAY.fill, textColor: TBL_GRAY.text });
+
+/** Hace que todas las tablas autoTable del documento usen el mismo estilo de encabezado. */
+function unifyTables(td) {
+  if (td.__unifiedTables) return;
+  td.__unifiedTables = true;
+  const base = td.autoTable.bind(td);
+  td.autoTable = opts => base({
+    ...opts,
+    headStyles: { ...(opts.headStyles || {}), fillColor: TBL_GRAY.fill, textColor: TBL_GRAY.text, fontStyle: 'bold' }
+  });
+}
+
+/**
+ * Cuadrícula campo/valor de dos pares por fila (la estética de "Información general").
+ * Cada valor es un texto o `{ content, fill }` para una celda coloreada. Devuelve la posición vertical final.
+ */
+function pdfFieldGrid(td, rows, y, W) {
+  const wLabel = 46;
+  const wValue = (W - 16) / 2 - wLabel;
+  const cell = v => (v && typeof v === 'object'
+    ? { content: pdfSafe(String(v.content ?? '')), styles: { fillColor: v.fill, fontStyle: 'bold' } }
+    : pdfSafe(String(v ?? '')));
+  const body = [];
+  for (let i = 0; i < rows.length; i += 2) {
+    body.push([pdfSafe(rows[i][0]), cell(rows[i][1]), pdfSafe(rows[i + 1]?.[0] || ''), cell(rows[i + 1]?.[1] ?? '')]);
+  }
+  td.autoTable({
+    startY: y, margin: SMALL_MARGIN, theme: 'grid',
+    styles: { fontSize: 9, cellPadding: 2.2 },
+    columnStyles: {
+      0: { cellWidth: wLabel, ...TBL_LABEL },
+      1: { cellWidth: wValue },
+      2: { cellWidth: wLabel, ...TBL_LABEL },
+      3: { cellWidth: wValue }
+    },
+    body
+  });
+  return td.lastAutoTable.finalY;
+}
+
 const isPending = v => !String(v ?? '').trim() || /^pendiente de definir\.?$/i.test(String(v).trim());
 
 /** Título de la historia sin el prefijo "Documentación de Pruebas". */
@@ -354,9 +397,10 @@ function infoRows(R, story, testsTxt) {
   return [
     ['Historia de usuario', storyHeading(story) || '-'],
     ['Último commit', R.last?.hash ? String(R.last.hash).slice(0, 7) : '-'],
+    ['Criterios de aceptación', String((story?.acs || []).length)],
     ['Fecha del último commit', R.last?.fecha ? String(R.last.fecha).slice(0, 19) : '-'],
-    ['Commits analizados', String(R.commits.length)],
     ['Tests incluidos', testsTxt],
+    ['Commits analizados', String(R.commits.length)],
     ['Referencia de puntuación', refLbl(R.refMode)],
     ['Informe generado', new Date().toLocaleString('es-CL')]
   ];
@@ -411,17 +455,18 @@ async function buildPdf(R, {
   /** Añade una hoja cuya altura se ajusta al alto real de su contenido (medido en un documento auxiliar). */
   function addSheet(renderFn) {
     const scratch = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [A4_W, SHEET_MAX_H] });
+    unifyTables(scratch);
     const endY = renderFn(scratch, SHEET_TOP, true);
     const pageH = Math.min(SHEET_MAX_H, Math.max(SHEET_MIN_H, Math.ceil(endY + SHEET_BOTTOM)));
     const orient = A4_W > pageH ? 'landscape' : 'portrait';
     doc ? doc.addPage([A4_W, pageH], orient) : (doc = new jsPDF({ orientation: orient, unit: 'mm', format: [A4_W, pageH] }));
+    unifyTables(doc);
     renderFn(doc, SHEET_TOP, false);
   }
 
   // === 1) Hoja introductoria: información general, historia de usuario y criterios de aceptación ===
   if (showInfo || showStory || showCriteria) addSheet((td, startY) => {
     const W = td.internal.pageSize.getWidth();
-    const labelCell = { fontStyle: 'bold', fillColor: [243, 244, 246], textColor: [55, 65, 81] };
     let y = startY;
 
     td.setFont(undefined, 'normal');
@@ -430,23 +475,7 @@ async function buildPdf(R, {
 
     if (showInfo) {
       y = pdfHeading(td, 'Información general', y, 13);
-      const rows = infoRows(R, story, testsTxt);
-      const body = [];
-      for (let i = 0; i < rows.length; i += 2) {
-        body.push([rows[i][0], rows[i][1], rows[i + 1]?.[0] || '', rows[i + 1]?.[1] || ''].map(pdfSafe));
-      }
-      td.autoTable({
-        startY: y, margin: SMALL_MARGIN, theme: 'grid',
-        styles: { fontSize: 9, cellPadding: 2.2 },
-        columnStyles: {
-          0: { cellWidth: 46, ...labelCell },
-          1: { cellWidth: (W - 16) / 2 - 46 },
-          2: { cellWidth: 46, ...labelCell },
-          3: { cellWidth: (W - 16) / 2 - 46 }
-        },
-        body
-      });
-      y = td.lastAutoTable.finalY + 8;
+      y = pdfFieldGrid(td, infoRows(R, story, testsTxt), y, W) + 8;
     }
 
     if (showStory) {
@@ -458,13 +487,13 @@ async function buildPdf(R, {
           ? [[{
               content: pdfSafe(heading),
               colSpan: 2,
-              styles: { fontStyle: 'bold', fontSize: 11, textColor: [30, 58, 138], fillColor: [219, 234, 254] }
+              styles: { fontStyle: 'bold', fontSize: 11, textColor: TBL_GRAY.text, fillColor: TBL_GRAY.fill }
             }]]
           : [];
         td.autoTable({
           startY: y, margin: SMALL_MARGIN, theme: 'grid',
           styles: { fontSize: 10, cellPadding: 2.6 },
-          columnStyles: { 0: { cellWidth: 28, fontStyle: 'bold', fillColor: [239, 246, 255], textColor: [30, 58, 138] } },
+          columnStyles: { 0: { cellWidth: 28, ...TBL_LABEL } },
           body: [...titleRow, ...clauses.map(([k, v]) => [k, pdfSafe(v)])]
         });
       } else {
@@ -534,18 +563,16 @@ async function buildPdf(R, {
     td.text(subLines, 8, y); y += subLines.length * 4 + 4;
 
     if (on('states')) {
-      td.autoTable({ startY: y, margin: SMALL_MARGIN, head: [['Resultado', 'Tests']], body: Object.entries(S.cnt), theme: 'grid', tableWidth: 70, styles: { fontSize: 9 }, headStyles: { fillColor: [55, 65, 81] } });
-      const yS = td.lastAutoTable.finalY;
-      td.autoTable({
-        startY: y, margin: { ...SMALL_MARGIN, left: 86 }, tableWidth: 62, theme: 'grid',
-        head: [['Salud global (sin omitidos)']],
-        body: [[{ content: R.globalEvaluable ? `${R.global}/100` : '-', fill: colorSalud(R.globalEvaluable ? R.global : null) }]],
-        styles: { halign: 'center', valign: 'middle' },
-        headStyles: { fillColor: [55, 65, 81], fontSize: 9 },
-        bodyStyles: { fontSize: 15, fontStyle: 'bold', minCellHeight: Math.max(16, yS - y - 8) },
-        didParseCell: colorCell
-      });
-      y = Math.max(yS, td.lastAutoTable.finalY) + 8;
+      y = pdfHeading(td, 'Resumen de resultados y salud global', y);
+      const cntOf = k => String(S.cnt[k] || 0);
+      y = pdfFieldGrid(td, [
+        ['Salud global', { content: R.globalEvaluable ? `${R.global}/100` : '-', fill: colorSalud(R.globalEvaluable ? R.global : null) }],
+        ['Tests totales', String(R.tests.length)],
+        ['Exitosos', cntOf('Exitoso')],
+        ['Fallando', cntOf('Fallando')],
+        ['Omitidos', cntOf('Omitido')],
+        ['Sin ejecuciones', cntOf('Sin ejecuciones')]
+      ], y, W) + 8;
     }
 
     if (on('weakest')) {
@@ -886,8 +913,15 @@ async function buildMarkdown(R, {
   // 2) Hoja general
   const general = [];
   if (on('states')) {
-    general.push(`**Salud global (sin omitidos):** **${R.globalEvaluable ? `${R.global}/100` : '—'}**`);
-    general.push('### Resumen de resultados', tbl(['Resultado', 'Tests'], Object.entries(S.cnt)));
+    const cntOf = k => String(S.cnt[k] || 0);
+    general.push('### Resumen de resultados y salud global', tbl(['Campo', 'Valor'], [
+      ['Salud global (sin omitidos)', R.globalEvaluable ? `${R.global}/100` : '—'],
+      ['Tests totales', String(R.tests.length)],
+      ['Exitosos', cntOf('Exitoso')],
+      ['Fallando', cntOf('Fallando')],
+      ['Omitidos', cntOf('Omitido')],
+      ['Sin ejecuciones', cntOf('Sin ejecuciones')]
+    ]));
   }
   if (on('weakest')) general.push('### Top 10 métricas más débiles', S.peores.length ? tbl(
     ['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score', 'Diagnóstico'],

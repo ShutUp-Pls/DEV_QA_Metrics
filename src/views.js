@@ -143,7 +143,6 @@ export function heatmapTableSpec(R = state.report.data) {
 
   const rows = R.tests.map((t, idx) => {
     const hasDoc = Boolean(mdInfoDe(t)?.data);
-    const desc = descDe(t);
     const dm = t.metrics[DUP];
 
     const badges = [];
@@ -155,7 +154,6 @@ export function heatmapTableSpec(R = state.report.data) {
       });
     }
     if (hasDoc) badges.push({ text: 'Docs', tone: 'neutral' });
-    if (desc) badges.push({ text: '📝', tone: 'neutral' });
     if (t.absent && !t.unexecuted) {
       badges.push({
         text: 'Ausente',
@@ -198,17 +196,12 @@ export function heatmapTableSpec(R = state.report.data) {
       id: t.name,
       name: t.name,
       badges,
-      nameTitle: desc,
       actionButton: {
         label: '</>',
         size: 'xs',
         title: 'Abrir en Análisis detallado',
         dataset: { action: 'open-test', idx }
       },
-      expandable: Boolean(desc),
-      detailTone: t.skipping ? 'skip' : t.failing ? 'fail' : 'pass',
-      detailPrefix: desc ? 'Descripción:' : '',
-      detailText: desc || '',
       fixedCells: [
         {
           text: (t.skipping || t.unexecuted) ? '—' : String(t.score),
