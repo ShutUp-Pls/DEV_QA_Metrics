@@ -54,11 +54,6 @@
           delete-title="Eliminar el test seleccionado del .md, .csv y .py"
           aria-label="Seleccionar vista o test"
         ></qa-selector>
-
-        <div id="barDownloads" class="row ml-auto">
-          <qa-button id="btnPdf" theme="light" variant="primary" size="sm">Descargar informe PDF</qa-button>
-          <qa-button id="btnMd" theme="light" size="sm">Descargar informe MD</qa-button>
-        </div>
       </div>
 
       <div class="topbar-row topbar-actions">
@@ -82,6 +77,10 @@
       data-label="🛠 Panel de administración"
       theme="light"
     ></qa-admin>
+    <div id="barDownloads" class="row" slot="header-end">
+      <qa-button id="btnPdf" theme="light" variant="primary" size="sm" disabled>Descargar informe PDF</qa-button>
+      <qa-button id="btnMd" theme="light" size="sm" disabled>Descargar informe MD</qa-button>
+    </div>
   </qa-tabs>
 
   <p id="err" class="err-msg"></p>

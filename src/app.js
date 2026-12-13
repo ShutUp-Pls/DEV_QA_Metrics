@@ -63,6 +63,10 @@ let adminCtrl = null;
 
 function setTopTestsTabEnabled(enabled) {
   topTabsCtrl?.setTabDisabled('tests', !enabled, { fallback: true, silent: true });
+  for (const id of ['btnPdf', 'btnMd']) {
+    const btn = $(id);
+    if (btn) btn.disabled = !enabled;
+  }
 }
 
 /* ══════════════════════════════════════════════════════════════════════

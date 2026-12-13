@@ -93,7 +93,9 @@
   gap: var(--tabs-gap, 0.25rem);
   min-width: 0;
   flex: 1 1 auto;
+  margin-bottom: -1px;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: thin;
 }
 
@@ -112,7 +114,6 @@
   justify-content: center;
   gap: 0.35rem;
   padding: var(--tabs-btn-pad, 0.45rem 0.9rem);
-  margin-bottom: -1px;
   border: 1px solid transparent;
   border-bottom: 1px solid transparent;
   border-radius: var(--_tb-btn-rad) var(--_tb-btn-rad) 0 0;
