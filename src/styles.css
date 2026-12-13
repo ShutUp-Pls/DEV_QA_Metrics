@@ -34,7 +34,7 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
 .topbar-row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
 .topbar-actions{padding-top:.6rem;border-top:1px dashed var(--n-300)}
 .code-topbar #testSelector{flex:1 1 360px;min-width:260px;max-width:660px;--sel-gap:.5rem;--sel-select-min-w:200px}
-.code-score-pill{--badge-pad:.3rem .65rem;--badge-font-size:.78rem}
+.code-score-pill{--score-pad:.3rem .65rem;--score-font-size:.78rem}
 
 /* === PESTAÑAS DE DETALLE, GRÁFICOS Y TOAST === */
 .detail-tabs{--tabs-body-pad:.85rem .95rem}

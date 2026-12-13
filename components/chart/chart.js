@@ -1,5 +1,5 @@
 // components/chart/chart.js — COMPONENTE NIVEL 1: gráfico Chart.js interactivo y editable (<qa-chart>).
-// Hereda <qa-switch>, <qa-button> y <qa-badge> (Nivel 0).
+// Hereda <qa-switch>, <qa-button>, <qa-badge> y <qa-score> (Nivel 0).
 
 import {
   escapeHtml,
@@ -13,6 +13,7 @@ import {
 import { createSegmentedSwitch } from '../switch/switch.js';
 import { renderButton } from '../button/button.js';
 import '../badge/badge.js';
+import '../score/score.js';
 
 const TAG_NAME = 'qa-chart';
 const CSS_URL = new URL('./chart.css', import.meta.url).href;
@@ -1291,7 +1292,7 @@ export class QaChart extends HTMLElement {
     this._type = 'line';
     this._mode = 'chart';
     this._title = '';
-    this._badge = null;
+    this._score = null;
     this._customBadge = null;
     this._chartCfg = null;
     this._stats = [];
@@ -1319,7 +1320,7 @@ export class QaChart extends HTMLElement {
     head.innerHTML = `
       <div class="ch-title-wrap">
         <span class="ch-title" part="title"></span>
-        <qa-badge class="ch-status-pill hidden" part="badge" pill size="sm"></qa-badge>
+        <qa-score class="ch-status-pill hidden" part="score" pill size="sm"></qa-score>
         <qa-badge class="ch-manual-badge hidden" part="custom-badge" pill bordered size="xs"></qa-badge>
       </div>
       <div class="ch-mode-wrap hidden" part="mode-switch"></div>
@@ -1347,7 +1348,7 @@ export class QaChart extends HTMLElement {
 
     this._head = head;
     this._titleEl = head.querySelector('.ch-title');
-    this._badgeEl = head.querySelector('.ch-status-pill');
+    this._scoreEl = head.querySelector('.ch-status-pill');
     this._customBadgeEl = head.querySelector('.ch-manual-badge');
     this._modeWrap = head.querySelector('.ch-mode-wrap');
     this._chartWrap = body.querySelector('.ch-chart-wrap');
@@ -1464,7 +1465,7 @@ export class QaChart extends HTMLElement {
     if (cfg.type !== undefined) this._type = cfg.type === 'bar' ? 'bar' : 'line';
     if (cfg.editable !== undefined) this.toggleAttribute('editable', Boolean(cfg.editable));
     if (cfg.title !== undefined) this._title = String(cfg.title ?? '');
-    if (cfg.badge !== undefined) this._badge = cfg.badge;
+    if (cfg.score !== undefined) this._score = cfg.score;
     if (cfg.customBadge !== undefined) this._customBadge = cfg.customBadge;
     if (cfg.stats !== undefined) this._stats = Array.isArray(cfg.stats) ? cfg.stats : [];
     if (cfg.params !== undefined) this._params = Array.isArray(cfg.params) ? cfg.params : [];
@@ -1554,7 +1555,7 @@ export class QaChart extends HTMLElement {
     const t = this.theme;
     this._styles.setTheme(t);
     if (this._modeSwitch) this._modeSwitch.theme = t;
-    if (this._badgeEl) this._badgeEl.theme = t;
+    if (this._scoreEl) this._scoreEl.theme = t;
     if (this._customBadgeEl) this._customBadgeEl.theme = t;
     if (this._zoomOutBtn) this._zoomOutBtn.theme = t;
     if (this._zoomInBtn) this._zoomInBtn.theme = t;
@@ -1577,18 +1578,21 @@ export class QaChart extends HTMLElement {
   /* ── Internos: header y switch heredado ── */
 
   _renderHeader() {
-    const showHead = Boolean(this.editable || this._title || this._badge || this._customBadge);
+    const showHead = Boolean(this.editable || this._title || this._score || this._customBadge);
     this._head.classList.toggle('hidden', !showHead);
     this._titleEl.textContent = this._title || '';
     this._titleEl.title = this._title || '';
 
-    if (this._badge) {
-      this._badgeEl.textContent = this._badge.text || '';
-      this._badgeEl.bg = this._badge.bg || '';
-      this._badgeEl.title = this._badge.title || '';
-      this._badgeEl.classList.remove('hidden');
+    if (this._score) {
+      this._scoreEl.value = this._score.value ?? null;
+      this._scoreEl.min = this._score.min ?? 0;
+      this._scoreEl.max = this._score.max ?? 100;
+      this._scoreEl.label = this._score.label ?? '';
+      this._scoreEl.color = this._score.color || '';
+      this._scoreEl.title = this._score.title || '';
+      this._scoreEl.classList.remove('hidden');
     } else {
-      this._badgeEl.classList.add('hidden');
+      this._scoreEl.classList.add('hidden');
     }
 
     if (this._customBadge) {

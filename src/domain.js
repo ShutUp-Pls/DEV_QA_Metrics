@@ -2838,14 +2838,6 @@ export function paresValidos(map) {
     .sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
 }
 
-/** Icono de estado unificado para un test en selectores, listas y runner. */
-export function testStatusIcon(t) {
-  return t.unexecuted ? '🆕'
-    : t.failing ? '🔴'
-    : t.skipping ? '⏸️'
-    : '✅';
-}
-
 /** Deduce el marker de historia (--us) desde los marcadores del test o del par activo. */
 export function inferUsMarker(preferredTest = null) {
   const fromMarkers = t =>

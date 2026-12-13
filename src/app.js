@@ -1,7 +1,7 @@
 // En src/app.js — bloque de imports y variables de módulo completo
 import {
   state, analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
-  mdInfoDe, paresValidos, inferUsMarker, testStatusIcon,
+  mdInfoDe, paresValidos, inferUsMarker,
   upsertObservacionesEnCsvText, observacionesQaDe,
   testScoreLabel, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
@@ -27,7 +27,7 @@ import {
   writePyContentToDisk
 } from './workspace.js';
 import {
-  $, rgb, createSegmentedSwitch, createSelector, createTabs, showToast
+  $, createSegmentedSwitch, createSelector, createTabs, showToast
 } from '../components/index.js';
 import {
   CFG, setCFG, loadConfig,
@@ -42,8 +42,7 @@ import {
   createReport,
   ensurePermission,
   QA_OBS_COLUMN,
-  serializarObservacionesQa,
-  colorTest
+  serializarObservacionesQa
 } from '../features/index.js';
 
 const TEXT_CSV_COLS = new Set([
@@ -1428,9 +1427,11 @@ function describirTests(R = state.report.data) {
     const md = mdInfoDe(item);
     return {
       name: item.name,
-      scoreText: testScoreLabel(item, { withDenominator: true }),
-      bg: rgb(colorTest(item)),
-      icon: testStatusIcon(item),
+      score: {
+        value: (item.skipping || item.unexecuted) ? null : item.score,
+        label: testScoreLabel(item, { withDenominator: true }),
+        title: item.failing ? 'Test fallando en el último commit' : 'Salud del test en el último commit'
+      },
       failing: item.failing,
       searchExtra: `${md?.labelId || ''} ${md?.data?.titulo || ''}`.trim()
     };

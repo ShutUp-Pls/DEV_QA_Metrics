@@ -168,6 +168,50 @@ export const mean = a => (a?.length ? a.reduce((s, x) => s + x, 0) / a.length : 
 export const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 export const approxEq = (a, b) => a != null && b != null && Math.abs(a - b) <= Math.max(1e-9, Math.abs(b) * 1e-6);
 export const rgb = c => `rgb(${(c || [229, 231, 235]).join(',')})`;
+
+const SCORE_PALETTES = Object.freeze({
+  soft: Object.freeze({
+    empty: [229, 231, 235],
+    min: [248, 113, 113],
+    low: [254, 202, 202],
+    mid: [254, 240, 138],
+    high: [187, 247, 208],
+    max: [74, 222, 128]
+  }),
+  solid: Object.freeze({
+    empty: [156, 163, 175],
+    min: [153, 27, 27],
+    low: [239, 68, 68],
+    mid: [234, 179, 8],
+    high: [34, 197, 94],
+    max: [21, 128, 61]
+  })
+});
+
+/**
+ * Color [r, g, b] de un valor dentro de [min, max]: color especial exactamente en `max` y en `min`,
+ * y entre ambos un degradado continuo de rojo a verde pasando por amarillo en el punto medio.
+ * Sin valor numérico devuelve un gris neutro.
+ */
+export function scoreColor(value, { min = 0, max = 100, solid = false } = {}) {
+  const pal = solid ? SCORE_PALETTES.solid : SCORE_PALETTES.soft;
+  const n = value == null || (typeof value === 'string' && value.trim() === '') ? NaN : Number(value);
+  if (!Number.isFinite(n) || !(max > min)) return [...pal.empty];
+  if (n >= max) return [...pal.max];
+  if (n <= min) return [...pal.min];
+  const span = max - min;
+  const lo = span > 2 ? min + 1 : min;
+  const hi = span > 2 ? max - 1 : max;
+  const f = clamp((n - lo) / (hi - lo), 0, 1);
+  const [a, b, t] = f <= 0.5 ? [pal.low, pal.mid, f * 2] : [pal.mid, pal.high, (f - 0.5) * 2];
+  return a.map((c, i) => Math.round(c + (b[i] - c) * t));
+}
+
+/** Color de texto legible (oscuro o blanco) sobre un fondo [r, g, b]. */
+export function readableTextColor(c) {
+  const [r, g, b] = Array.isArray(c) ? c : [229, 231, 235];
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.55 ? '#111827' : '#ffffff';
+}
 export const escapeRegExp = s => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const fmt = v => (
   v == null || !Number.isFinite(v)

@@ -1,6 +1,8 @@
 // features/common.js — NEXO COMÚN de features/.
 // Conserva intactas las secciones 2 (rutas), 3 (ServerHandles), 4 (permisos) y 5 (config.json).
 
+import { scoreColor } from '../components/index.js';
+
 /* ══════════════════════════════════════════════════════════════════════
  * 2 · Utilidades y constantes genéricas de rutas
  * ══════════════════════════════════════════════════════════════════════ */
@@ -312,22 +314,14 @@ export const resultadoTest = t =>
   t?.unexecuted ? 'Sin ejecuciones' : t?.skipping ? 'Omitido' : t?.failing ? 'Fallando' : 'Exitoso';
 
 /** Color de fondo para celdas sin salud evaluable (omitidos, sin ejecuciones, no aplica). */
-export const COLOR_SIN_DATOS = Object.freeze([229, 231, 235]);
-const COLOR_SIN_DATOS_SOLIDO = Object.freeze([156, 163, 175]);
+export const COLOR_SIN_DATOS = Object.freeze(scoreColor(null));
 
-const ESCALA_SALUD = Object.freeze({
-  suave: [[254, 202, 202], [254, 240, 138], [187, 247, 208]],
-  solido: [[220, 38, 38], [234, 179, 8], [22, 163, 74]]
-});
-
-/** Color continuo de una salud 0-100: rojo (0) → amarillo (50) → verde (100), sin intervalos ni etiquetas. */
+/**
+ * Color de una salud 0-100: verde especial en 100, rojo especial en 0 y, de 99 a 1,
+ * degradado continuo de verde a rojo pasando por amarillo en 50 (sin intervalos ni etiquetas).
+ */
 export function colorSalud(score, { solid = false } = {}) {
-  const n = Number(score);
-  if (score == null || !Number.isFinite(n)) return [...(solid ? COLOR_SIN_DATOS_SOLIDO : COLOR_SIN_DATOS)];
-  const [rojo, amarillo, verde] = solid ? ESCALA_SALUD.solido : ESCALA_SALUD.suave;
-  const s = Math.max(0, Math.min(100, n));
-  const [a, b, f] = s <= 50 ? [rojo, amarillo, s / 50] : [amarillo, verde, (s - 50) / 50];
-  return a.map((c, i) => Math.round(c + (b[i] - c) * f));
+  return scoreColor(score, { min: 0, max: 100, solid });
 }
 
 /** Color de la salud de un test (gris si está omitido o sin ejecuciones). */

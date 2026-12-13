@@ -1298,13 +1298,10 @@ export class QaReport extends HTMLElement {
   _buildItems() {
     return this._descriptors().map((d, idx) => ({
       id: String(idx),
-      icon: d.icon || '',
       label: d.name,
       title: d.name,
       searchText: String(d.searchExtra || ''),
-      badges: d.scoreText
-        ? [{ label: d.scoreText, bg: d.bg || '#e5e7eb', size: 'sm', pill: true }]
-        : []
+      score: d.score || null
     }));
   }
 

@@ -11,7 +11,7 @@ import {
   aplicarAlcanceMetricas, normalizarEntradas,
   editarAjusteMetrica, normalizarAjustes, agruparColumnasPorSeccion,
   listarCriteriosAceptacion, calcularSiguienteAcDisponible, calcularSiguienteSerieAc,
-  testStatusIcon, splitTitleParentheses, observacionesQaDe,
+  testScoreLabel, splitTitleParentheses, observacionesQaDe,
   defaultPyPathForPair, inferUsMarker,
   planificarEstadoDiagnostico, validarAjusteMetrica,
   buildNewStorySpec, suggestNextStoryDefaults
@@ -24,7 +24,7 @@ import {
   writeMdToDisk
 } from './workspace.js';
 import {
-  $, escapeHtml, fmt, rgb, renderButton, showToast, copiarAlPortapapeles,
+  $, escapeHtml, fmt, rgb, readableTextColor, renderButton, showToast, copiarAlPortapapeles,
   createTabs, createLineChart, createBarChart, createEditableLineChart,
   absoluteBands, evolutionBands,
   createSectionedTable, createGroupedColumnsTable, createContextMenu,
@@ -32,7 +32,7 @@ import {
 } from '../components/index.js';
 import {
   CFG, label, DUP, metricaOculta, prioridadQaInfo, isProjectRouteConnected, syncActiveProjectStory,
-  colorSalud, colorTest, colorMetrica,
+  colorTest, colorMetrica,
   getProjectCsvFiles, getProjectMdFiles, getProjectPyFiles, getProjectPairs
 } from '../features/index.js';
 
@@ -76,16 +76,23 @@ function buildTestSelectorOptions(R = state.report.data) {
       title: 'Definición de la Historia de Usuario y gestión de Criterios de Aceptación',
       deletable: false
     },
-    ...R.tests.map((t, i) => {
-      const lbl = t.unexecuted ? 'NUEVO' : (t.skipping ? 'OMIT' : t.score);
-      return {
-        value: String(i),
-        label: `${testStatusIcon(t)} ${t.name} (${lbl})`,
-        title: t.name,
-        deletable: hasPair
-      };
-    })
+    ...R.tests.map((t, i) => ({
+      value: String(i),
+      ...testOptionMeta(t),
+      title: t.name,
+      deletable: hasPair
+    }))
   ];
+}
+
+/** Texto y color (degradado de salud) de la opción de un test en el selector. */
+function testOptionMeta(t) {
+  const c = colorTest(t);
+  return {
+    label: `${t.name} (${testScoreLabel(t)})${t.failing ? ' · fallando' : ''}`,
+    bg: rgb(c),
+    color: readableTextColor(c)
+  };
 }
 
 export function showTab(n) {
@@ -462,9 +469,9 @@ function renderTestScoreBadge(t) {
 
   if (state.ui.tab === 'resumen' || state.ui.testIdx < 0) {
     const refTxt = R.refMode === 'promedio' ? 'Promedio' : 'Mediana';
-    el.textContent = `Salud global: ${R.globalEvaluable ? `${R.global}/100` : '—'}`;
+    el.value = R.globalEvaluable ? R.global : null;
+    el.label = `Salud global: ${R.globalEvaluable ? `${R.global}/100` : '—'}`;
     el.title = `Salud global sin tests omitidos (referencia: ${refTxt})`;
-    el.bg = rgb(colorSalud(R.globalEvaluable ? R.global : null));
     el.classList.remove('hidden');
     return;
   }
@@ -475,13 +482,13 @@ function renderTestScoreBadge(t) {
     el.classList.add('hidden');
     return;
   }
-  el.textContent = test.unexecuted
+  el.value = (test.skipping || test.unexecuted) ? null : test.score;
+  el.label = test.unexecuted
     ? 'Sin ejecuciones'
     : test.skipping
       ? 'Omitido'
       : `Salud: ${test.score}/100${test.failing ? ' · Fallando' : ''}`;
   el.title = 'Puntuación del test en el último commit';
-  el.bg = rgb(colorTest(test));
   el.classList.remove('hidden');
 }
 
@@ -600,8 +607,7 @@ export function sincronizarVistaDesdeMd() {
   syncStorySelectorOption();
   if (sel && state.report.data.tests.length) {
     state.report.data.tests.forEach((t, i) => {
-      const lbl = t.unexecuted ? 'NUEVO' : (t.skipping ? 'OMIT' : t.score);
-      sel.updateOption(String(i), { label: `${testStatusIcon(t)} ${t.name} (${lbl})` });
+      sel.updateOption(String(i), testOptionMeta(t));
     });
   }
 
@@ -1710,9 +1716,10 @@ export function drawTestMetricCharts() {
 
     const ctrl = createEditableLineChart(chartEl, {
       title: label(c),
-      badge: {
-        text: t.unexecuted ? 'Sin ejecuciones' : hideBySkip ? 'Omitido' : `${m.abs ? `${fmt(m.v)} · ` : ''}${m.score} pts`,
-        bg: rgb(colorMetrica(t, m))
+      score: {
+        value: hideBySkip ? null : m.score,
+        label: t.unexecuted ? 'Sin ejecuciones' : hideBySkip ? 'Omitido' : `${m.abs ? `${fmt(m.v)} · ` : ''}${m.score}/100`,
+        title: 'Salud de la métrica en el último commit'
       },
       customBadge: m.isCustom
         ? {

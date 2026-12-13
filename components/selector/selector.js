@@ -19,8 +19,15 @@ const normalizeOptions = (list = []) => (Array.isArray(list) ? list : []).map(o 
   label: String(o?.label ?? o?.value ?? ''),
   title: String(o?.title ?? ''),
   deletable: Boolean(o?.deletable),
-  disabled: Boolean(o?.disabled)
+  disabled: Boolean(o?.disabled),
+  bg: String(o?.bg ?? ''),
+  color: String(o?.color ?? '')
 }));
+
+const applyOptionStyle = (el, opt) => {
+  el.style.backgroundColor = opt.bg || '';
+  el.style.color = opt.color || '';
+};
 
 export class QaSelector extends HTMLElement {
   static get observedAttributes() {
@@ -263,11 +270,14 @@ export class QaSelector extends HTMLElement {
     if ('title' in patch) opt.title = String(patch.title ?? '');
     if ('deletable' in patch) opt.deletable = Boolean(patch.deletable);
     if ('disabled' in patch) opt.disabled = Boolean(patch.disabled);
+    if ('bg' in patch) opt.bg = String(patch.bg ?? '');
+    if ('color' in patch) opt.color = String(patch.color ?? '');
 
     const optEl = this._select.options[idx];
     if (optEl && optEl.value === val) {
       optEl.textContent = opt.label;
       optEl.disabled = opt.disabled;
+      applyOptionStyle(optEl, opt);
     }
     this._syncControls();
     return true;
@@ -374,6 +384,7 @@ export class QaSelector extends HTMLElement {
         el.value = opt.value;
         el.textContent = opt.label;
         el.disabled = opt.disabled;
+        applyOptionStyle(el, opt);
         this._select.appendChild(el);
       }
     }

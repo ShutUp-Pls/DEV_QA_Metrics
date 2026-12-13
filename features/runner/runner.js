@@ -816,16 +816,10 @@ export class QaRunner extends HTMLElement {
     const tests = this._context?.tests || [];
     const items = tests.map(t => ({
       id: t.name,
-      icon: t.icon || '',
       label: t.name,
       title: t.name,
       searchText: String(t.searchExtra || ''),
-      badges: [{
-        label: t.scoreText || '',
-        bg: t.bg || '#e5e7eb',
-        size: 'xs',
-        pill: true
-      }]
+      score: t.score ? { ...t.score, size: 'xs' } : null
     }));
     this._testsChecklist?.setState({
       items,

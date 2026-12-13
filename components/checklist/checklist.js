@@ -1,5 +1,5 @@
 // components/checklist/checklist.js — COMPONENTE NIVEL 1: lista seleccionable con buscador,
-// acciones rápidas, badges y resumen (<qa-checklist>). Hereda <qa-button> y <qa-badge> (Nivel 0).
+// acciones rápidas, badges, puntajes y resumen (<qa-checklist>). Hereda <qa-button>, <qa-badge> y <qa-score> (Nivel 0).
 
 import {
   escapeHtml,
@@ -11,6 +11,7 @@ import {
 } from '../common.js';
 import { renderButton } from '../button/button.js';
 import { renderBadge } from '../badge/badge.js';
+import { renderScore } from '../score/score.js';
 
 const TAG_NAME = 'qa-checklist';
 const CSS_URL = new URL('./checklist.css', import.meta.url).href;
@@ -27,6 +28,7 @@ const normalizeItems = (list = []) => (Array.isArray(list) ? list : [])
     strong: Boolean(item.strong),
     searchText: String(item.searchText ?? ''),
     disabled: Boolean(item.disabled),
+    score: item.score && typeof item.score === 'object' ? { ...item.score } : null,
     badges: Array.isArray(item.badges)
       ? item.badges.filter(b => b && b.label != null && String(b.label) !== '')
       : []
@@ -292,7 +294,7 @@ export class QaChecklist extends HTMLElement {
     const t = this.theme;
     this._styles.setTheme(t);
     this._actionsEl.querySelectorAll('qa-button').forEach(b => { b.theme = t; });
-    this._listEl.querySelectorAll('qa-badge').forEach(b => { b.theme = t; });
+    this._listEl.querySelectorAll('qa-badge, qa-score').forEach(b => { b.theme = t; });
   }
 
   _syncAriaLabel() {
@@ -374,7 +376,20 @@ export class QaChecklist extends HTMLElement {
       const metaHtml = item.meta
         ? `<span class="cl-item-meta">${escapeHtml(item.meta)}</span>`
         : '';
-      const badgesHtml = item.badges.length
+      const scoreHtml = item.score
+        ? renderScore({
+            value: item.score.value,
+            min: item.score.min,
+            max: item.score.max,
+            label: item.score.label,
+            color: item.score.color || '',
+            size: item.score.size || 'sm',
+            theme,
+            pill: item.score.pill !== false,
+            title: item.score.title || ''
+          })
+        : '';
+      const badgesHtml = (item.badges.length || scoreHtml)
         ? `<span class="cl-item-badges">${item.badges.map(b => renderBadge({
             label: String(b.label),
             tone: b.tone || 'neutral',
@@ -385,7 +400,7 @@ export class QaChecklist extends HTMLElement {
             bg: b.bg || '',
             color: b.color || '',
             title: b.title || ''
-          })).join('')}</span>`
+          })).join('')}${scoreHtml}</span>`
         : '';
 
       return `<label class="cl-item${checked ? ' is-selected' : ''}${isDisabled ? ' is-disabled' : ''}">
