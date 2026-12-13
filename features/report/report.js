@@ -64,8 +64,9 @@ registerFeatureState(FEATURE_NAME, REPORT_INITIAL_STATE);
  * Activar o desactivar un bloque solo decide si se incluye; nunca altera su contenido.
  */
 const REPORT_BLOCKS = Object.freeze([
-  { id: 'header', group: 'intro', label: 'Título y datos del informe (commit, fecha, commits, tests y referencia)', formats: ['pdf', 'md'], on: true },
-  { id: 'story', group: 'intro', label: 'Historia de Usuario', formats: ['pdf', 'md'], on: true },
+  { id: 'info', group: 'intro', label: 'Información general', formats: ['pdf', 'md'], on: true },
+  { id: 'story', group: 'intro', label: 'Historia de usuario', formats: ['pdf', 'md'], on: true },
+  { id: 'criteria', group: 'intro', label: 'Criterios de aceptación', formats: ['pdf', 'md'], on: true },
   { id: 'states', group: 'general', label: 'Resumen de resultados y salud global', formats: ['pdf', 'md'], on: true },
   { id: 'weakest', group: 'general', label: 'Top 10 métricas más débiles', formats: ['pdf', 'md'], on: true },
   { id: 'duplicates', group: 'general', label: 'Consultas duplicadas (top 10)', formats: ['pdf', 'md'], on: true },
@@ -88,9 +89,9 @@ const REPORT_BLOCKS = Object.freeze([
 
 /** Tipos de hoja del informe, en el orden en que aparecen en el documento y en las opciones avanzadas. */
 const REPORT_SHEETS = Object.freeze([
-  { id: 'intro', label: '1 · Hoja introductoria', hint: 'Título, datos del informe e Historia de Usuario (1 hoja)' },
-  { id: 'general', label: '2 · Hoja general', hint: 'Información de todos los tests (1 hoja)' },
-  { id: 'test', label: '3 · Hoja por test', hint: 'Información de cada test (1 hoja por test seleccionado)' }
+  { id: 'intro', label: '1 · Hoja introductoria' },
+  { id: 'general', label: '2 · Hoja general' },
+  { id: 'test', label: '3 · Hoja por test' }
 ]);
 
 const TEST_BLOCK_IDS = REPORT_BLOCKS.filter(b => b.group === 'test').map(b => b.id);
@@ -322,6 +323,45 @@ const SHEET_BOTTOM = 12;
 const SHEET_MIN_H = 40;
 const SHEET_MAX_H = 5000;
 
+const isPending = v => !String(v ?? '').trim() || /^pendiente de definir\.?$/i.test(String(v).trim());
+
+/** Título de la historia sin el prefijo "Documentación de Pruebas". */
+const storyHeading = story =>
+  String(story?.title || '').replace(/^documentaci[oó]n\s+de\s+pruebas\s*[:\-–—]\s*/i, '').trim();
+
+/** Cláusulas Como / Quiero / Para de la historia ('' si están pendientes). */
+function storyClauses(story) {
+  const f = story?.fields;
+  return [['Como', f?.como], ['Quiero', f?.quiero], ['Para', f?.para]]
+    .map(([k, v]) => [k, isPending(v) ? '' : String(v).trim()]);
+}
+
+const hasStoryContent = story =>
+  storyClauses(story).some(([, v]) => v) || Boolean(String(story?.text || '').trim());
+
+/** Criterios de aceptación del .md: [{ label, name, description, cases }]. */
+function acceptanceCriteria(story) {
+  return (story?.acs || []).map(ac => ({
+    label: ac.label || `AC${ac.num}`,
+    name: isPending(ac.name) ? '' : String(ac.name).trim(),
+    description: isPending(ac.description) ? '' : String(ac.description).trim(),
+    cases: (ac.tests || []).map(t => `[${t.token}]${t.titulo ? ' ' + t.titulo : ''}`)
+  }));
+}
+
+/** Pares campo/valor de la sección "Información general". */
+function infoRows(R, story, testsTxt) {
+  return [
+    ['Historia de usuario', storyHeading(story) || '-'],
+    ['Último commit', R.last?.hash ? String(R.last.hash).slice(0, 7) : '-'],
+    ['Fecha del último commit', R.last?.fecha ? String(R.last.fecha).slice(0, 19) : '-'],
+    ['Commits analizados', String(R.commits.length)],
+    ['Tests incluidos', testsTxt],
+    ['Referencia de puntuación', refLbl(R.refMode)],
+    ['Informe generado', new Date().toLocaleString('es-CL')]
+  ];
+}
+
 /** Título de sección dentro de una hoja del PDF; devuelve la siguiente posición vertical. */
 function pdfHeading(td, text, y, size = 12) {
   td.setFont(undefined, 'normal');
@@ -357,7 +397,10 @@ async function buildPdf(R, {
   const scLbl = scopeLabel(R);
   const testsTxt = scLbl ? `${R.tests.length} (${scLbl})` : `${R.tests.length}`;
 
-  const showStory = on('story') && Boolean(storyText);
+  const showInfo = on('info');
+  const showStory = on('story') && hasStoryContent(story);
+  const criteria = on('criteria') ? acceptanceCriteria(story) : [];
+  const showCriteria = criteria.length > 0;
   const showDescs = on('descriptions') && (R.failing > 0 || R.skipping > 0);
   const showCommitHistory = on('commitHistory') && R.tests.length > 1 && R.commits.length > 0;
   const showGlobalCharts = Boolean(withGlobalCharts && globalSpec);
@@ -375,33 +418,75 @@ async function buildPdf(R, {
     renderFn(doc, SHEET_TOP, false);
   }
 
-  // === 1) Hoja introductoria: título, datos del informe e Historia de Usuario ===
-  if (on('header') || showStory) addSheet((td, startY) => {
+  // === 1) Hoja introductoria: información general, historia de usuario y criterios de aceptación ===
+  if (showInfo || showStory || showCriteria) addSheet((td, startY) => {
     const W = td.internal.pageSize.getWidth();
+    const labelCell = { fontStyle: 'bold', fillColor: [243, 244, 246], textColor: [55, 65, 81] };
     let y = startY;
 
-    if (on('header')) {
-      td.setFont(undefined, 'normal');
-      td.setFontSize(20); td.setTextColor(37, 99, 235);
-      td.text('Informe de salud de métricas de ejecución', 8, y + 4); y += 12;
-      td.setFontSize(10); td.setTextColor(60);
-      const metaLines = td.splitTextToSize(
-        pdfSafe(`Commit: ${R.last?.hash || '-'} | Fecha: ${R.last?.fecha || '-'} | Commits: ${R.commits.length} | Tests: ${testsTxt} | Ref.: ${refLbl(R.refMode)}`),
-        W - 16
-      );
-      td.text(metaLines, 8, y); y += metaLines.length * 4.5 + 4;
+    td.setFont(undefined, 'normal');
+    td.setFontSize(20); td.setTextColor(37, 99, 235);
+    td.text('Informe de salud de métricas de ejecución', 8, y + 4); y += 13;
+
+    if (showInfo) {
+      y = pdfHeading(td, 'Información general', y, 13);
+      const rows = infoRows(R, story, testsTxt);
+      const body = [];
+      for (let i = 0; i < rows.length; i += 2) {
+        body.push([rows[i][0], rows[i][1], rows[i + 1]?.[0] || '', rows[i + 1]?.[1] || ''].map(pdfSafe));
+      }
+      td.autoTable({
+        startY: y, margin: SMALL_MARGIN, theme: 'grid',
+        styles: { fontSize: 9, cellPadding: 2.2 },
+        columnStyles: { 0: { cellWidth: 46, ...labelCell }, 2: { cellWidth: 46, ...labelCell } },
+        body
+      });
+      y = td.lastAutoTable.finalY + 8;
     }
 
     if (showStory) {
-      if (on('header')) y += 2;
-      td.setFont(undefined, 'normal');
-      td.setFontSize(16); td.setTextColor(30, 58, 138);
-      const titleLines = td.splitTextToSize(pdfSafe(story?.title) || 'Historia de Usuario', W - 16);
-      td.text(titleLines, 8, y + 2); y += titleLines.length * 6.5 + 3;
-      td.setFontSize(10.5); td.setTextColor(60);
-      td.text('Descripción funcional vinculada a los tests analizados:', 8, y + 2); y += 5;
-      td.autoTable({ startY: y, margin: SMALL_MARGIN, theme: 'plain', styles: { fontSize: 11.5, cellPadding: 2, textColor: [50, 50, 50], fontStyle: 'italic' }, body: [[pdfSafe(storyText)]] });
-      y = td.lastAutoTable.finalY + 4;
+      y = pdfHeading(td, 'Historia de usuario', y, 13);
+      const heading = storyHeading(story);
+      if (heading) {
+        td.setFont(undefined, 'bold'); td.setFontSize(11); td.setTextColor(30, 58, 138);
+        const tl = td.splitTextToSize(pdfSafe(heading), W - 16);
+        td.text(tl, 8, y + 2); y += tl.length * 5 + 3;
+        td.setFont(undefined, 'normal');
+      }
+      const clauses = storyClauses(story).filter(([, v]) => v);
+      if (clauses.length) {
+        td.autoTable({
+          startY: y, margin: SMALL_MARGIN, theme: 'grid',
+          styles: { fontSize: 10, cellPadding: 2.6 },
+          columnStyles: { 0: { cellWidth: 28, fontStyle: 'bold', fillColor: [239, 246, 255], textColor: [30, 58, 138] } },
+          body: clauses.map(([k, v]) => [k, pdfSafe(v)])
+        });
+      } else {
+        td.autoTable({
+          startY: y, margin: SMALL_MARGIN, theme: 'plain',
+          styles: { fontSize: 10, cellPadding: 2, textColor: [50, 50, 50], fontStyle: 'italic' },
+          body: [[pdfSafe(storyText)]]
+        });
+      }
+      y = td.lastAutoTable.finalY + 8;
+    }
+
+    if (showCriteria) {
+      y = pdfHeading(td, `Criterios de aceptación (${criteria.length})`, y, 13);
+      td.autoTable({
+        startY: y, margin: SMALL_MARGIN, theme: 'grid',
+        styles: { fontSize: 8.5, cellPadding: 2, valign: 'top' },
+        headStyles: { fillColor: [55, 65, 81] },
+        columnStyles: { 0: { cellWidth: 22, fontStyle: 'bold' }, 1: { cellWidth: 52 }, 3: { cellWidth: 80 } },
+        head: [['Criterio', 'Nombre', 'Descripción', 'Casos de prueba']],
+        body: criteria.map(c => [
+          pdfSafe(c.label),
+          pdfSafe(c.name) || '-',
+          pdfSafe(c.description) || '-',
+          pdfSafe(c.cases.join('\n')) || '-'
+        ])
+      });
+      y = td.lastAutoTable.finalY + 8;
     }
     return y;
   });
@@ -747,16 +832,29 @@ async function buildMarkdown(R, {
   const quote = s => String(s ?? '').replace(/\r\n/g, '\n').split('\n').map(l => `> ${l}`).join('\n');
   const tbl = (h, rows) => `| ${h.map(cell).join(' | ')} |\n| ${h.map(() => '---').join(' | ')} |\n` + rows.map(r => `| ${r.map(cell).join(' | ')} |`).join('\n');
 
-  const storyOn = on('story') && Boolean(storyText);
+  const storyOn = on('story') && hasStoryContent(story);
+  const criteria = on('criteria') ? acceptanceCriteria(story) : [];
   const out = [];
 
   // 1) Hoja introductoria
-  if (on('header')) {
-    out.push('# Informe de salud de métricas');
-    out.push(`**Commit:** \`${R.last?.hash || '-'}\` | **Fecha:** ${R.last?.fecha || '-'} | **Commits:** ${R.commits.length} | **Tests:** ${testsTxt} | **Referencia:** ${refLbl(R.refMode)}`);
+  if (on('info') || storyOn || criteria.length) out.push('# Informe de salud de métricas');
+  if (on('info')) {
+    out.push('## Información general', tbl(['Campo', 'Valor'], infoRows(R, story, testsTxt)));
   }
   if (storyOn) {
-    out.push(`${on('header') ? '##' : '#'} ${story?.title || 'Historia de Usuario'}`, '**Descripción funcional:**', quote(storyText));
+    out.push('## Historia de usuario');
+    const heading = storyHeading(story);
+    if (heading) out.push(`**${heading}**`);
+    const clauses = storyClauses(story).filter(([, v]) => v);
+    out.push(clauses.length
+      ? clauses.map(([k, v]) => `> **${k}:** ${v}`).join('\n>\n')
+      : quote(storyText));
+  }
+  if (criteria.length) {
+    out.push(`## Criterios de aceptación (${criteria.length})`, tbl(
+      ['Criterio', 'Nombre', 'Descripción', 'Casos de prueba'],
+      criteria.map(c => [c.label, c.name || '-', c.description || '-', c.cases.join('\n') || '-'])
+    ));
   }
 
   // 2) Hoja general
@@ -992,7 +1090,6 @@ export class QaReport extends HTMLElement {
             ${REPORT_SHEETS.map(s => `
             <div class="rp-sheet-head">
               <div class="rp-adv-sub">${s.label}</div>
-              <div class="rp-sheet-hint">${s.hint}</div>
             </div>
             <qa-checklist
               data-ref="blocks-${s.id}"
@@ -1242,7 +1339,10 @@ export class QaReport extends HTMLElement {
           const saved = res?.data?.[PREFS_KEY]?.blocks;
           if (!Array.isArray(saved) || !saved.length) return;
           const valid = new Set(REPORT_BLOCKS.map(b => b.id));
-          const next = new Set(saved.filter(id => valid.has(id)));
+          const migrated = saved.includes('header')
+            ? saved.flatMap(id => (id === 'header' ? ['info'] : id === 'story' ? ['story', 'criteria'] : [id]))
+            : saved;
+          const next = new Set(migrated.filter(id => valid.has(id)));
           if (!next.size) return;
           this._blocks = next;
           if (this._modal?.open) this._renderBody();

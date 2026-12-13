@@ -208,7 +208,3 @@
 .rp-sheet-head .rp-adv-sub {
   margin-top: 0;
 }
-.rp-sheet-hint {
-  font-size: .7rem;
-  color: var(--rp-muted, var(--_rp-mut));
-}

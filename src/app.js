@@ -1478,7 +1478,12 @@ function reportContext() {
     tests: describirTests(R),
     currentIndex: (state.ui.tab === 'detalle' && state.ui.testIdx >= 0) ? state.ui.testIdx : -1,
     fileBase: state.pairs.activeKey || 'metricas',
-    story: { title: state.md.usTitle, text: state.md.usStory }
+    story: {
+      title: state.md.usTitle,
+      text: state.md.usStory,
+      fields: state.md.storyFields,
+      acs: state.md.acs
+    }
   };
 }
 
