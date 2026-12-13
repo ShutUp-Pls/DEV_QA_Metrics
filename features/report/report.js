@@ -438,7 +438,12 @@ async function buildPdf(R, {
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, theme: 'grid',
         styles: { fontSize: 9, cellPadding: 2.2 },
-        columnStyles: { 0: { cellWidth: 46, ...labelCell }, 2: { cellWidth: 46, ...labelCell } },
+        columnStyles: {
+          0: { cellWidth: 46, ...labelCell },
+          1: { cellWidth: (W - 16) / 2 - 46 },
+          2: { cellWidth: 46, ...labelCell },
+          3: { cellWidth: (W - 16) / 2 - 46 }
+        },
         body
       });
       y = td.lastAutoTable.finalY + 8;
@@ -447,19 +452,20 @@ async function buildPdf(R, {
     if (showStory) {
       y = pdfHeading(td, 'Historia de usuario', y, 13);
       const heading = storyHeading(story);
-      if (heading) {
-        td.setFont(undefined, 'bold'); td.setFontSize(11); td.setTextColor(30, 58, 138);
-        const tl = td.splitTextToSize(pdfSafe(heading), W - 16);
-        td.text(tl, 8, y + 2); y += tl.length * 5 + 3;
-        td.setFont(undefined, 'normal');
-      }
       const clauses = storyClauses(story).filter(([, v]) => v);
       if (clauses.length) {
+        const titleRow = heading
+          ? [[{
+              content: pdfSafe(heading),
+              colSpan: 2,
+              styles: { fontStyle: 'bold', fontSize: 11, textColor: [30, 58, 138], fillColor: [219, 234, 254] }
+            }]]
+          : [];
         td.autoTable({
           startY: y, margin: SMALL_MARGIN, theme: 'grid',
           styles: { fontSize: 10, cellPadding: 2.6 },
           columnStyles: { 0: { cellWidth: 28, fontStyle: 'bold', fillColor: [239, 246, 255], textColor: [30, 58, 138] } },
-          body: clauses.map(([k, v]) => [k, pdfSafe(v)])
+          body: [...titleRow, ...clauses.map(([k, v]) => [k, pdfSafe(v)])]
         });
       } else {
         td.autoTable({
@@ -473,18 +479,38 @@ async function buildPdf(R, {
 
     if (showCriteria) {
       y = pdfHeading(td, `Criterios de aceptación (${criteria.length})`, y, 13);
+
+      // Anchos: Criterio = ancho de su título; Nombre = el doble; el resto, 1/4 descripción y 3/4 casos.
+      td.setFont(undefined, 'bold'); td.setFontSize(8.5);
+      const wCrit = Math.ceil(td.getTextWidth('Criterio') + 5);
+      const wRest = (W - 16) - wCrit * 3;
+      td.setFont(undefined, 'normal');
+
+      // Una fila por caso de prueba; criterio, nombre y descripción abarcan todas las filas de sus casos.
+      const critRows = [];
+      for (const c of criteria) {
+        const cases = c.cases.length ? c.cases : ['-'];
+        const n = cases.length;
+        critRows.push([
+          { content: pdfSafe(c.label), rowSpan: n, styles: { fontStyle: 'bold' } },
+          { content: pdfSafe(c.name) || '-', rowSpan: n },
+          { content: pdfSafe(c.description) || '-', rowSpan: n },
+          pdfSafe(cases[0])
+        ]);
+        for (let i = 1; i < n; i++) critRows.push([pdfSafe(cases[i])]);
+      }
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, theme: 'grid',
         styles: { fontSize: 8.5, cellPadding: 2, valign: 'top' },
         headStyles: { fillColor: [55, 65, 81] },
-        columnStyles: { 0: { cellWidth: 22, fontStyle: 'bold' }, 1: { cellWidth: 52 }, 3: { cellWidth: 80 } },
+        columnStyles: {
+          0: { cellWidth: wCrit },
+          1: { cellWidth: wCrit * 2 },
+          2: { cellWidth: wRest / 4 },
+          3: { cellWidth: wRest * 3 / 4 }
+        },
         head: [['Criterio', 'Nombre', 'Descripción', 'Casos de prueba']],
-        body: criteria.map(c => [
-          pdfSafe(c.label),
-          pdfSafe(c.name) || '-',
-          pdfSafe(c.description) || '-',
-          pdfSafe(c.cases.join('\n')) || '-'
-        ])
+        body: critRows
       });
       y = td.lastAutoTable.finalY + 8;
     }

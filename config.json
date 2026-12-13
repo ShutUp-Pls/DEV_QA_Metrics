@@ -180,5 +180,24 @@
     "ℹ": "(i)",
     "⤷": "->",
     "↳": "->"
+  },
+  "REPORT_PREFS": {
+    "blocks": [
+      "info",
+      "story",
+      "criteria",
+      "states",
+      "weakest",
+      "duplicates",
+      "descriptions",
+      "commitHistory",
+      "qaObservations",
+      "testHeader",
+      "testError",
+      "testMetrics",
+      "testDocs",
+      "testNote",
+      "testObservations"
+    ]
   }
 }
