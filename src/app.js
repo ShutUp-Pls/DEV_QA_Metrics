@@ -628,7 +628,12 @@ async function guardarObservacionQa({ priority = '', comment = '' } = {}) {
     return false;
   }
 
-  const cleanComment = String(comment || '').replace(/\s*\n\s*/g, ' ').trim();
+  const cleanComment = String(comment || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map(l => l.trim())
+    .filter(Boolean)
+    .join('\n');
   const etiqueta = priority ? prioridadQaInfo(priority).value : '';
   const doc = (state.md.docs[info.id] ||= {});
   const wasSkip = esEtiquetaOmitida(doc.etiqueta);

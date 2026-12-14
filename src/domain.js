@@ -1287,6 +1287,7 @@ export function parseMd(text, filename, { markClean = true } = {}) {
     };
     const field = re => { const m = p.match(re); return m ? m[1].trim() : ''; };
     const plain = s => String(s || '').split('\n').map(l => l.replace(/^•\s*/, '').trim()).filter(Boolean).join(' ');
+    const lines = s => String(s || '').split('\n').map(l => l.replace(/^•\s*/, '').trim()).filter(Boolean).join('\n');
     const nota = parseNotaBlock(p);
 
     state.md.docs[id] = {
@@ -1299,7 +1300,7 @@ export function parseMd(text, filename, { markClean = true } = {}) {
       teardown: extract(DOC_FIELDS.teardown.matchRe),
       ajustes: extract(DOC_FIELDS.ajustes.matchRe),
       etiqueta: plain(extract(DOC_FIELDS.etiqueta.matchRe)),
-      observacion: plain(extract(DOC_FIELDS.observacion.matchRe)),
+      observacion: lines(extract(DOC_FIELDS.observacion.matchRe)),
       etiquetas: extract(DOC_FIELDS.etiquetas.matchRe),
       descripcion: nota.text
     };

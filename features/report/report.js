@@ -42,6 +42,7 @@ const FEATURE_NAME = 'report';
 const CSS_URL = new URL('./report.css', import.meta.url).href;
 const DOWNLOAD_GAP_MS = 150;
 const PREVIEW_MAX_TESTS = 3;
+const OBS_TOP = 5;
 const PREVIEW_DEBOUNCE_MS = 450;
 const PREFS_KEY = 'REPORT_PREFS';
 const controllers = new WeakMap();
@@ -400,7 +401,9 @@ function collectObservations(R, getObservations) {
       out.push({ t, comment: o.comment, info: prioridadQaInfo(o.priority) });
     }
   }
-  return out.sort((a, b) => a.info.rank - b.info.rank || a.t.name.localeCompare(b.t.name));
+  return out
+    .sort((a, b) => a.info.rank - b.info.rank || a.t.name.localeCompare(b.t.name))
+    .slice(0, OBS_TOP);
 }
 
 /** Datos tabulares de evolución global por commit (equivalente tabular del gráfico global). */
@@ -816,7 +819,7 @@ async function buildPdf(R, {
         styles: { fontSize: 8, cellPadding: 2, valign: 'middle' },
         headStyles: { fillColor: [55, 65, 81] },
         columnStyles: { 0: { cellWidth: 56, fontSize: 7.2 }, 1: { cellWidth: 24, halign: 'center' } },
-        head: [tableTitle('Observaciones QA', 3), ['Test', 'Prioridad', 'Comentario']],
+        head: [tableTitle(`Observaciones QA (top ${OBS_TOP})`, 3), ['Test', 'Prioridad', 'Comentario']],
         body: obsList.map(o => [
           o.t.name.replace(/^test_/, ''),
           { content: pdfSafe(o.info.value), fill: o.info.color },
@@ -1135,7 +1138,7 @@ async function buildMarkdown(R, {
   }
   genRec.mark('qaObservations');
   if (obsList.length) {
-    general.push('### Observaciones QA', tbl(
+    general.push(`### Observaciones QA (top ${OBS_TOP})`, tbl(
       ['Test', 'Prioridad', 'Comentario'],
       obsList.map(o => [o.t.name.replace(/^test_/, ''), o.info.value, o.comment])
     ));

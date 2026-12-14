@@ -239,7 +239,7 @@ ARCHIVO: config.json
       "items": [
         "Salud del test = promedio de la salud de sus métricas evaluadas por evolución, sin contar las marcadas como no aplicables.",
         "Salud global = promedio de la salud de todos los tests, excluyendo los tests etiquetados como Omitido por el QA.",
-        "Colores: 100 se marca con un verde especial y 0 con un rojo especial para identificarlos de inmediato; de 99 a 1 la salud se pinta con un degradado continuo de verde a rojo pasando por amarillo en 50, sin etiquetas por intervalos; tests omitidos, sin ejecuciones y métricas no aplicables en gris. La única etiqueta de riesgo es la que el QA asigna a cada test (Crítica, Alta, Media, Baja u Omitido) en el campo Etiqueta QA del .md, junto con su Observación QA; Omitido además añade @pytest.mark.skip al código del test."
+        "Colores: 100 se marca con un verde especial y 0 con un rojo especial para identificarlos de inmediato; de 99 a 1 la salud se pinta con un degradado continuo de verde a rojo pasando por amarillo en 50, sin etiquetas por intervalos; tests omitidos, sin ejecuciones y métricas no aplicables en gris. La única etiqueta de riesgo es la que el QA asigna a cada test (Crítica, Alta, Media, Baja, Sano u Omitido) en el campo Etiqueta QA del .md, junto con su Observación QA; Sano indica que el test está bien y no requiere acción por ahora (no altera su salud), y Omitido además añade @pytest.mark.skip al código del test."
       ]
     },
     {
@@ -307,15 +307,11 @@ ARCHIVO: config.json
       "duplicates",
       "commitHistory",
       "qaObservations",
-      "heatmap",
-      "methodology",
       "testHeader",
       "testError",
       "testMetrics",
       "testDocs",
       "testObservations",
-      "testCode",
-      "testHistory",
       "testCharts"
     ],
     "order": [
@@ -8593,6 +8589,7 @@ button.sh-line-ind.is-clickable:focus-visible { outline: 2px solid var(--_sh-pri
 .sh-box.pass, .sh-box.info { background: var(--_sh-pass-bg); color: var(--_sh-pass-col); border-left: 4px solid var(--_sh-pass-bar); }
 .sh-box.fail, .sh-box.danger { background: var(--_sh-fail-bg); color: var(--_sh-fail-col); border-left: 4px solid var(--_sh-fail-bar); }
 .sh-box.skip, .sh-box.warn { background: var(--_sh-skip-bg); color: var(--_sh-skip-col); border-left: 4px solid var(--_sh-skip-bar); }
+.sh-box.ok { background: var(--_sh-ok-bg); color: var(--_sh-ok-col); border-left: 4px solid var(--_sh-ok-bd); }
 .sh-box.empty { background: var(--_sh-empty-bg); color: var(--_sh-mut); border: 1px dashed var(--_sh-empty-bd); font-style: italic; }
 
 .sh-err {
