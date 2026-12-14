@@ -145,7 +145,7 @@ export class QaAdmin extends HTMLElement {
 
     sections.push(this._section(
       'Piso de ruido por métrica',
-      'Variaciones menores al piso no penalizan ni activan un mínimo especial. Las métricas de conteo no tienen piso.',
+      'Tope máximo de la tolerancia de ruido, que se estima desde el historial (2σ de los saltos entre commits exitosos consecutivos). Las subidas sostenidas penalizan aunque sean menores al piso. Las métricas de conteo no tienen piso.',
       piso.length
         ? piso.map(c => this._row({ name: label(c), desc: c, control: this._num(`PISO:${c}`, `Piso de ${label(c)}`), kind: 'config' }))
         : [this._row({ name: 'Sin pisos definidos', desc: 'PISO está vacío en config.json.' })]

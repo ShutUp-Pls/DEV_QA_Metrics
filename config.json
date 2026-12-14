@@ -105,7 +105,7 @@
         "Tres puntos determinan la puntuación: el mínimo histórico exitoso, el máximo histórico exitoso y la referencia seleccionada por el usuario (mediana por defecto, o promedio).",
         "Objetivo de 100 puntos: por defecto es la referencia (mediana o promedio). Sin embargo, si en algún momento posterior a haber alcanzado o superado esa referencia la métrica logró disminuir por debajo de ella sin fallar (superando el piso de ruido), ese mínimo especial pasa a ser el objetivo de 100 puntos.",
         "La puntuación se calcula de forma lineal entre el objetivo (100 puntos) y el máximo histórico exitoso (0 puntos): cuanto más cerca del objetivo, más cerca de 100; cuanto más cerca del máximo, más cerca de 0.",
-        "Piso de ruido (constante PISO): las variaciones menores al piso de cada métrica no penalizan respecto al objetivo ni activan un mínimo especial por fluctuaciones menores. Las métricas de conteo no tienen piso."
+        "Tolerancia de ruido: se estima por métrica desde su propio historial (2σ, con σ obtenida de la mediana de los saltos entre commits exitosos consecutivos), de modo que las subidas escalonadas y sostenidas sí penalizan. Las variaciones menores a la tolerancia no penalizan respecto al objetivo ni activan un mínimo especial. La constante PISO es solo el tope máximo de esa tolerancia (con menos de 3 commits exitosos se usa el PISO). Las métricas de conteo no tienen tolerancia."
       ]
     },
     {

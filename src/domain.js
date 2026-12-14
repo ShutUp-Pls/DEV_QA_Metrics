@@ -71,6 +71,22 @@ const minVal = a => (a?.length ? Math.min(...a) : 0);
 const isTimeMetric = c => /^(?:duracion|tiempo)_|_s$/i.test(String(c || ''));
 const normRefMode = m => (m === 'promedio' ? 'promedio' : 'mediana');
 
+const NOISE_K = 2;
+
+/**
+ * Tolerancia de ruido estimada desde la propia serie: k·σ, con σ obtenida de la mediana de los
+ * saltos absolutos entre commits exitosos consecutivos (robusta frente a escalones sostenidos,
+ * que son pocos saltos grandes). El PISO de config.json actúa solo como tope máximo.
+ */
+function toleranciaRuido(passVals, col) {
+  const cap = piso(col);
+  if (!(cap > 0)) return 0;
+  if (passVals.length < 3) return cap;
+  const diffs = passVals.slice(1).map((y, k) => Math.abs(y - passVals[k]));
+  const sigma = median(diffs) / (0.6745 * Math.SQRT2);
+  return Math.min(cap, NOISE_K * sigma);
+}
+
 /** Puntaje lineal de una métrica absoluta: 100 con `okLim` o menos, 0 con `riskLim` o más. */
 const absScore = (v, okLim, riskLim) => {
   if (v == null || !Number.isFinite(v)) return 0;
@@ -127,7 +143,7 @@ function scoreMetric(vals, col, ok, refMode = state.ui.refMode) {
   const mode = normRefMode(refMode);
   const v = vals.at(-1);
   const passVals = ok ? vals.filter((_, k) => ok[k]) : vals;
-  const fl = piso(col);
+  const fl = toleranciaRuido(passVals, col);
 
   if (!passVals.length) {
     return {
@@ -146,6 +162,7 @@ function scoreMetric(vals, col, ok, refMode = state.ui.refMode) {
       ref: mode,
       vals,
       band: { min: 0, max: 0 },
+      noise: null,
       abs: false,
       custom: null,
       isCustom: false,
@@ -206,6 +223,7 @@ function scoreMetric(vals, col, ok, refMode = state.ui.refMode) {
     ref: targetKind,
     vals,
     band: { min: target, max: hMax },
+    noise: fl,
     abs: false,
     custom: null,
     isCustom: false,
@@ -751,7 +769,7 @@ function aplicarAjusteSobreMetrica(m, col, ov) {
     return;
   }
 
-  const fl = piso(col);
+  const fl = m.noise ?? piso(col);
   let score;
   if (target === null || hMax === null) {
     score = 0;
