@@ -81,7 +81,7 @@ const NOISE_K = 2;
 function toleranciaRuido(passVals, col) {
   const cap = piso(col);
   if (!(cap > 0)) return 0;
-  if (passVals.length < 3) return cap;
+  if (isTimeMetric(col) || passVals.length < 3) return cap;
   const diffs = passVals.slice(1).map((y, k) => Math.abs(y - passVals[k]));
   const sigma = median(diffs) / (0.6745 * Math.SQRT2);
   return Math.min(cap, NOISE_K * sigma);
@@ -183,7 +183,8 @@ function scoreMetric(vals, col, ok, refMode = state.ui.refMode) {
   // Detectar si hubo disminución real por debajo de la referencia tras haberla alcanzado
   let reachedRef = false;
   let minEspecial = null;
-  for (const y of passVals) {
+  // Las métricas de tiempo son volátiles: su objetivo es siempre la referencia, sin mínimo especial
+  for (const y of (isTimeMetric(col) ? [] : passVals)) {
     if (y >= refVal) {
       reachedRef = true;
     } else if (reachedRef && (refVal - y) > fl) {
