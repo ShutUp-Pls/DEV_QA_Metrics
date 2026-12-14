@@ -350,7 +350,8 @@ export const QA_PRIORIDADES = Object.freeze([
   Object.freeze({ value: 'Alta', rank: 1, tone: 'warn', color: [254, 215, 170] }),
   Object.freeze({ value: 'Media', rank: 2, tone: 'info', color: [219, 234, 254] }),
   Object.freeze({ value: 'Baja', rank: 3, tone: 'neutral', color: [229, 231, 235] }),
-  Object.freeze({ value: QA_ETIQUETA_OMITIDO, rank: 4, tone: 'neutral', color: [209, 213, 219] })
+  Object.freeze({ value: 'Sano', rank: 4, tone: 'ok', color: [187, 247, 208] }),
+  Object.freeze({ value: QA_ETIQUETA_OMITIDO, rank: 5, tone: 'neutral', color: [209, 213, 219] })
 ]);
 
 const normObsKey = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();

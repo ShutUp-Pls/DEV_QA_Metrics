@@ -157,6 +157,7 @@ button.sh-line-ind.is-clickable:focus-visible { outline: 2px solid var(--_sh-pri
 .sh-box.pass, .sh-box.info { background: var(--_sh-pass-bg); color: var(--_sh-pass-col); border-left: 4px solid var(--_sh-pass-bar); }
 .sh-box.fail, .sh-box.danger { background: var(--_sh-fail-bg); color: var(--_sh-fail-col); border-left: 4px solid var(--_sh-fail-bar); }
 .sh-box.skip, .sh-box.warn { background: var(--_sh-skip-bg); color: var(--_sh-skip-col); border-left: 4px solid var(--_sh-skip-bar); }
+.sh-box.ok { background: var(--_sh-ok-bg); color: var(--_sh-ok-col); border-left: 4px solid var(--_sh-ok-bd); }
 .sh-box.empty { background: var(--_sh-empty-bg); color: var(--_sh-mut); border: 1px dashed var(--_sh-empty-bd); font-style: italic; }
 
 .sh-err {

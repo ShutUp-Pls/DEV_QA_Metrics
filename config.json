@@ -121,7 +121,7 @@
       "items": [
         "Salud del test = promedio de la salud de sus métricas evaluadas por evolución, sin contar las marcadas como no aplicables.",
         "Salud global = promedio de la salud de todos los tests, excluyendo los tests etiquetados como Omitido por el QA.",
-        "Colores: 100 se marca con un verde especial y 0 con un rojo especial para identificarlos de inmediato; de 99 a 1 la salud se pinta con un degradado continuo de verde a rojo pasando por amarillo en 50, sin etiquetas por intervalos; tests omitidos, sin ejecuciones y métricas no aplicables en gris. La única etiqueta de riesgo es la que el QA asigna a cada test (Crítica, Alta, Media, Baja u Omitido) en el campo Etiqueta QA del .md, junto con su Observación QA; Omitido además añade @pytest.mark.skip al código del test."
+        "Colores: 100 se marca con un verde especial y 0 con un rojo especial para identificarlos de inmediato; de 99 a 1 la salud se pinta con un degradado continuo de verde a rojo pasando por amarillo en 50, sin etiquetas por intervalos; tests omitidos, sin ejecuciones y métricas no aplicables en gris. La única etiqueta de riesgo es la que el QA asigna a cada test (Crítica, Alta, Media, Baja, Sano u Omitido) en el campo Etiqueta QA del .md, junto con su Observación QA; Sano indica que el test está bien y no requiere acción por ahora (no altera su salud), y Omitido además añade @pytest.mark.skip al código del test."
       ]
     },
     {
