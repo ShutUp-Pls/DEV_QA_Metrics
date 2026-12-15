@@ -188,6 +188,7 @@
       "weakest",
       "duplicates",
       "qaObservations",
+      "heatmap",
       "testHeader",
       "testError",
       "testMetrics",
@@ -200,12 +201,12 @@
       "story",
       "criteria",
       "states",
+      "heatmap",
       "weakest",
       "duplicates",
       "qaObservations",
       "commitHistory",
       "globalCharts",
-      "heatmap",
       "methodology",
       "testHeader",
       "testMetrics",
@@ -217,7 +218,8 @@
       "testHistory"
     ],
     "inline": [
-      "testMetrics"
+      "testMetrics",
+      "duplicates"
     ]
   }
 }
