@@ -9,6 +9,7 @@ import {
   getProjectRouteActiveCsv,
   getProjectRouteActivePy,
   getProjectRouteActiveStory,
+  getProjectRoutePairs,
   getProjectRouteCommits,
   getProjectRouteGitBranch
 } from '../interactions.js';
@@ -19,6 +20,7 @@ import {
   setThemeAttr,
   setElementVisible,
   createChecklist,
+  createSelector,
   showToast,
   copiarAlPortapapeles
 } from '../../components/index.js';
@@ -73,6 +75,8 @@ export class QaRunner extends HTMLElement {
     this._serverAvailable = false;
     this._recoverAvailable = false;
     this._running = false;
+    this._phase = 'idle';           // 'idle' | 'running' | 'done' | 'error'
+    this._lastExitCode = null;
     this._eventSource = null;
     this._consolePinned = true;
     this._configLoaded = false;
@@ -105,18 +109,31 @@ export class QaRunner extends HTMLElement {
         <div class="rn-title-wrap">
           <span data-ref="serverDot" class="rn-dot warn"></span>
           <b>Ejecutar pytest_history_oev.sh</b>
-          <qa-badge data-ref="modeBadge" pill bordered size="sm" tone="info">Modo general (Resumen)</qa-badge>
           <qa-badge data-ref="serverBadge" class="rn-server-badge" pill bordered size="sm" tone="neutral">Comprobando servidor...</qa-badge>
         </div>
         <div class="rn-row">
           <qa-button data-ref="btnRecover" size="xs" disabled title="Restaurar rama original y stash si una ejecución previa se interrumpió bruscamente">🛠️ Recuperar repo</qa-button>
-          <qa-button data-ref="btnClose" variant="ghost" size="xs" title="Ocultar consola">✕ Cerrar</qa-button>
         </div>
       </div>
 
+      <div class="rn-story" part="story">
+        <span class="rn-story-lbl">Historia</span>
+        <qa-selector
+          class="rn-story-selector"
+          data-ref="storySelector"
+          size="xs"
+          full-width
+          hide-delete
+          empty-label="— Sin historias detectadas —"
+          prev-title="Historia anterior"
+          next-title="Historia siguiente"
+          aria-label="Historia de usuario cuyos tests ejecuta la consola"
+        ></qa-selector>
+      </div>
+
       <div class="rn-steps" part="steps">
-        <div data-ref="stepTests" class="rn-step">
-          <div data-ref="stepTestsLbl" class="rn-step-lbl">1 · ¿Qué tests ejecutar?</div>
+        <div class="rn-step">
+          <div class="rn-step-lbl">1 · ¿Qué tests de la historia ejecutar?</div>
           <qa-checklist
             data-ref="testsChecklist"
             part="tests-checklist"
@@ -126,8 +143,8 @@ export class QaRunner extends HTMLElement {
           ></qa-checklist>
         </div>
 
-        <div data-ref="stepCommits" class="rn-step">
-          <div data-ref="stepCommitsLbl" class="rn-step-lbl">2 · ¿En qué commits?</div>
+        <div class="rn-step">
+          <div class="rn-step-lbl">2 · ¿En qué commits?</div>
           <qa-checklist
             data-ref="commitsChecklist"
             part="commits-checklist"
@@ -151,7 +168,7 @@ export class QaRunner extends HTMLElement {
 
       <div data-ref="advBox" class="rn-adv hidden" part="advanced">
         <div class="rn-adv-grid">
-          <div data-ref="advUsWrap" class="rn-adv-item">
+          <div class="rn-adv-item">
             <label class="rn-chk-label"><input type="checkbox" data-ref="useUs" checked> Marker historia (<code>--us</code>)</label>
             <input type="text" data-ref="usInput">
           </div>
@@ -220,15 +237,8 @@ export class QaRunner extends HTMLElement {
 
     const q = ref => panel.querySelector(`[data-ref="${ref}"]`);
     this._serverDot = q('serverDot');
-    this._modeBadge = q('modeBadge');
     this._serverBadge = q('serverBadge');
     this._btnRecover = q('btnRecover');
-    this._btnClose = q('btnClose');
-
-    this._stepTests = q('stepTests');
-    this._stepTestsLbl = q('stepTestsLbl');
-    this._stepCommits = q('stepCommits');
-    this._stepCommitsLbl = q('stepCommitsLbl');
 
     this._testsChecklist = createChecklist(q('testsChecklist'), {
       theme: this.theme,
@@ -239,7 +249,7 @@ export class QaRunner extends HTMLElement {
         this._initializedTests = true;
         this._selectedTests = new Set(selected);
         this._syncTestChecklistMeta();
-        this._renderCommandPreview();
+        this._refreshMissingCommits();
       },
       onAction: ({ actionId }) => {
         const tests = this._context?.tests || [];
@@ -256,7 +266,7 @@ export class QaRunner extends HTMLElement {
           actions: this._getTestActions(),
           summary: this._getTestSummary()
         });
-        this._renderCommandPreview();
+        this._refreshMissingCommits();
       }
     });
 
@@ -290,11 +300,21 @@ export class QaRunner extends HTMLElement {
       }
     });
 
+    // Mismo selector que «Proyecto y rutas»: elegir aquí cambia la historia activa de la app
+    this._storySelector = createSelector(q('storySelector'), {
+      theme: this.theme,
+      onChange: ({ value }) => {
+        if (!value || value === getProjectRouteActiveStory()?.key) return;
+        // Se vacía antes para que volver a pedir la misma historia también dispare la interacción
+        this._publishState({ storyKey: '' });
+        this._publishState({ storyKey: value });
+      }
+    });
+
     this._execs = q('execs');
     this._autoRefresh = q('autoRefresh');
     this._btnToggleAdv = q('btnToggleAdv');
     this._advBox = q('advBox');
-    this._advUsWrap = q('advUsWrap');
     this._useUs = q('useUs');
     this._usInput = q('usInput');
     this._advCsvWrap = q('advCsvWrap');
@@ -316,9 +336,7 @@ export class QaRunner extends HTMLElement {
     this._statusTxt = q('statusTxt');
     this._btnPin = q('btnPin');
 
-    this._panelButtons = [
-      this._btnRecover, this._btnClose, this._btnToggleAdv
-    ];
+    this._panelButtons = [this._btnRecover, this._btnToggleAdv];
     this._termButtons = [
       this._btnCopyCmd, this._btnRun, this._btnStop, this._btnClear, this._btnPin
     ];
@@ -442,6 +460,7 @@ export class QaRunner extends HTMLElement {
       this._branch.value = nextBranch;
     }
 
+    this._syncStorySelector();
     this._syncRouteInputs();
     this._syncCommitSelectionOnContext({ resetPairDefaults: repoChanged });
     this._renderCommitPicker();
@@ -460,8 +479,8 @@ export class QaRunner extends HTMLElement {
       this._usInput.value = this._context?.usHint || '';
     }
 
+    this._syncStorySelector();
     this._syncRouteInputs();
-    this._applyModeUI();
     this._renderTestPicker();
     this._renderCommitPicker();
     this._renderCommandPreview();
@@ -479,6 +498,12 @@ export class QaRunner extends HTMLElement {
     this._consoleOutput.textContent = '';
     this._scrollConsoleToBottom();
     this._statusTxt.textContent = 'Consola limpiada';
+    if (!this._running) this._setPhase('idle');
+  }
+
+  /** Estado de la última ejecución: { phase: 'idle'|'running'|'done'|'error', exitCode }. */
+  getPhase() {
+    return { phase: this._phase, exitCode: this._lastExitCode };
   }
 
   async checkServer() {
@@ -497,6 +522,7 @@ export class QaRunner extends HTMLElement {
       }
 
       this._setRunning(Boolean(data.running));
+      if (data.running) this._setPhase('running');
       this._publishState({
         serverAvailable: this._serverAvailable,
         recoverAvailable: this._recoverAvailable,
@@ -522,7 +548,6 @@ export class QaRunner extends HTMLElement {
       return;
     }
 
-    const detail = this._isDetailMode();
     const payload = this._buildPayload();
 
     if (!payload.repo) {
@@ -530,16 +555,7 @@ export class QaRunner extends HTMLElement {
       return;
     }
 
-    if (detail) {
-      if (!payload.tests) {
-        showToast('No hay ningún test seleccionado en Análisis detallado.', 'warn');
-        return;
-      }
-      if (!payload.csv) {
-        showToast('No se detectó el CSV activo de la historia.', 'warn');
-        return;
-      }
-    } else if (this._testMode === 'selected' && !payload.tests) {
+    if (this._testMode === 'selected' && !payload.tests) {
       showToast('Selecciona al menos un test para ejecutar.', 'warn');
       return;
     }
@@ -555,6 +571,7 @@ export class QaRunner extends HTMLElement {
     this._scrollConsoleToBottom();
     this._statusTxt.textContent = 'Ejecutando pytest_history_oev.sh...';
     this._setRunning(true);
+    this._setPhase('running');
     this._emit('runner-start', { kind: 'run', command: cmd, payload });
 
     try {
@@ -572,6 +589,7 @@ export class QaRunner extends HTMLElement {
       this._appendConsole(`[ERROR] ${e.message}`);
       this._statusTxt.textContent = `Error: ${e.message}`;
       this._publishState({ status: 'error' });
+      this._setPhase('error');
       this._emit('runner-error', { kind: 'run', error: e.message });
       showToast('Error al iniciar script: ' + e.message, 'err');
     }
@@ -603,6 +621,7 @@ export class QaRunner extends HTMLElement {
     this._scrollConsoleToBottom();
     this._statusTxt.textContent = 'Ejecutando recover_pytest_history.sh...';
     this._setRunning(true);
+    this._setPhase('running');
     this._emit('runner-start', { kind: 'recover', command: cmd, payload });
 
     try {
@@ -620,6 +639,7 @@ export class QaRunner extends HTMLElement {
       this._appendConsole(`[ERROR] ${e.message}`);
       this._statusTxt.textContent = `Error: ${e.message}`;
       this._publishState({ status: 'error' });
+      this._setPhase('error');
       this._emit('runner-error', { kind: 'recover', error: e.message });
       showToast('Error al recuperar repo: ' + e.message, 'err');
     }
@@ -680,8 +700,15 @@ export class QaRunner extends HTMLElement {
 
   /* ── Internos: helpers de contexto y selectores ── */
 
-  _isDetailMode() {
-    return this._context?.tab === 'detalle';
+  /** Refleja en el selector de la consola las historias y la activa de `projectRoute`. */
+  _syncStorySelector() {
+    const pairs = getProjectRoutePairs();
+    const active = getProjectRouteActiveStory();
+    this._storySelector?.setState({
+      options: pairs.map(s => ({ value: s.key, label: s.label, title: s.label })),
+      value: active?.key || '',
+      disabled: this.disabled || this._running || !pairs.length
+    });
   }
 
   _resolveCommits() {
@@ -722,26 +749,35 @@ export class QaRunner extends HTMLElement {
     if (this._pyInput) this._pyInput.value = this._resolvePyPath();
   }
 
+  /**
+   * Commits de la rama sin registro en el CSV. Con tests concretos seleccionados,
+   * un commit falta si alguno de esos tests no tiene fila en él.
+   */
   _getMissingCommitHashes() {
     const commits = this._resolveCommits();
     if (!commits.length) return [];
-    const present = this._isDetailMode()
-      ? (this._context?.test?.presentHashes || [])
-      : (this._context?.csvCommitHashes || []);
-    if (!present.length) return commits.map(c => c.hash);
-    return commits
+    const missingFrom = present => commits
       .filter(c => !present.some(h => hashMatches(c.hash, h)))
       .map(c => c.hash);
+
+    if (this._testMode === 'selected' && this._selectedTests.size) {
+      const missing = new Set();
+      for (const t of this._context?.tests || []) {
+        if (!this._selectedTests.has(t.name)) continue;
+        for (const h of missingFrom(t.presentHashes || [])) missing.add(h);
+      }
+      return commits.filter(c => missing.has(c.hash)).map(c => c.hash);
+    }
+    return missingFrom(this._context?.csvCommitHashes || []);
   }
 
-  _applyModeUI() {
-    const detail = this._isDetailMode();
-    this._modeBadge.textContent = detail ? 'Modo test actual (Detallado)' : 'Modo general (Resumen)';
-    this._modeBadge.tone = detail ? 'neutral' : 'info';
-
-    this._stepTests.classList.toggle('hidden', detail);
-    this._stepCommitsLbl.textContent = detail ? 'Selección de commits' : '2 · ¿En qué commits?';
-    this._advUsWrap.classList.toggle('hidden', detail);
+  /** Re-evalúa los commits faltantes tras cambiar la selección de tests. */
+  _refreshMissingCommits() {
+    if (this._commitMode === 'missing') {
+      this._selectedCommits = new Set(this._getMissingCommitHashes());
+    }
+    this._renderCommitPicker();
+    this._renderCommandPreview();
   }
 
   _syncTestSelectionOnContext({ resetPairDefaults = false } = {}) {
@@ -890,14 +926,11 @@ export class QaRunner extends HTMLElement {
 
   _getCommitSummary() {
     const commits = this._resolveCommits();
-    const detail = this._isDetailMode();
     const lastHash = this._getLastCommitHash();
     const missingCount = this._getMissingCommitHashes().length;
 
     if (this._commitMode === 'all') {
-      return detail
-        ? `Todos los commits de la rama (${commits.length}) · solo este test (--reemplazar y --estricto)`
-        : `Todos los commits de la rama (${commits.length}, --reemplazar)`;
+      return `Todos los commits de la rama (${commits.length}, --reemplazar)`;
     }
     if (this._commitMode === 'missing') {
       return missingCount > 0
@@ -967,27 +1000,20 @@ export class QaRunner extends HTMLElement {
   /* ── Internos: parámetros y comando CLI ── */
 
   _buildPayload() {
-    const detail = this._isDetailMode();
-    const t = this._context?.test || null;
     const csv = this._resolveCsvPath();
     const py = this._resolvePyPath();
+    const specific = this._testMode === 'selected';
 
     let tests = '';
-    let us = '';
-
-    if (detail) {
-      tests = t?.name || '';
-      // Con el .py basta para ubicar el test; -m descartaría los que no llevan marcador
-      us = py ? '' : (this._context?.usHint || '');
-    } else {
-      if (this._testMode === 'selected') {
-        const orderedTests = (this._context?.tests || [])
-          .filter(item => this._selectedTests.has(item.name))
-          .map(item => item.name);
-        tests = orderedTests.join(',');
-      }
-      us = this._useUs.checked ? this._usInput.value.trim() : '';
+    if (specific) {
+      tests = (this._context?.tests || [])
+        .filter(item => this._selectedTests.has(item.name))
+        .map(item => item.name)
+        .join(',');
     }
+    // Con tests concretos y el .py de la historia basta para ubicarlos; -m descartaría
+    // los que no llevan marcador
+    const us = (this._useUs.checked && !(specific && py)) ? this._usInput.value.trim() : '';
 
     let commits = '';
     if (this._commitMode === 'selected') {
@@ -997,16 +1023,17 @@ export class QaRunner extends HTMLElement {
       commits = orderedCommits.join(',');
     }
 
-    const strictTest = detail ? (t?.name || '') : '';
+    // Tests concretos: solo se tocan sus filas (--estricto), nunca las de otros tests
+    const strict = Boolean(tests);
     const replace = this._commitMode === 'all'
-      || (this._commitMode === 'selected' && !detail && this._testMode === 'all');
+      || (this._commitMode === 'selected' && !specific);
 
     return {
       us,
       csv,
       py,
       tests,
-      strictTest,
+      strict,
       commits,
       replace,
       execs: Math.max(1, parseInt(this._execs.value, 10) || 7),
@@ -1056,7 +1083,7 @@ export class QaRunner extends HTMLElement {
     if (p.py) parts.push('--py', shellQuote(p.py));
     if (p.commits) parts.push('--commit', shellQuote(p.commits));
     if (p.tests) parts.push('--test', shellQuote(p.tests));
-    if (p.strictTest) parts.push('--estricto');
+    if (p.strict) parts.push('--estricto');
     if (p.replace) parts.push('--reemplazar');
     if (p.extra) parts.push('--', p.extra);
 
@@ -1098,6 +1125,7 @@ export class QaRunner extends HTMLElement {
     this._btnStop.disabled = disabled || !running;
 
     this._btnRecover.disabled = disabled || running || !this._recoverAvailable || !hasRepo;
+    this._syncStorySelector();
     this._btnRecover.title = hasRepo
       ? 'Restaurar rama original y stash si una ejecución previa se interrumpió bruscamente'
       : 'Conecta primero una ruta local del proyecto para recuperar el repositorio';
@@ -1152,6 +1180,7 @@ export class QaRunner extends HTMLElement {
       this._setServerVisual('ok', 'Servidor listo');
 
       const ok = rc === 0;
+      this._setPhase(ok ? 'done' : 'error', rc);
       if (ok) {
         this._appendConsole('\n[✔ Ejecución finalizada con éxito (exit 0)]');
         this._statusTxt.textContent = 'Finalizado correctamente (exit 0)';
@@ -1177,6 +1206,7 @@ export class QaRunner extends HTMLElement {
         this._setServerVisual('warn', 'Conexión perdida');
         this._statusTxt.textContent = 'Se perdió la conexión con el servidor.';
         this._publishState({ status: 'offline' });
+        this._setPhase('error');
       }
     };
   }
@@ -1190,6 +1220,13 @@ export class QaRunner extends HTMLElement {
     } finally {
       this._reflecting = false;
     }
+  }
+
+  _setPhase(phase, exitCode = null) {
+    if (phase === this._phase && exitCode === this._lastExitCode) return;
+    this._phase = phase;
+    this._lastExitCode = exitCode;
+    this._emit('runner-phase', { phase, exitCode });
   }
 
   _publishState(patch) {
@@ -1211,14 +1248,13 @@ export class QaRunner extends HTMLElement {
     for (const btn of this._panelButtons) btn.theme = t;
     const termTheme = t === 'default' ? 'default' : 'dark';
     for (const btn of this._termButtons) btn.theme = termTheme;
-    if (this._modeBadge) this._modeBadge.theme = t;
+    if (this._storySelector) this._storySelector.theme = t;
     if (this._serverBadge) this._serverBadge.theme = t;
     if (this._testsChecklist) this._testsChecklist.theme = t;
     if (this._commitsChecklist) this._commitsChecklist.theme = t;
   }
 
   _bindEvents() {
-    this._btnClose.addEventListener('click', () => this.setOpen(false));
     this._btnRecover.addEventListener('click', () => this.recover());
 
     this._btnToggleAdv.addEventListener('click', () => {
@@ -1276,14 +1312,16 @@ export function createRunner(target = null, {
   onRunStart = null,
   onRunDone = null,
   onRunError = null,
-  onToggle = null
+  onToggle = null,
+  onPhase = null
 } = {}) {
   const el = setupFactory(target, TAG_NAME, {
     'runner-success': onRunSuccess ? e => onRunSuccess(e.detail) : null,
     'runner-start': onRunStart ? e => onRunStart(e.detail) : null,
     'runner-done': onRunDone ? e => onRunDone(e.detail) : null,
     'runner-error': onRunError ? e => onRunError(e.detail) : null,
-    'runner-toggle': onToggle ? e => onToggle(e.detail) : null
+    'runner-toggle': onToggle ? e => onToggle(e.detail) : null,
+    'runner-phase': onPhase ? e => onPhase(e.detail) : null
   }, controllers);
   if (!el) return null;
 

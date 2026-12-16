@@ -10,7 +10,7 @@ import {
   asegurarIntegridadMd, detectarEliminacionesEnMd, restaurarEliminacionesCanceladasEnMd, limpiarSubitemsHuerfanosEnMd
 } from './domain.js';
 import {
-  render, showTab, onTabShow, initDetailTabs, resetDetalleUiState,
+  render, showTab, initDetailTabs, resetDetalleUiState,
   refrescarListaTests, seleccionarTest, drawGlobalCharts,
   destroyAllCharts, openAddTestDialog, openCreateStoryDialog,
   sincronizarVistaDesdeMd, guardarMdActualizado, notificarMdGuardado,
@@ -61,8 +61,23 @@ let runnerCtrl = null;
 let refModeSwitch = null;
 let adminCtrl = null;
 
+const RUNNER_TAB_INDICATOR = {
+  idle: ['idle', 'Consola sin ejecuciones'],
+  running: ['run', 'Ejecución en curso'],
+  done: ['ok', 'Última ejecución terminada'],
+  error: ['err', 'Última ejecución terminada con error']
+};
+
+/** Indicador de la pestaña de la consola: nada ejecutado, en curso o terminado. */
+function syncRunnerTabIndicator({ phase = 'idle', exitCode = null } = {}) {
+  const [tone, title] = RUNNER_TAB_INDICATOR[phase] || RUNNER_TAB_INDICATOR.idle;
+  const detail = (phase === 'error' && exitCode != null) ? ` (código ${exitCode})` : '';
+  topTabsCtrl?.setTabIndicator('consola', tone, title + detail);
+}
+
+/** Muestra la fila de selección de tests, salud y referencia (dentro de Proyecto y rutas). */
 function setTopTestsTabEnabled(enabled) {
-  topTabsCtrl?.setTabDisabled('tests', !enabled, { fallback: true, silent: true });
+  $('panelTestControls')?.classList.toggle('hidden', !enabled);
   for (const id of ['btnPdf', 'btnMd']) {
     const btn = $(id);
     if (btn) btn.disabled = !enabled;
@@ -1326,6 +1341,7 @@ function bindEvents() {
   });
   topTabsCtrl.addEventListener('tab-change', ({ detail }) => {
     if (detail.value === 'admin') adminCtrl?.refresh();
+    if (detail.value === 'consola') runnerCtrl?.setOpen(true, { silent: true });
   });
   initDetailTabs();
 
@@ -1366,23 +1382,13 @@ function bindEvents() {
     }
   });
 
-  // Feature: consola de ejecución (<qa-runner>)
-  const syncToggleRunnerBtn = open => {
-    const btn = $('btnToggleRunner');
-    if (!btn) return;
-    btn.setAttribute('aria-expanded', String(Boolean(open)));
-    btn.textContent = open ? '⚡ Consola pytest ▴' : '⚡ Consola pytest ▾';
-  };
-
+  // Feature: consola de ejecución (<qa-runner>), pestaña propia ligada a la historia activa
   runnerCtrl = createRunner('runnerConsole', {
     theme: 'light',
     onRunSuccess: () => actualizarDatosSinReiniciar(),
-    onToggle: ({ open }) => syncToggleRunnerBtn(open)
+    onPhase: detail => syncRunnerTabIndicator(detail)
   });
-
-  $('btnToggleRunner')?.addEventListener('click', () => {
-    runnerCtrl?.toggle();
-  });
+  syncRunnerTabIndicator(runnerCtrl?.getPhase());
 
   // Feature: espacio de trabajo del test (<qa-workspace>: ficha + editor .md + editor .py)
   initWorkspace({
@@ -1452,7 +1458,6 @@ function bindEvents() {
     onChange: async ({ value }) => {
       flushWorkspaceMdSync();
       await seleccionarTest(value);
-      syncRunner(false);
     },
     onAdd: () => {
       if (!state.pairs.activeKey) return;
@@ -1495,28 +1500,25 @@ function describirTests(R = state.report.data) {
 }
 
 /**
- * Datos de dominio que la aplicación entrega a la feature runner.
- * La ruta del repositorio (`repo`) se sincroniza automáticamente mediante la
- * interacción `projectRoute:syncRepo->runner` en `features/interactions.js`.
+ * Datos de dominio de la historia activa que la aplicación entrega a la feature runner.
+ * No depende del test elegido en el selector de tests: la consola elige sus propios tests.
+ * Las rutas (`repo`, .csv, .py), la rama y los commits se sincronizan con la historia
+ * activa mediante la interacción `projectRoute:syncContext->runner` en `features/interactions.js`.
  */
 function runnerContext() {
   const R = state.report.data;
-  const t = state.ui.testIdx >= 0 ? (R?.tests?.[state.ui.testIdx] || null) : null;
   const pair = state.pairs.map.get(state.pairs.activeKey);
   const csvCommitHashes = R?.commits?.map(c => c.hash) || [];
-  const presentHashes = (t && R?.commits)
-    ? t.xs.map(i => R.commits[i]?.hash).filter(Boolean)
-    : [];
-
-  const tests = describirTests(R);
+  const tests = describirTests(R).map((desc, i) => ({
+    ...desc,
+    presentHashes: R.tests[i].xs.map(x => R.commits[x]?.hash).filter(Boolean)
+  }));
 
   return {
-    tab: (state.ui.tab === 'detalle' && t) ? 'detalle' : 'resumen',
-    test: t ? { name: t.name, presentHashes } : null,
     tests,
     commits: R?.commits?.map(c => ({ hash: c.hash, fecha: c.fecha })) || [],
     csvCommitHashes,
-    usHint: inferUsMarker(t),
+    usHint: inferUsMarker(),
     pairLabel: pair?.label || ''
   };
 }
@@ -1569,8 +1571,6 @@ function reportContext() {
 
 async function initApp() {
   bindEvents();
-  onTabShow('resumen', () => syncRunner(false));
-  onTabShow('detalle', () => syncRunner(false));
 
   const cfgRes = await loadConfig();
   state.ui.refMode = CFG.REF_MODE;
@@ -1578,6 +1578,7 @@ async function initApp() {
 
   await runnerCtrl?.ready();
   syncRunner(false);
+  runnerCtrl?.checkServer();
 
   if (!cfgRes.ok) {
     $('err').textContent = 'No se pudo cargar config.json (ejecuta la app desde un servidor local como http://localhost).';

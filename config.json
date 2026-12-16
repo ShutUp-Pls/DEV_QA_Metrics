@@ -183,18 +183,11 @@
     "blocks": [
       "info",
       "story",
-      "criteria",
       "states",
-      "weakest",
-      "duplicates",
       "qaObservations",
-      "heatmap",
       "testHeader",
       "testError",
-      "testMetrics",
-      "testDocs",
-      "testObservations",
-      "testCharts"
+      "testObservations"
     ],
     "order": [
       "info",

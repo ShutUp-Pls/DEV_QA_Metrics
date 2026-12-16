@@ -703,8 +703,11 @@ function computeMetaAffinity(metaA, metaB, sameFolder = false) {
   const numStoryMatches = setIntersectionCount(metaA.storyNums, metaB.storyNums);
   const acMatches = setIntersectionCount(metaA.acIds, metaB.acIds);
 
+  // Un nombre de test solo es único dentro de su .py: historias distintas pueden repetir
+  // firmas (p. ej. `test_ac1_006_gestion_restringida_al_administrador` en US-05 y US-08).
+  // Con números de historia en conflicto, solo la ruta exacta del .py puede unirlas.
   const hasStoryConflict = metaA.storyNums.size > 0 && metaB.storyNums.size > 0 && numStoryMatches === 0;
-  if (hasStoryConflict && testMatches === 0 && exactPathMatches === 0) return 0;
+  if (hasStoryConflict && exactPathMatches === 0) return 0;
 
   const hasPathSignal = exactPathMatches > 0 || baseMatches.specific > 0;
   const hasStorySignal = exactStoryMatches > 0 || numStoryMatches > 0;
@@ -747,8 +750,9 @@ function computePyAffinity(storyMeta, pyItem) {
   const numStoryMatches = setIntersectionCount(storyMeta.storyNums, pm.storyNums);
   const acMatches = setIntersectionCount(storyMeta.acIds, pm.acIds);
 
+  // Igual que en computeMetaAffinity: firmas repetidas no bastan si el marcador es de otra historia.
   const hasStoryConflict = storyMeta.storyNums.size > 0 && pm.storyNums.size > 0 && numStoryMatches === 0;
-  if (hasStoryConflict && testMatches === 0 && !exactPathMatch) return 0;
+  if (hasStoryConflict && !exactPathMatch) return 0;
 
   let score = 0;
   if (exactPathMatch) score += 60;
@@ -821,8 +825,14 @@ function buildProjectStories(csvFiles, mdFiles, pyFiles, rootDirHandle) {
   });
 
   const singleStoryNum = meta => (meta?.storyNums?.size === 1 ? [...meta.storyNums][0] : '');
+  // Un archivo con número de historia propio nunca se suma por afinidad a un grupo de otra historia.
+  const otraHistoria = (grp, sNum) => Boolean(sNum && grp.storyNum && grp.storyNum !== sNum);
+  // Casos documentados de un .md: desempata cuando dos .md apuntan a la misma historia
+  // (p. ej. un informe exportado `informe_us-01_*.md`, que no trae casos, frente al .md de la historia).
+  const casosMd = md => (md?.meta?.acIds?.size || 0) + (md?.meta?.testNames?.size || 0);
 
-  // 1) Sembrar historias desde los .md válidos (el primero que aparezca por historia se conserva)
+  // 1) Sembrar historias desde los .md válidos (por historia se conserva el que documenta más casos;
+  //    a igualdad, el primero que aparezca)
   for (const md of sortedMd) {
     const sNum = singleStoryNum(md.meta);
     let grp = sNum ? byStoryNum.get(sNum) : null;
@@ -831,6 +841,7 @@ function buildProjectStories(csvFiles, mdFiles, pyFiles, rootDirHandle) {
       let best = null;
       let bestScore = 0;
       for (const g of groups) {
+        if (otraHistoria(g, sNum)) continue;
         const sc = computeMetaAffinity(g.meta, md.meta, g.md?.folder === md.folder);
         if (sc > bestScore) { bestScore = sc; best = g; }
       }
@@ -846,7 +857,7 @@ function buildProjectStories(csvFiles, mdFiles, pyFiles, rootDirHandle) {
       groups.push(grp);
     }
 
-    if (!grp.md) {
+    if (!grp.md || casosMd(md) > casosMd(grp.md)) {
       grp.md = md;
       mergeStoryMeta(grp.meta, md.meta);
       if (!grp.storyNum && sNum) {
@@ -871,6 +882,7 @@ function buildProjectStories(csvFiles, mdFiles, pyFiles, rootDirHandle) {
       let best = null;
       let bestScore = 0;
       for (const g of groups) {
+        if (otraHistoria(g, sNum)) continue;
         const refFolder = g.csv?.folder ?? g.md?.folder ?? '';
         const sc = computeMetaAffinity(g.meta, csv.meta, refFolder === csv.folder);
         if (sc > bestScore) { bestScore = sc; best = g; }
@@ -1651,6 +1663,15 @@ export class QaProjectRoute extends HTMLElement {
   }
 
   /** Lista todas las subcarpetas navegables dentro del proyecto conectado. */
+  /** Activa una historia por su clave, como si se eligiera en el selector de historia. */
+  selectStory(key) {
+    const next = String(key || '');
+    if (!this._stories.some(s => s.key === next)) return false;
+    this._handleStoryChange(next);
+    this._syncStorySelector();
+    return true;
+  }
+
   async listProjectDirs() {
     return listProjectDirectories(this._dirHandle);
   }

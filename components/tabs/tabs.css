@@ -150,6 +150,21 @@
   outline: 2px solid var(--_tb-focus);
   outline-offset: -2px;
 }
+/* Indicador de estado de una pestaña (setTabIndicator) */
+.tab-ind {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--tabs-ind-idle, #9ca3af);
+}
+.tab-ind.run { background: var(--tabs-ind-run, var(--_tb-accent)); animation: tabIndPulse 1.2s infinite; }
+.tab-ind.ok { background: var(--tabs-ind-ok, #16a34a); }
+.tab-ind.warn { background: var(--tabs-ind-warn, #f59e0b); }
+.tab-ind.err { background: var(--tabs-ind-err, #dc2626); }
+@keyframes tabIndPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .tab-ind.run { animation: none; } }
+
 .tab-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;

@@ -223,3 +223,6 @@ __marimo__/
 .streamlit/secrets.toml
 
 *.patch
+
+# Archivos locales
+usu*_v*.txt

@@ -144,7 +144,10 @@ INSTALAR_CSV="${INSTALAR_CSV:-1}"
 # Rutas FIJAS: se restauran desde la copia en cada versión.
 # Además se detectan automáticamente: tests.py, test_*.py, *_tests.py,
 # conftest.py y carpetas "tests" (según tu python_files).
-ARCHIVOS_FIJOS=("pytest.ini")
+# src/utiles_pruebas.py: ayudas compartidas que importan los tests (`from utiles_pruebas
+# import ...`). No es un archivo de tests, así que el descubrimiento no lo toma, y no
+# existe en los commits de la rama medida: sin copiarlo, la colección falla en todos.
+ARCHIVOS_FIJOS=("pytest.ini" "src/utiles_pruebas.py")
 
 # Directorio base de los tests para buscar los CSV dinámicos
 DIRECTORIO_SRC="${DIRECTORIO_SRC:-docs/tests}"

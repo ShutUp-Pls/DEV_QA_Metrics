@@ -14,16 +14,16 @@
 <div class="c">
   <h1>Informe de Salud de Métricas por Commit</h1>
 
-  <!-- Contenedor de pestañas superior (altura constante): rutas del proyecto + selección de tests -->
+  <!-- Contenedor de pestañas superior (altura constante): proyecto, rutas y tests + consola pytest -->
   <qa-tabs
     id="topTabs"
     class="top-tabs"
     theme="light"
     value="rutas"
     stable-size
-    aria-label="Configuración de proyecto y selección de tests"
+    aria-label="Configuración de proyecto, selección de tests y consola de ejecución"
   >
-    <!-- Feature: ruta del proyecto (features/project-route/) -->
+    <!-- Feature: ruta del proyecto (features/project-route/); la fila de tests se proyecta en su slot -->
     <qa-project-route
       id="projectRoute"
       data-tab="rutas"
@@ -32,17 +32,9 @@
       flat
       show-refresh
       placeholder="Ingresa, pega o selecciona la ruta de la carpeta del proyecto..."
-    ></qa-project-route>
-
-    <!-- Barra unificada: selección de vista/test + descargas arriba; salud, referencia y consola abajo -->
-    <div
-      id="panelTestControls"
-      class="code-topbar"
-      data-tab="tests"
-      data-label="🎯 Tests y acciones"
-      data-disabled
     >
-      <div class="topbar-row">
+      <!-- Selección de vista/test a la izquierda; salud global y referencia a la derecha -->
+      <div id="panelTestControls" class="topbar-row topbar-tests hidden">
         <qa-selector
           id="testSelector"
           theme="light"
@@ -54,21 +46,30 @@
           delete-title="Eliminar el test seleccionado del .md, .csv y .py"
           aria-label="Seleccionar vista o test"
         ></qa-selector>
-      </div>
-
-      <div class="topbar-row topbar-actions">
-        <qa-score id="codeTestScore" class="code-score-pill hidden" theme="light" pill title="Salud global o puntuación del test en el último commit"></qa-score>
-        <div id="barRefMode" class="ref-mode-wrap" title="Referencia base para calcular la salud (0–100)">
-          <span class="ref-mode-lbl">Referencia:</span>
-          <qa-switch id="segRefMode" theme="light" value="mediana" aria-label="Referencia de puntuación">
-            <option value="mediana">Mediana</option>
-            <option value="promedio">Promedio</option>
-          </qa-switch>
+        <div class="topbar-health">
+          <qa-score id="codeTestScore" class="code-score-pill hidden" theme="light" pill title="Salud global o puntuación del test en el último commit"></qa-score>
+          <div id="barRefMode" class="ref-mode-wrap" title="Referencia base para calcular la salud (0–100)">
+            <span class="ref-mode-lbl">Referencia:</span>
+            <qa-switch id="segRefMode" theme="light" value="mediana" aria-label="Referencia de puntuación">
+              <option value="mediana">Mediana</option>
+              <option value="promedio">Promedio</option>
+            </qa-switch>
+          </div>
         </div>
-
-        <qa-button id="btnToggleRunner" class="ml-auto" theme="light" size="sm" aria-expanded="false" aria-controls="runnerConsole" title="Mostrar u ocultar consola de ejecución de pytest_history_oev.sh">⚡ Consola pytest ▾</qa-button>
       </div>
-    </div>
+    </qa-project-route>
+
+    <!-- Feature: consola de ejecución de pytest (features/runner/); trabaja sobre la historia activa -->
+    <qa-runner
+      id="runnerConsole"
+      data-tab="consola"
+      data-tab-collapse
+      data-label="⚡ Consola pytest"
+      data-title="Consola de ejecución de pytest_history_oev.sh"
+      theme="light"
+      open
+    ></qa-runner>
+
     <!-- Feature: panel de administración (features/admin/): parámetros propios de la herramienta -->
     <qa-admin
       id="adminPanel"
@@ -86,9 +87,6 @@
   <p id="err" class="err-msg"></p>
 
   <div id="res" class="hidden">
-    <!-- Feature: consola de ejecución de pytest (features/runner/) -->
-    <qa-runner id="runnerConsole" theme="light"></qa-runner>
-
     <!-- === ANÁLISIS RESUMIDO (Todos los tests) === -->
     <div id="tabResumen">
       <qa-table id="heat" class="card" theme="light" variant="grouped-columns"></qa-table>

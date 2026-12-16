@@ -34,6 +34,7 @@ export const RUNNER_INITIAL_STATE = Object.freeze({
   csvPath: '',
   pyPath: '',
   branch: '',
+  storyKey: '',
   commitCount: 0,
   status: 'idle'
 });
@@ -251,7 +252,9 @@ defineInteraction({
       || !sameFileRoute(getProjectRouteActiveCsv(next), getProjectRouteActiveCsv(prev))
       || !sameFileRoute(getProjectRouteActivePy(next), getProjectRouteActivePy(prev))
       || next.commits !== prev.commits
-      || next.gitBranch !== prev.gitBranch;
+      || next.gitBranch !== prev.gitBranch
+      || next.pairs !== prev.pairs
+      || next.activeStoryKey !== prev.activeStoryKey;
   },
   effect: syncRunnerFromProjectRoute
 });
@@ -268,6 +271,20 @@ defineInteraction({
   },
   effect: ({ sourceState, targetController }) => {
     targetController?.loadGitCommits?.(sourceState.branch);
+  }
+});
+
+defineInteraction({
+  id: 'runner:selectStory->projectRoute',
+  source: 'runner',
+  target: 'projectRoute',
+  runOnBind: false,
+  when: (next, prev) => {
+    const k = String(next?.storyKey || '');
+    return Boolean(k && k !== prev?.storyKey && k !== getProjectRouteActiveStory()?.key);
+  },
+  effect: ({ sourceState, targetController }) => {
+    targetController?.selectStory?.(sourceState.storyKey);
   }
 });
 

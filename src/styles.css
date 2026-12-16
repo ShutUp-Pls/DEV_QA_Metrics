@@ -30,10 +30,11 @@ h1{text-align:center;color:var(--pri);margin:0 0 1.25rem}
 
 /* === PESTAÑAS SUPERIORES Y TOPBAR === */
 .top-tabs{margin-bottom:.9rem;--tabs-body-pad:.8rem .95rem}
-.code-topbar{display:flex;flex-direction:column;justify-content:center;gap:.65rem;height:100%}
 .topbar-row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
-.topbar-actions{padding-top:.6rem;border-top:1px dashed var(--n-300)}
-.code-topbar #testSelector{flex:1 1 360px;min-width:260px;max-width:660px;--sel-gap:.5rem;--sel-select-min-w:200px}
+.topbar-tests{justify-content:space-between;padding-top:.6rem;border-top:1px dashed var(--n-300)}
+.topbar-tests #testSelector{flex:1 1 360px;min-width:260px;max-width:660px;--sel-gap:.5rem;--sel-select-min-w:200px}
+.topbar-health{display:inline-flex;align-items:center;gap:.65rem;flex-wrap:wrap;margin-left:auto}
+#runnerConsole::part(panel){margin:0;padding:0;border:0;background:transparent}
 .code-score-pill{--score-pad:.3rem .65rem;--score-font-size:.78rem}
 
 /* === PESTAÑAS DE DETALLE, GRÁFICOS Y TOAST === */

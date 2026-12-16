@@ -49,6 +49,9 @@
 
 .rn-panel { padding: 0.9rem 1rem; margin-bottom: 0.85rem; border: 1px solid var(--rn-border, var(--_rn-bd)); border-radius: var(--rn-radius, var(--_rn-rad)); background: var(--rn-bg, var(--_rn-bg)); color: var(--rn-color, var(--_rn-txt)); display: flex; flex-direction: column; gap: 0.75rem; }
 .rn-head { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; flex-wrap: wrap; padding-bottom: 0.55rem; border-bottom: 1px solid var(--_rn-sep); }
+.rn-story { display: flex; align-items: center; gap: 0.55rem; min-width: 0; }
+.rn-story-lbl { font-size: 0.76rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; color: var(--_rn-sec); flex-shrink: 0; }
+.rn-story-selector { flex: 1 1 auto; min-width: 0; max-width: 660px; }
 .rn-title-wrap { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: 0.92rem; }
 
 .rn-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--_rn-mut); flex-shrink: 0; }

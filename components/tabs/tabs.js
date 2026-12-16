@@ -120,6 +120,7 @@ export class QaTabs extends HTMLElement {
       title: t.title,
       disabled: t.disabled,
       hidden: t.hidden,
+      indicator: t.indicator,
       active: t.id === this._value
     }));
   }
@@ -142,6 +143,8 @@ export class QaTabs extends HTMLElement {
         title: el.getAttribute('data-title') || '',
         disabled: el.hasAttribute('data-disabled'),
         hidden: el.hasAttribute('data-tab-hidden'),
+        indicator: el.getAttribute('data-tab-indicator') || '',
+        indicatorTitle: el.getAttribute('data-tab-indicator-title') || '',
         panel: el
       });
     }
@@ -190,7 +193,25 @@ export class QaTabs extends HTMLElement {
     tab.label = text;
     tab.panel.setAttribute('data-label', text);
     const btn = this._bar.querySelector(`.tab-btn[data-tab-id="${CSS.escape(tab.id)}"]`);
-    if (btn) btn.textContent = text;
+    if (btn) this._fillButton(btn, tab);
+    return true;
+  }
+
+  /**
+   * Indicador de estado junto a la etiqueta de una pestaña.
+   * `state`: '' (sin indicador) | 'idle' | 'run' | 'ok' | 'warn' | 'err'.
+   */
+  setTabIndicator(id, state = '', title = '') {
+    const tab = this._tabs.find(t => t.id === String(id ?? ''));
+    if (!tab) return false;
+    tab.indicator = String(state || '');
+    tab.indicatorTitle = String(title || '');
+    if (tab.indicator) tab.panel.setAttribute('data-tab-indicator', tab.indicator);
+    else tab.panel.removeAttribute('data-tab-indicator');
+    if (tab.indicatorTitle) tab.panel.setAttribute('data-tab-indicator-title', tab.indicatorTitle);
+    else tab.panel.removeAttribute('data-tab-indicator-title');
+    const btn = this._bar.querySelector(`.tab-btn[data-tab-id="${CSS.escape(tab.id)}"]`);
+    if (btn) this._fillButton(btn, tab);
     return true;
   }
 
@@ -281,6 +302,22 @@ export class QaTabs extends HTMLElement {
     this._headerEnd.classList.toggle('hidden', !slotHasContent(this._headerEndSlot));
   }
 
+  _fillButton(btn, tab) {
+    btn.textContent = tab.label;
+    if (!tab.indicator) return;
+    const ind = document.createElement('span');
+    ind.className = `tab-ind ${tab.indicator}`;
+    ind.setAttribute('part', `indicator indicator-${tab.indicator}`);
+    if (tab.indicatorTitle) {
+      ind.title = tab.indicatorTitle;
+      ind.setAttribute('role', 'img');
+      ind.setAttribute('aria-label', tab.indicatorTitle);
+    } else {
+      ind.setAttribute('aria-hidden', 'true');
+    }
+    btn.appendChild(ind);
+  }
+
   _renderButtons() {
     this._bar.textContent = '';
     const allDisabled = this.disabled;
@@ -296,7 +333,7 @@ export class QaTabs extends HTMLElement {
       btn.setAttribute('aria-selected', String(active));
       btn.tabIndex = active ? 0 : -1;
       btn.dataset.tabId = tab.id;
-      btn.textContent = tab.label;
+      this._fillButton(btn, tab);
       if (tab.title) btn.title = tab.title;
       btn.disabled = allDisabled || tab.disabled;
       this._bar.appendChild(btn);
