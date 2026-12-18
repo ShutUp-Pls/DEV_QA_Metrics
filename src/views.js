@@ -90,7 +90,7 @@ function testOptionMeta(t) {
   return {
     label: t.name,
     score: {
-      value: t.excluded ? 0 : ((t.skipping || t.unexecuted) ? null : t.score),
+      value: (t.skipping || t.unexecuted) ? null : t.score,
       label: testScoreLabel(t, { withDenominator: true }),
       title: 'Salud del test en el último commit'
     }
@@ -154,7 +154,6 @@ export function heatmapTableSpec(R = state.report.data) {
       });
     }
     if (hasDoc) badges.push({ text: 'Docs', tone: 'neutral' });
-    if (t.excluded) badges.push({ text: 'Excluido', tone: 'danger', title: t.excluded });
     if (t.absent && !t.unexecuted) {
       badges.push({
         text: 'Ausente',
@@ -204,7 +203,7 @@ export function heatmapTableSpec(R = state.report.data) {
       },
       fixedCells: [
         {
-          text: t.excluded ? 'EXCL' : ((t.skipping || t.unexecuted) ? '—' : String(t.score)),
+          text: (t.skipping || t.unexecuted) ? '—' : String(t.score),
           bold: true,
           bg: rgb(colorTest(t))
         }
@@ -477,12 +476,10 @@ function renderTestScoreBadge(t) {
     el.classList.add('hidden');
     return;
   }
-  el.value = test.excluded ? 0 : ((test.skipping || test.unexecuted) ? null : test.score);
+  el.value = (test.skipping || test.unexecuted) ? null : test.score;
   el.label = test.unexecuted
     ? 'Sin ejecuciones'
-    : test.excluded
-      ? 'Excluido'
-      : test.skipping
+    : test.skipping
       ? 'Omitido'
       : `Salud: ${test.score}/100`;
   el.title = 'Puntuación del test en el último commit';
@@ -1308,7 +1305,7 @@ export function globalChartSpec(kind, report = state.report.data) {
   const R = report;
 
   if (kind === 'salud') {
-    const tests = R.tests.filter(t => !t.excluded);
+    const tests = R.tests;
     return {
       type: 'bar',
       labels: tests.map(t => t.name.replace(/^test_/, '')),
@@ -1372,7 +1369,7 @@ export function drawTestMetricCharts() {
     $('grafTestName').textContent = '—';
     return;
   }
-  $('grafTestName').textContent = `${t.name} (${(t.skipping || t.unexecuted || t.excluded) ? '—' : t.score})`;
+  $('grafTestName').textContent = `${t.name} (${(t.skipping || t.unexecuted) ? '—' : t.score})`;
   if (detailTabsCtrl && detailTabsCtrl.value !== 'graficos') return;
   if (!window.Chart) return;
 

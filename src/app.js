@@ -1490,7 +1490,7 @@ function describirTests(R = state.report.data) {
     return {
       name: item.name,
       score: {
-        value: item.excluded ? 0 : ((item.skipping || item.unexecuted) ? null : item.score),
+        value: (item.skipping || item.unexecuted) ? null : item.score,
         label: testScoreLabel(item, { withDenominator: true }),
         title: 'Salud del test en el último commit'
       },
@@ -1545,16 +1545,14 @@ function pasosDeInforme(t, codeInfo) {
 function reportContext() {
   const R = state.report.data;
   const actual = (state.ui.tab === 'detalle' && state.ui.testIdx >= 0) ? R?.tests?.[state.ui.testIdx] : null;
-  const incluidos = R?.tests?.filter(t => !t.excluded) || [];
   const report = R && {
     ...R,
-    tests: incluidos,
-    perCommit: R.commits.map((_, i) => ({ n: incluidos.filter(t => t.xs.includes(i)).length }))
+    perCommit: R.commits.map((_, i) => ({ n: R.tests.filter(t => t.xs.includes(i)).length }))
   };
   return {
     report,
     tests: describirTests(report),
-    currentIndex: incluidos.indexOf(actual),
+    currentIndex: R.tests.indexOf(actual),
     fileBase: state.pairs.activeKey || 'metricas',
     story: {
       title: state.md.usTitle,

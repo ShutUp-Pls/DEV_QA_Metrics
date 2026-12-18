@@ -521,7 +521,6 @@ const serializarEtiquetas = m => [...m].map(([id, st]) => (st === 'off' ? `!${id
 /** Verificación de una etiqueta: ¿corresponde al test? Solo evalúa; no escribe nada. */
 function verificarEtiqueta(def, t, cols) {
   const passIdx = (t.ok || []).flatMap((flag, k) => (flag ? [k] : []));
-  if (def.cuando_sin_passed) return Boolean(t.ok?.length) && !passIdx.length;
   const claves = (def.cuando_cero || []).filter(c => cols.includes(c) && t.metrics?.[c]);
   if (!claves.length || !passIdx.length) return false;
   return claves.every(c => passIdx.every(k => Number(t.metrics[c].vals[k]) === 0));
@@ -567,22 +566,13 @@ export function metricasIgnoradasPorEtiquetasDe(t, cols) {
   for (const def of etiquetasDefinidas()) {
     if (tags.get(String(def.id).toLowerCase()) !== 'on') continue;
     const motivo = String(def.motivo || 'No aplica').trim();
-    for (const pat of (def.excluye_test ? cols : (def.metricas || []))) {
+    for (const pat of (def.metricas || [])) {
       for (const c of columnasDePatron(pat, cols)) {
         if (!out.has(c)) out.set(c, { tag: def.id, motivo });
       }
     }
   }
   return out;
-}
-
-/** Motivo por el que una etiqueta excluye el test completo ('' si no está excluido). */
-function exclusionPorEtiquetasDe(t) {
-  const tags = etiquetasDe(t);
-  const def = etiquetasDefinidas().find(
-    d => d.excluye_test && tags.get(String(d.id).toLowerCase()) === 'on'
-  );
-  return def ? String(def.motivo || 'Excluido').trim() : '';
 }
 
 /**
@@ -831,7 +821,6 @@ export function aplicarAlcanceMetricas(R = state.report.data) {
   if (!R) return;
   for (const t of R.tests) {
     t.skipping = esEtiquetaOmitida(mdInfoDe(t)?.data?.etiqueta);
-    t.excluded = exclusionPorEtiquetasDe(t);
     const ign = metricasIgnoradasPorEtiquetasDe(t, R.cols);
     const aj = ajustesDe(t, R.cols);
     for (const c of R.cols) {
@@ -841,7 +830,7 @@ export function aplicarAlcanceMetricas(R = state.report.data) {
       t.metrics[c].ignored = ign.has(c);
       t.metrics[c].ignoredReason = ign.get(c)?.motivo || '';
     }
-    if (t.unexecuted || t.excluded) {
+    if (t.unexecuted) {
       t.score = 0;
       t.dup = 0;
       continue;
@@ -851,7 +840,7 @@ export function aplicarAlcanceMetricas(R = state.report.data) {
     t.score = score;
     t.dup = (!ign.has(DUP) && t.metrics[DUP]?.v) || 0;
   }
-  const evaluados = R.tests.filter(t => !t.skipping && !t.unexecuted && !t.excluded);
+  const evaluados = R.tests.filter(t => !t.skipping && !t.unexecuted);
   R.global = evaluados.length ? Math.round(evaluados.reduce((s, t) => s + t.score, 0) / evaluados.length) : 0;
   R.globalEvaluable = evaluados.length > 0;
   R.dupTests = R.tests.filter(t => !t.unexecuted && t.dup > (t.metrics[DUP]?.ok ?? CFG.DUP_OK)).length;
@@ -2863,7 +2852,6 @@ export function setTestResolvedPath(t, resolvedPath) {
 /** Etiqueta de puntaje unificada para selectores, modales y runner. */
 export function testScoreLabel(t, { withDenominator = false } = {}) {
   if (t.unexecuted) return 'NUEVO';
-  if (t.excluded) return 'EXCL';
   if (t.skipping) return 'OMIT';
   return withDenominator ? `${t.score}/100` : String(t.score);
 }

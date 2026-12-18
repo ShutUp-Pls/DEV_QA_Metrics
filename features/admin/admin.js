@@ -165,12 +165,8 @@ export class QaAdmin extends HTMLElement {
       'Una métrica queda sin uso por una etiqueta de la sección 8 del caso. Para cada etiqueta, la verificación escribe y la aplicación solo lee; "!etiqueta" evita ambas.',
       etiquetas.length
         ? etiquetas.map(r => {
-            const cuando = r.cuando_sin_passed
-              ? 'el test no tiene ninguna repetición PASSED en todo su historial'
-              : `${(r.cuando_cero || []).map(label).join(' y ') || '—'} valen 0 en todas las repeticiones PASSED`;
-            const efecto = r.excluye_test
-              ? 'excluye el test de la salud global, los rankings y el informe'
-              : `deja sin uso ${(r.metricas || []).map(label).join(', ') || '—'}`;
+            const cuando = `${(r.cuando_cero || []).map(label).join(' y ') || '—'} valen 0 en todas las repeticiones PASSED`;
+            const efecto = `deja sin uso ${(r.metricas || []).map(label).join(', ') || '—'}`;
             return this._row({
               name: `Etiqueta: ${r.id}`,
               desc: `Verificación (al cargar o generar un .csv, solo si la etiqueta no está escrita): se escribe cuando ${cuando}. Aplicación (solo lee la etiqueta): ${efecto}${r.motivo ? ` (${r.motivo})` : ''}.`,
