@@ -1,7 +1,7 @@
 // components/checklist/checklist.js — COMPONENTE NIVEL 1: lista seleccionable con buscador,
 // acciones rápidas, badges, puntajes y resumen (<qa-checklist>). Hereda <qa-button>, <qa-badge> y <qa-score> (Nivel 0).
-// Con `activatable`, un clic en la leyenda de un elemento lo activa (evento checklist-activate)
-// sin marcarlo; el check y el resto de la fila siguen marcando y desmarcando.
+// Con `activatable`, un clic en la fila desde la leyenda hacia la derecha activa el elemento
+// (evento checklist-activate) sin marcarlo; solo el check y el espacio a su izquierda lo marcan.
 
 import {
   escapeHtml,
@@ -438,10 +438,10 @@ export class QaChecklist extends HTMLElement {
         : '';
 
       const isActive = activatable && item.id === this._state.activeId;
-      return `<label class="cl-item${checked ? ' is-selected' : ''}${isActive ? ' is-active' : ''}${isDisabled ? ' is-disabled' : ''}"${drag ? ' draggable="true"' : ''} data-cl-id="${escapeHtml(item.id)}">
+      return `<label class="cl-item${activatable ? ' is-activatable' : ''}${checked ? ' is-selected' : ''}${isActive ? ' is-active' : ''}${isDisabled ? ' is-disabled' : ''}"${drag ? ' draggable="true"' : ''} data-cl-id="${escapeHtml(item.id)}">
         ${gripHtml}<input type="checkbox" data-cl-check value="${escapeHtml(item.id)}"${checked ? ' checked' : ''}${isDisabled ? ' disabled' : ''}>
         ${iconHtml}
-        <span class="cl-item-label${item.strong ? ' is-strong' : ''}${activatable ? ' is-activator' : ''}" title="${escapeHtml(item.title)}"${activatable ? ' data-cl-activate' : ''}>${escapeHtml(item.label)}</span>
+        <span class="cl-item-label${item.strong ? ' is-strong' : ''}" title="${escapeHtml(item.title)}">${escapeHtml(item.label)}</span>
         ${metaHtml}
         ${badgesHtml}
       </label>`;
@@ -545,14 +545,16 @@ export class QaChecklist extends HTMLElement {
       });
     });
 
-    // La leyenda de un elemento activable no marca el check: lo activa
+    // En un elemento activable, todo lo que queda a la derecha del check lo activa sin marcarlo;
+    // el check y el espacio a su izquierda (incluido el asa de arrastre) siguen marcando.
     this._listEl.addEventListener('click', e => {
       if (!this.activatable) return;
-      const lbl = e.target.closest?.('[data-cl-activate]');
-      if (!lbl) return;
+      const item = e.target.closest?.('.cl-item[data-cl-id]');
+      if (!item || e.target.matches?.('input[data-cl-check]')) return;
+      const chk = item.querySelector('input[data-cl-check]');
+      if (chk && e.clientX <= chk.getBoundingClientRect().right) return;
       e.preventDefault();
-      const item = lbl.closest('.cl-item[data-cl-id]');
-      if (!item || this.disabled || item.classList.contains('is-disabled')) return;
+      if (this.disabled || item.classList.contains('is-disabled')) return;
       const id = item.dataset.clId;
       this._state.activeId = id;
       this._syncActiveDom();

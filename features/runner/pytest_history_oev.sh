@@ -2290,6 +2290,16 @@ decidir_por_test() {  # decidir_por_test FULL_SHA
 # Cada BLOQUE de commits se intercala entre sí y se guarda al terminar.
 BLOQUE="${BLOQUE:-8}"
 [[ "$BLOQUE" =~ ^[1-9][0-9]*$ ]] || { echo "BLOQUE debe ser entero >= 1" >&2; exit 1; }
+
+# Avance en pasadas (commit × repetición) para la consola: ">> Progreso: hechas/total".
+# El total se recalcula porque la reducción por cambios puede recortar repeticiones.
+OMITIDAS=0
+informar_progreso() {
+  local total=0 c
+  for c in "${COMMITS[@]}"; do total=$((total + ${REPS_COMMIT[$c]:-$EJECUCIONES})); done
+  echo ">> Progreso: $((EJECUTADOS + OMITIDAS))/$total"
+}
+informar_progreso
 WT_DIRTY=0
 for ((ini = 0; ini < TOTAL; ini += BLOQUE)); do
 fin=$((ini + BLOQUE < TOTAL ? ini + BLOQUE : TOTAL))
@@ -2311,6 +2321,8 @@ for ((k = ini; k < fin; k++)); do
     if ! git checkout -q --force --detach "$c"; then
       CHECKOUTS_FALLIDOS=$((CHECKOUTS_FALLIDOS + 1))
       echo "[$IDX/$TOTAL] $short  !! checkout falló, se omite" >&2
+      OMITIDAS=$((OMITIDAS + 1))
+      informar_progreso
       continue
     fi
     CURRENT_WT_SHA="$c"
@@ -2399,6 +2411,7 @@ for ((k = ini; k < fin; k++)); do
     decidir_por_test "$c"
     reps_c="${REPS_COMMIT[$c]}"
   fi
+  informar_progreso
   if (( i == reps_c )); then
     ULT_LOG["$c"]="$log"; ULT_RC["$c"]="$rc"; FECHA_COMMIT["$c"]="$fecha"; SHORT_COMMIT["$c"]="$short"
     borrar_plantilla_bd "$c"

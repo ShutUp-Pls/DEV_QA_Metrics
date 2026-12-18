@@ -31,6 +31,10 @@ const CSS_URL = new URL('./runner.css', import.meta.url).href;
 const CONFIG_URL = new URL('./config.json', import.meta.url).href;
 const PREFS_KEY = 'qa_runner_prefs_v1';
 const CONSOLE_BOTTOM_EPS = 4;
+// Línea de avance de pytest_history_oev.sh: «>> Progreso: hechas/total» (pasadas commit × repetición)
+const PROGRESS_RE = /^>> Progreso: (\d+)\/(\d+)\s*$/;
+// Lo que tarda la celda de una corrida terminada en completarse y desvanecerse (ver runner.css)
+const QUEUE_CELL_EXIT_MS = 1100;
 const controllers = new WeakMap();
 
 registerFeatureState(FEATURE_NAME, RUNNER_INITIAL_STATE);
@@ -77,6 +81,11 @@ export class QaRunner extends HTMLElement {
     this._reflecting = false;
     this._serverAvailable = false;
     this._running = false;
+    this._current = null;           // corrida en curso: { runId, meta, command }
+    this._progress = null;          // avance de la corrida en curso: { runId, done, total }
+    this._finishing = null;         // corrida recién terminada, visible mientras se completa su celda
+    this._finishTimer = null;
+    this._streamRunId = null;
     this._phase = 'idle';           // 'idle' | 'running' | 'done' | 'error'
     this._lastExitCode = null;
     this._eventSource = null;
@@ -117,12 +126,20 @@ export class QaRunner extends HTMLElement {
           <b>Ejecutar pytest_history_oev.sh</b>
           <qa-badge data-ref="serverBadge" class="rn-server-badge" pill bordered size="sm" tone="neutral">Comprobando servidor...</qa-badge>
         </div>
+        <div class="rn-quick" part="quick">
+          <label class="rn-inline-field">
+            <span>Ejecuciones</span>
+            <input type="number" data-ref="execs" min="1" max="50" value="7">
+          </label>
+          <label class="rn-chk-label">
+            <input type="checkbox" data-ref="autoRefresh" checked> Actualizar datos al terminar
+          </label>
+        </div>
       </div>
 
       <div class="rn-steps" part="steps">
         <div class="rn-step">
           <div class="rn-step-lbl">1 · ¿Qué historias ejecutar?</div>
-          <div class="rn-step-hint">Clic en el nombre para ver y editar sus tests y commits; clic en el check para incluirla en el lote.</div>
           <qa-checklist
             data-ref="storyChecklist"
             part="story-checklist"
@@ -135,18 +152,7 @@ export class QaRunner extends HTMLElement {
         </div>
 
         <div class="rn-step">
-          <div class="rn-step-lbl" data-ref="testsLbl">2 · Tests de la historia</div>
-          <qa-checklist
-            data-ref="testsChecklist"
-            part="tests-checklist"
-            search-placeholder="Buscar por nombre o AC..."
-            empty-text="Sin tests en la historia."
-            no-match-text="No hay tests que coincidan con la búsqueda."
-          ></qa-checklist>
-        </div>
-
-        <div class="rn-step">
-          <div class="rn-step-lbl" data-ref="commitsLbl">3 · Commits de la historia</div>
+          <div class="rn-step-lbl" data-ref="commitsLbl">2 · Commits de la historia</div>
           <qa-checklist
             data-ref="commitsChecklist"
             part="commits-checklist"
@@ -155,16 +161,17 @@ export class QaRunner extends HTMLElement {
             no-match-text="No hay commits que coincidan con la búsqueda."
           ></qa-checklist>
         </div>
-      </div>
 
-      <div class="rn-quick" part="quick">
-        <label class="rn-inline-field">
-          <span>Ejecuciones</span>
-          <input type="number" data-ref="execs" min="1" max="50" value="7">
-        </label>
-        <label class="rn-chk-label">
-          <input type="checkbox" data-ref="autoRefresh" checked> Actualizar datos al terminar
-        </label>
+        <div class="rn-step">
+          <div class="rn-step-lbl" data-ref="testsLbl">3 · Tests de la historia</div>
+          <qa-checklist
+            data-ref="testsChecklist"
+            part="tests-checklist"
+            search-placeholder="Buscar por nombre o AC..."
+            empty-text="Sin tests en la historia."
+            no-match-text="No hay tests que coincidan con la búsqueda."
+          ></qa-checklist>
+        </div>
       </div>
 
       <div data-ref="queueBox" class="rn-queue hidden" part="queue">
@@ -176,7 +183,11 @@ export class QaRunner extends HTMLElement {
             <qa-button data-ref="btnClearQueue" size="xs" title="Quitar todas las corridas pendientes">Vaciar cola</qa-button>
           </div>
         </div>
-        <ol data-ref="queueList" class="rn-queue-list"></ol>
+        <div class="rn-qstrip">
+          <qa-button data-ref="qPrev" class="rn-qarrow" size="xs" title="Desplazar la cola a la izquierda" aria-label="Desplazar la cola a la izquierda">‹</qa-button>
+          <ol data-ref="queueList" class="rn-queue-list"></ol>
+          <qa-button data-ref="qNext" class="rn-qarrow" size="xs" title="Desplazar la cola a la derecha" aria-label="Desplazar la cola a la derecha">›</qa-button>
+        </div>
       </div>
 
       <div class="rn-term" part="terminal">
@@ -300,8 +311,10 @@ export class QaRunner extends HTMLElement {
     this._queueList = q('queueList');
     this._btnResume = q('btnResume');
     this._btnClearQueue = q('btnClearQueue');
+    this._btnQPrev = q('qPrev');
+    this._btnQNext = q('qNext');
 
-    this._panelButtons = [this._btnResume, this._btnClearQueue];
+    this._panelButtons = [this._btnResume, this._btnClearQueue, this._btnQPrev, this._btnQNext];
     this._termButtons = [this._btnCopyCmd, this._btnRun, this._btnStop, this._btnClear, this._btnPin];
 
     this._bindEvents();
@@ -318,6 +331,7 @@ export class QaRunner extends HTMLElement {
 
   disconnectedCallback() {
     this._closeStream();
+    clearTimeout(this._finishTimer);
     unbindFeatureController(FEATURE_NAME, this);
   }
 
@@ -480,6 +494,10 @@ export class QaRunner extends HTMLElement {
       const data = await resp.json();
       this._serverAvailable = Boolean(data.ok && data.scriptFound);
 
+      this._current = data.running
+        ? { runId: data.runId, meta: data.current || {}, command: data.command || '' }
+        : null;
+      if (data.running && data.progress) this._progress = { runId: data.runId, ...data.progress };
       this._applyQueueStatus(data);
 
       if (data.scriptFound) {
@@ -792,7 +810,7 @@ export class QaRunner extends HTMLElement {
   _renderTestPicker() {
     const active = getProjectRouteActiveStory();
     const st = active ? this._ensureStory(active.key) : null;
-    this._testsLbl.textContent = active ? `2 · Tests de ${active.label}` : '2 · Tests de la historia';
+    this._testsLbl.textContent = active ? `3 · Tests de ${active.label}` : '3 · Tests de la historia';
     const items = (st?.tests || []).map(name => ({
       id: name,
       label: name,
@@ -823,7 +841,7 @@ export class QaRunner extends HTMLElement {
   _renderCommitPicker() {
     const active = getProjectRouteActiveStory();
     const st = active ? this._ensureStory(active.key) : null;
-    this._commitsLbl.textContent = active ? `3 · Commits de ${active.label}` : '3 · Commits de la historia';
+    this._commitsLbl.textContent = active ? `2 · Commits de ${active.label}` : '2 · Commits de la historia';
     const items = [...this._resolveCommits()].reverse().map(c => {
       const titleParts = [c.hash];
       if (c.asunto) titleParts.push(c.asunto);
@@ -1007,28 +1025,136 @@ export class QaRunner extends HTMLElement {
     this._renderQueue();
   }
 
-  _renderQueue() {
-    const queue = this._queue;
-    this._queueBox.classList.toggle('hidden', !queue.length);
-    if (!queue.length) {
-      this._queueList.innerHTML = '';
-      return;
+  /**
+   * Celdas de la cola, de izquierda a derecha: la corrida que acaba de terminar (mientras su
+   * celda se completa y desaparece), la que está en curso y las pendientes.
+   */
+  _queueCells() {
+    const cells = [];
+    const meta = m => ({ label: m?.label || m?.storyKey || 'Historia', detail: m?.detail || '' });
+    if (this._finishing) {
+      cells.push({ key: `run-${this._finishing.runId}`, kind: 'finished', pos: 'Terminada', pct: 100,
+        ...meta(this._finishing.meta), command: this._finishing.command });
     }
+    const cur = this._current;
+    if (cur && this._running && (!this._finishing || this._finishing.runId !== cur.runId)) {
+      const prog = this._progress?.runId === cur.runId ? this._progress : null;
+      cells.push({ key: `run-${cur.runId}`, kind: 'running', pos: 'En curso', pct: this._progressPct(prog),
+        ...meta(cur.meta), command: cur.command });
+    }
+    this._queue.forEach((item, i) => {
+      cells.push({ key: `q-${item.id}`, kind: 'pending', pos: `#${i + 1}`, pct: 0, qid: item.id,
+        ...meta(item), command: item.command || '' });
+    });
+    return cells;
+  }
+
+  /** Porcentaje 0–100 de un avance { done, total }, o null si aún no se conoce. */
+  _progressPct(prog) {
+    if (!prog || !(prog.total > 0)) return null;
+    return Math.max(0, Math.min(100, Math.round((prog.done / prog.total) * 100)));
+  }
+
+  _renderQueue() {
+    const cells = this._queueCells();
+    const queued = this._queue.length;
+    this._queueBox.classList.toggle('hidden', !cells.length);
     this._queueState.textContent = this._queuePaused
       ? '· En pausa: se detuvo la corrida anterior'
-      : (this._running ? '· Se ejecutará al terminar la corrida en curso' : '');
+      : (queued ? `· ${queued} pendiente${queued === 1 ? '' : 's'}` : '');
     this._btnResume.classList.toggle('hidden', !this._queuePaused);
     this._btnResume.disabled = this.disabled;
+    this._btnClearQueue.classList.toggle('hidden', !queued);
     this._btnClearQueue.disabled = this.disabled;
 
-    const theme = escapeHtml(this.theme || 'default');
-    this._queueList.innerHTML = queue.map((item, i) => `
-      <li class="rn-queue-item" title="${escapeHtml(item.command || '')}">
-        <span class="rn-queue-pos">#${i + 1}</span>
-        <span class="rn-queue-label">${escapeHtml(item.label || item.storyKey || 'Historia')}</span>
-        <span class="rn-queue-detail">${escapeHtml(item.detail || '')}</span>
-        <qa-button size="xs" variant="ghost" theme="${theme}" data-qid="${escapeHtml(item.id)}" title="Quitar de la cola"${this.disabled ? ' disabled' : ''}>✕</qa-button>
-      </li>`).join('');
+    // Las celdas se reutilizan por clave para que el relleno avance con transición
+    const list = this._queueList;
+    const existing = new Map([...list.children].map(el => [el.dataset.cell, el]));
+    let prev = null;
+    for (const cell of cells) {
+      let el = existing.get(cell.key);
+      if (el) existing.delete(cell.key);
+      else el = this._createQueueCell();
+      this._fillQueueCell(el, cell);
+      const want = prev ? prev.nextSibling : list.firstChild;
+      if (el !== want) list.insertBefore(el, want);
+      prev = el;
+    }
+    for (const el of existing.values()) el.remove();
+    this._syncQueueArrows();
+  }
+
+  _createQueueCell() {
+    const li = document.createElement('li');
+    li.className = 'rn-qcell';
+    li.innerHTML = `
+      <span class="rn-qcell-fill"></span>
+      <div class="rn-qcell-body">
+        <div class="rn-qcell-top">
+          <span class="rn-qcell-pos"></span>
+          <span class="rn-qcell-pct"></span>
+          <qa-button class="rn-qcell-rm" size="xs" variant="ghost" title="Quitar de la cola">✕</qa-button>
+        </div>
+        <div class="rn-qcell-label"></div>
+        <div class="rn-qcell-detail"></div>
+      </div>`;
+    return li;
+  }
+
+  _fillQueueCell(el, cell) {
+    el.dataset.cell = cell.key;
+    el.className = `rn-qcell is-${cell.kind}`;
+    el.title = cell.command || '';
+    el.querySelector('.rn-qcell-pos').textContent = cell.pos;
+    el.querySelector('.rn-qcell-label').textContent = cell.label;
+    el.querySelector('.rn-qcell-detail').textContent = cell.detail;
+    const pct = cell.pct;
+    el.querySelector('.rn-qcell-pct').textContent = pct == null ? 'preparando…' : `${pct}%`;
+    el.querySelector('.rn-qcell-fill').style.width = `${pct || 0}%`;
+    const rm = el.querySelector('.rn-qcell-rm');
+    rm.theme = this.theme || 'default';
+    rm.classList.toggle('hidden', cell.kind !== 'pending');
+    rm.disabled = this.disabled;
+    if (cell.qid != null) rm.dataset.qid = String(cell.qid);
+    else delete rm.dataset.qid;
+  }
+
+  /** Flechas de la cola: visibles solo si las celdas desbordan, y activas según el lado. */
+  _syncQueueArrows() {
+    const list = this._queueList;
+    const overflow = list.scrollWidth - list.clientWidth > 1;
+    this._btnQPrev.classList.toggle('hidden', !overflow);
+    this._btnQNext.classList.toggle('hidden', !overflow);
+    if (!overflow) return;
+    this._btnQPrev.disabled = list.scrollLeft <= 1;
+    this._btnQNext.disabled = list.scrollLeft + list.clientWidth >= list.scrollWidth - 1;
+  }
+
+  _scrollQueue(dir) {
+    const list = this._queueList;
+    list.scrollBy({ left: dir * Math.max(160, list.clientWidth * 0.8), behavior: 'smooth' });
+  }
+
+  /** Actualiza el avance de la corrida en curso a partir de una línea del script. */
+  _trackProgress(line) {
+    const m = PROGRESS_RE.exec(line);
+    if (!m || this._streamRunId == null) return;
+    this._progress = { runId: this._streamRunId, done: Number(m[1]), total: Number(m[2]) };
+    if (this._current?.runId === this._streamRunId) this._renderQueue();
+  }
+
+  /** La celda de la corrida que terminó se completa al 100 % y luego desaparece. */
+  _finishCurrentCell(runId) {
+    const cur = this._current?.runId === runId ? this._current : null;
+    this._current = null;
+    if (!cur) return;
+    clearTimeout(this._finishTimer);
+    this._finishing = cur;
+    this._renderQueue();
+    this._finishTimer = setTimeout(() => {
+      this._finishing = null;
+      this._renderQueue();
+    }, QUEUE_CELL_EXIT_MS);
   }
 
   _runHeader(meta) {
@@ -1054,6 +1180,7 @@ export class QaRunner extends HTMLElement {
   _announceRun(run) {
     this._seenRunId = run.runId;
     const meta = run.meta || null;
+    if (run.running) this._current = { runId: run.runId, meta: meta || {}, command: run.command || '' };
     const text = `${this._runHeader(meta)}$ ${run.command || ''}`;
     if (this._consoleFresh) {
       this._consoleOutput.textContent = `${text}\n`;
@@ -1138,10 +1265,14 @@ export class QaRunner extends HTMLElement {
     const runParam = runId != null ? `&run=${encodeURIComponent(runId)}` : '';
     const es = new EventSource(`/api/runner/stream?from=${fromIdx}${runParam}`);
     this._eventSource = es;
+    this._streamRunId = runId;
 
     es.addEventListener('log', e => {
-      try { this._appendConsole(JSON.parse(e.data)); }
-      catch (_) { this._appendConsole(e.data); }
+      let line;
+      try { line = JSON.parse(e.data); }
+      catch (_) { line = e.data; }
+      this._appendConsole(line);
+      this._trackProgress(String(line));
     });
 
     es.addEventListener('done', e => {
@@ -1150,6 +1281,7 @@ export class QaRunner extends HTMLElement {
       let rc = -1;
       try { rc = JSON.parse(e.data).exitCode; } catch (_) {}
 
+      this._finishCurrentCell(runId);
       this._setRunning(false);
       this._setServerVisual('ok', 'Servidor listo');
 
@@ -1178,6 +1310,7 @@ export class QaRunner extends HTMLElement {
       if (this._eventSource === es) {
         es.close();
         this._eventSource = null;
+        this._current = null;
         this._setRunning(false);
         this._setServerVisual('warn', 'Conexión perdida');
         this._statusTxt.textContent = 'Se perdió la conexión con el servidor.';
@@ -1214,6 +1347,7 @@ export class QaRunner extends HTMLElement {
   }
 
   _onDestroy() {
+    this._queueResize?.disconnect();
     this._storyChecklist?.destroy?.();
     this._testsChecklist?.destroy?.();
     this._commitsChecklist?.destroy?.();
@@ -1247,6 +1381,13 @@ export class QaRunner extends HTMLElement {
     this._btnClear.addEventListener('click', () => this.clearConsole());
     this._btnResume.addEventListener('click', () => this.resumeQueue());
     this._btnClearQueue.addEventListener('click', () => this.clearQueue());
+    this._btnQPrev.addEventListener('click', () => this._scrollQueue(-1));
+    this._btnQNext.addEventListener('click', () => this._scrollQueue(1));
+    this._queueList.addEventListener('scroll', () => this._syncQueueArrows(), { passive: true });
+    if (typeof ResizeObserver === 'function') {
+      this._queueResize = new ResizeObserver(() => this._syncQueueArrows());
+      this._queueResize.observe(this._queueList);
+    }
     this._queueList.addEventListener('click', e => {
       const btn = e.target.closest('[data-qid]');
       if (!btn || btn.disabled || this.disabled) return;

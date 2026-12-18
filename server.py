@@ -12,6 +12,7 @@ Uso:
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -300,6 +301,9 @@ def pick_directory_native(initial_dir=""):
     return False, "", False
 
 
+PROGRESS_RE = re.compile(r"^>> Progreso: (\d+)/(\d+)\s*$")
+
+
 class RunnerManager:
     def __init__(self, script_path):
         self.script_path = script_path
@@ -316,6 +320,7 @@ class RunnerManager:
         self.history = {}
         # Cola de corridas: al terminar una, se lanza la siguiente salvo que el usuario la detuviera.
         self.current_meta = {}
+        self.progress = None   # {"done": n, "total": m} según ">> Progreso: n/m" del script
         self.queue = []
         self.queue_seq = 0
         self.queue_paused = False
@@ -330,6 +335,7 @@ class RunnerManager:
                 "exitCode": self.exit_code,
                 "command": self.command_str,
                 "current": dict(self.current_meta) if self.running else None,
+                "progress": dict(self.progress) if self.running and self.progress else None,
                 "runs": self._recent_runs_locked(),
                 "queue": [self._queue_view(item) for item in self.queue],
                 "queuePaused": self.queue_paused,
@@ -461,6 +467,7 @@ class RunnerManager:
         self.stop_requested = False
         self.exit_code = None
         self.logs = []
+        self.progress = None
         self.current_meta = dict(meta or {})
         self.command_str = " ".join(shlex.quote(a) for a in argv)
 
@@ -576,7 +583,11 @@ class RunnerManager:
                 with self.lock:
                     if run_id != self.run_id:
                         break
-                    self.logs.append(line.rstrip("\r\n"))
+                    text = line.rstrip("\r\n")
+                    self.logs.append(text)
+                    m = PROGRESS_RE.match(text)
+                    if m:
+                        self.progress = {"done": int(m.group(1)), "total": int(m.group(2))}
                     self.cond.notify_all()
         finally:
             rc = proc.wait()
