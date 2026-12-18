@@ -164,6 +164,12 @@
   font-weight: 700;
 }
 
+/* Leyenda activable (atributo activatable): abre el elemento sin marcarlo */
+.cl-item-label.is-activator { flex: 0 1 auto; cursor: pointer; }
+.cl-item-label.is-activator:hover { text-decoration: underline; }
+.cl-item.is-active { box-shadow: inset 3px 0 0 var(--cl-pri, var(--_cl-pri)); }
+.cl-item.is-active .cl-item-label { font-weight: 700; }
+
 .cl-item-meta {
   font-family: var(--cl-mono, var(--_mono));
   font-size: 0.73rem;

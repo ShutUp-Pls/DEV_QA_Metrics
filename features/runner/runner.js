@@ -37,7 +37,6 @@ registerFeatureState(FEATURE_NAME, RUNNER_INITIAL_STATE);
 
 const DEFAULT_CONFIG = Object.freeze({
   script: 'features/runner/pytest_history_oev.sh',
-  recoverScript: 'features/runner/recover_pytest_history.sh',
   rama: 'main',
   ejecuciones: 7,
   fuente: 'worktree',
@@ -50,18 +49,22 @@ function shellQuote(arg) {
   return /^[a-zA-Z0-9_./:@=^,+~-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
 }
 
-function hashMatches(a, b) {
-  const ha = String(a || '').trim().toLowerCase();
-  const hb = String(b || '').trim().toLowerCase();
-  if (!ha || !hb) return false;
-  return ha === hb || ha.startsWith(hb) || hb.startsWith(ha);
-}
-
 function loadPrefs() {
   try { return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}'); }
   catch (_) { return {}; }
 }
 
+/** Ruta de un archivo (.csv / .py) de una historia tal como la describe `projectRoute`. */
+function storyFileRoute(story, ext) {
+  const raw = String(story?.[`${ext}Path`] || '').replace(/\\/g, '/').replace(/^\/+|^\.\//g, '').trim();
+  const ok = story?.[`${ext}Status`] === 'ok' && Boolean(raw);
+  return { path: ok ? raw : '', status: story?.[`${ext}Status`] || 'missing' };
+}
+
+/**
+ * <qa-runner>: consola de pytest_history_oev.sh. Cada historia guarda su propia selección
+ * de tests y commits; las historias marcadas forman el lote que se envía a la cola de server.py.
+ */
 export class QaRunner extends HTMLElement {
   static get observedAttributes() {
     return ['open', 'theme', 'disabled'];
@@ -73,7 +76,6 @@ export class QaRunner extends HTMLElement {
     this._open = false;
     this._reflecting = false;
     this._serverAvailable = false;
-    this._recoverAvailable = false;
     this._running = false;
     this._phase = 'idle';           // 'idle' | 'running' | 'done' | 'error'
     this._lastExitCode = null;
@@ -87,24 +89,20 @@ export class QaRunner extends HTMLElement {
     this._linkedPyRoute = null;
     this._projectCommits = [];
     this._projectBranch = '';
-    this._branchUserEdited = false;
     this._context = null;
+    this._describeStory = null;     // hook (key) => Promise<{ tests: string[], usHint }>
 
-    this._testMode = 'all';         // 'all' | 'selected'
-    this._selectedTests = new Set();
-    this._initializedTests = false;
-
-    this._commitMode = 'selected';  // 'selected' | 'all' | 'missing'
-    this._selectedCommits = new Set();
-    this._initializedCommits = false;
+    // Selección por historia: key → { tests, usHint, allTests, selTests, allCommits, selCommits, describing }
+    this._stories = new Map();
+    this._pairsRef = null;
+    this._batch = new Set();        // historias marcadas para ejecutar
+    this._batchInitialized = false;
 
     // Cola de corridas (vive en server.py): se refleja aquí desde /api/runner/status
     this._queue = [];
     this._queuePaused = false;
-    this._currentRun = null;        // { storyKey, label, detail } de la corrida en curso
-    this._seenRunId = null;         // última corrida anunciada en la consola
+    this._seenRunId = null;         // última corrida mostrada en la consola
     this._consoleFresh = true;      // la consola solo muestra el mensaje inicial
-    this._storySig = '';
 
     const root = this.attachShadow({ mode: 'open' });
     this._styles = createStyleManager(root, CSS_URL);
@@ -119,41 +117,40 @@ export class QaRunner extends HTMLElement {
           <b>Ejecutar pytest_history_oev.sh</b>
           <qa-badge data-ref="serverBadge" class="rn-server-badge" pill bordered size="sm" tone="neutral">Comprobando servidor...</qa-badge>
         </div>
-        <div class="rn-row">
-          <qa-button data-ref="btnRecover" size="xs" disabled title="Restaurar rama original y stash si una ejecución previa se interrumpió bruscamente">🛠️ Recuperar repo</qa-button>
-        </div>
       </div>
 
       <div class="rn-steps" part="steps">
         <div class="rn-step">
-          <div class="rn-step-lbl">1 · ¿De qué historia?</div>
+          <div class="rn-step-lbl">1 · ¿Qué historias ejecutar?</div>
+          <div class="rn-step-hint">Clic en el nombre para ver y editar sus tests y commits; clic en el check para incluirla en el lote.</div>
           <qa-checklist
             data-ref="storyChecklist"
             part="story-checklist"
+            activatable
             search-placeholder="Buscar historia..."
             empty-text="Sin historias detectadas."
             no-match-text="No hay historias que coincidan con la búsqueda."
-            aria-label="Historia de usuario cuyos tests ejecuta la consola"
+            aria-label="Historias de usuario del lote"
           ></qa-checklist>
         </div>
 
         <div class="rn-step">
-          <div class="rn-step-lbl">2 · ¿Qué tests de la historia ejecutar?</div>
+          <div class="rn-step-lbl" data-ref="testsLbl">2 · Tests de la historia</div>
           <qa-checklist
             data-ref="testsChecklist"
             part="tests-checklist"
             search-placeholder="Buscar por nombre o AC..."
-            empty-text="Sin tests cargados en el CSV."
+            empty-text="Sin tests en la historia."
             no-match-text="No hay tests que coincidan con la búsqueda."
           ></qa-checklist>
         </div>
 
         <div class="rn-step">
-          <div class="rn-step-lbl">3 · ¿En qué commits?</div>
+          <div class="rn-step-lbl" data-ref="commitsLbl">3 · Commits de la historia</div>
           <qa-checklist
             data-ref="commitsChecklist"
             part="commits-checklist"
-            search-placeholder="Buscar por hash, fecha, mensaje o estado..."
+            search-placeholder="Buscar por hash, fecha o mensaje..."
             empty-text="Sin commits detectados en el repositorio git."
             no-match-text="No hay commits que coincidan con la búsqueda."
           ></qa-checklist>
@@ -168,7 +165,6 @@ export class QaRunner extends HTMLElement {
         <label class="rn-chk-label">
           <input type="checkbox" data-ref="autoRefresh" checked> Actualizar datos al terminar
         </label>
-        <qa-button data-ref="btnToggleAdv" class="rn-ml-auto" variant="ghost" size="xs" aria-expanded="false">⚙ Opciones avanzadas ▾</qa-button>
       </div>
 
       <div data-ref="queueBox" class="rn-queue hidden" part="queue">
@@ -183,66 +179,18 @@ export class QaRunner extends HTMLElement {
         <ol data-ref="queueList" class="rn-queue-list"></ol>
       </div>
 
-      <div data-ref="advBox" class="rn-adv hidden" part="advanced">
-        <div class="rn-adv-grid">
-          <div class="rn-adv-item">
-            <label class="rn-chk-label"><input type="checkbox" data-ref="useUs" checked> Marker historia (<code>--us</code>)</label>
-            <input type="text" data-ref="usInput">
-          </div>
-          <div data-ref="advCsvWrap" class="rn-adv-item">
-            <label>CSV objetivo (<code>--csv</code>)
-              <input type="text" data-ref="csvInput" readonly placeholder="Sin archivo .csv seleccionado en la ruta">
-            </label>
-          </div>
-          <div data-ref="advPyWrap" class="rn-adv-item">
-            <label>Archivo de tests (<code>--py</code>)
-              <input type="text" data-ref="pyInput" readonly placeholder="Sin archivo .py seleccionado en la ruta">
-            </label>
-          </div>
-          <div class="rn-adv-item">
-            <label>Rama git de análisis (commits)
-              <input type="text" data-ref="branch" value="main">
-            </label>
-          </div>
-          <div class="rn-adv-item">
-            <label>Fuente de archivos de test
-              <select data-ref="fuente">
-                <option value="worktree">worktree (carpeta actual)</option>
-                <option value="rama">rama (último commit)</option>
-              </select>
-            </label>
-          </div>
-          <div class="rn-adv-item">
-            <label>Timeout por ejecución (s)
-              <input type="number" data-ref="timeout" min="0" value="0" title="0 = sin límite">
-            </label>
-          </div>
-          <div class="rn-adv-item">
-            <label>Entorno virtual (VENV)
-              <input type="text" data-ref="venv" placeholder="Vacío = python3 del sistema">
-            </label>
-          </div>
-          <div class="rn-adv-item rn-adv-wide">
-            <label>Argumentos extra para pytest (tras <code>--</code>)
-              <input type="text" data-ref="extra">
-            </label>
-          </div>
-        </div>
-      </div>
-
       <div class="rn-term" part="terminal">
         <div class="rn-term-bar">
           <span class="rn-prompt">$</span>
           <code data-ref="cmdPreview">./features/runner/pytest_history_oev.sh</code>
           <div class="rn-row">
-            <qa-button data-ref="btnCopyCmd" size="xs" title="Copiar comando">📋 Copiar</qa-button>
+            <qa-button data-ref="btnCopyCmd" size="xs" title="Copiar comandos del lote">📋 Copiar</qa-button>
             <qa-button data-ref="btnRun" variant="primary" size="xs">▶ Ejecutar</qa-button>
-            <qa-button data-ref="btnEnqueue" class="hidden" variant="primary" size="xs" title="Ejecutar esta historia con la selección actual cuando termine lo que está en curso">➕ Añadir a la cola</qa-button>
             <qa-button data-ref="btnStop" class="hidden" size="xs">⏹ Detener</qa-button>
             <qa-button data-ref="btnClear" size="xs" title="Limpiar salida">🧹</qa-button>
           </div>
         </div>
-        <pre data-ref="consoleOutput" class="rn-console">Listo. Elige el alcance arriba y presiona Ejecutar.</pre>
+        <pre data-ref="consoleOutput" class="rn-console">Listo. Marca las historias del lote y presiona Ejecutar.</pre>
         <div class="rn-term-foot">
           <span data-ref="statusTxt">En espera</span>
           <qa-button data-ref="btnPin" class="hidden" size="xs" title="Volver al final y reactivar seguimiento automático">↓ Seguir últimos mensajes</qa-button>
@@ -256,109 +204,91 @@ export class QaRunner extends HTMLElement {
     const q = ref => panel.querySelector(`[data-ref="${ref}"]`);
     this._serverDot = q('serverDot');
     this._serverBadge = q('serverBadge');
-    this._btnRecover = q('btnRecover');
+    this._testsLbl = q('testsLbl');
+    this._commitsLbl = q('commitsLbl');
 
-    this._testsChecklist = createChecklist(q('testsChecklist'), {
-      theme: this.theme,
-      summary: 'Sin tests cargados',
-      actions: this._getTestActions(),
-      onChange: ({ selected }) => {
-        this._testMode = 'selected';
-        this._initializedTests = true;
-        this._selectedTests = new Set(selected);
-        this._syncTestChecklistMeta();
-        this._refreshMissingCommits();
-      },
-      onAction: ({ actionId }) => {
-        const tests = this._context?.tests || [];
-        this._initializedTests = true;
-        if (actionId === 'all') {
-          this._testMode = 'all';
-          this._selectedTests = new Set(tests.map(t => t.name));
-        } else if (actionId === 'none') {
-          this._testMode = 'selected';
-          this._selectedTests.clear();
-        }
-        this._testsChecklist.setState({
-          selected: this._selectedTests,
-          actions: this._getTestActions(),
-          summary: this._getTestSummary()
-        });
-        this._refreshMissingCommits();
-      }
-    });
-
-    this._commitsChecklist = createChecklist(q('commitsChecklist'), {
-      theme: this.theme,
-      summary: 'Sin commits cargados',
-      actions: this._getCommitActions(),
-      onChange: ({ selected }) => {
-        this._commitMode = 'selected';
-        this._initializedCommits = true;
-        this._selectedCommits = new Set(selected);
-        this._syncCommitChecklistMeta();
-        this._renderCommandPreview();
-      },
-      onAction: ({ actionId }) => {
-        const commits = this._resolveCommits();
-        this._initializedCommits = true;
-        if (actionId === 'all') {
-          this._commitMode = 'all';
-          this._selectedCommits = new Set(commits.map(c => c.hash));
-        } else if (actionId === 'missing') {
-          this._commitMode = 'missing';
-          this._selectedCommits = new Set(this._getMissingCommitHashes());
-        }
-        this._commitsChecklist.setState({
-          selected: this._selectedCommits,
-          actions: this._getCommitActions(),
-          summary: this._getCommitSummary()
-        });
-        this._renderCommandPreview();
-      }
-    });
-
-    // Selección única: elegir aquí cambia la historia activa de la app (igual que «Proyecto y rutas»).
-    // Sigue habilitada durante una corrida para preparar y encolar la siguiente historia.
+    // Historias: el check decide si entra en el lote; la leyenda cambia la historia que se ve
     this._storyChecklist = createChecklist(q('storyChecklist'), {
       theme: this.theme,
-      summary: 'Sin historias detectadas',
-      onChange: ({ id, checked }) => {
-        const active = getProjectRouteActiveStory()?.key || '';
-        if (!checked || id === active) {
-          this._storySig = '';
-          this._syncStoryPicker();
-          return;
-        }
-        this._storyChecklist.setState({ selected: [id] });
-        // Se invalida para que la próxima sincronización refleje la historia que realmente quedó activa
-        this._storySig = '';
+      actions: [
+        { id: 'all', label: 'Todos', title: 'Incluir todas las historias en el lote' },
+        { id: 'none', label: 'Ninguno', title: 'Vaciar el lote' }
+      ],
+      onChange: ({ selected }) => {
+        this._batchInitialized = true;
+        this._batch = new Set(selected);
+        this._renderStoryPicker();
+        this._renderCommandPreview();
+      },
+      onAction: ({ actionId }) => {
+        this._batchInitialized = true;
+        this._batch = actionId === 'all'
+          ? new Set(getProjectRoutePairs().map(s => s.key))
+          : new Set();
+        this._renderStoryPicker();
+        this._renderCommandPreview();
+      },
+      onActivate: ({ id }) => {
+        if (!id || id === getProjectRouteActiveStory()?.key) return;
         // Se vacía antes para que volver a pedir la misma historia también dispare la interacción
         this._publishState({ storyKey: '' });
         this._publishState({ storyKey: id });
       }
     });
 
+    this._testsChecklist = createChecklist(q('testsChecklist'), {
+      theme: this.theme,
+      actions: [
+        { id: 'all', label: 'Todos', title: 'Ejecutar todos los tests de la historia' },
+        { id: 'none', label: 'Ninguno', title: 'Deseleccionar todos' }
+      ],
+      onChange: ({ selected }) => {
+        const st = this._viewedStory();
+        if (!st) return;
+        st.selTests = new Set(selected);
+        st.allTests = Boolean(st.tests?.length) && st.tests.every(n => st.selTests.has(n));
+        this._afterSelectionChange();
+      },
+      onAction: ({ actionId }) => {
+        const st = this._viewedStory();
+        if (!st) return;
+        st.allTests = actionId === 'all';
+        st.selTests = new Set(st.allTests ? (st.tests || []) : []);
+        this._renderTestPicker();
+        this._afterSelectionChange();
+      }
+    });
+
+    this._commitsChecklist = createChecklist(q('commitsChecklist'), {
+      theme: this.theme,
+      actions: [
+        { id: 'all', label: 'Todos', title: 'Todos los commits de la rama (--reemplazar)' },
+        { id: 'none', label: 'Ninguno', title: 'Deseleccionar todos' }
+      ],
+      onChange: ({ selected }) => {
+        const st = this._viewedStory();
+        if (!st) return;
+        const commits = this._resolveCommits();
+        st.selCommits = new Set(selected);
+        st.allCommits = commits.length > 0 && commits.every(c => st.selCommits.has(c.hash));
+        this._afterSelectionChange();
+      },
+      onAction: ({ actionId }) => {
+        const st = this._viewedStory();
+        if (!st) return;
+        st.allCommits = actionId === 'all';
+        st.selCommits = new Set(st.allCommits ? this._resolveCommits().map(c => c.hash) : []);
+        this._renderCommitPicker();
+        this._afterSelectionChange();
+      }
+    });
+
     this._execs = q('execs');
     this._autoRefresh = q('autoRefresh');
-    this._btnToggleAdv = q('btnToggleAdv');
-    this._advBox = q('advBox');
-    this._useUs = q('useUs');
-    this._usInput = q('usInput');
-    this._advCsvWrap = q('advCsvWrap');
-    this._csvInput = q('csvInput');
-    this._advPyWrap = q('advPyWrap');
-    this._pyInput = q('pyInput');
-    this._branch = q('branch');
-    this._fuente = q('fuente');
-    this._timeout = q('timeout');
-    this._venv = q('venv');
-    this._extra = q('extra');
 
     this._cmdPreview = q('cmdPreview');
     this._btnCopyCmd = q('btnCopyCmd');
     this._btnRun = q('btnRun');
-    this._btnEnqueue = q('btnEnqueue');
     this._btnStop = q('btnStop');
     this._btnClear = q('btnClear');
     this._consoleOutput = q('consoleOutput');
@@ -371,10 +301,8 @@ export class QaRunner extends HTMLElement {
     this._btnResume = q('btnResume');
     this._btnClearQueue = q('btnClearQueue');
 
-    this._panelButtons = [this._btnRecover, this._btnToggleAdv, this._btnResume, this._btnClearQueue];
-    this._termButtons = [
-      this._btnCopyCmd, this._btnRun, this._btnEnqueue, this._btnStop, this._btnClear, this._btnPin
-    ];
+    this._panelButtons = [this._btnResume, this._btnClearQueue];
+    this._termButtons = [this._btnCopyCmd, this._btnRun, this._btnStop, this._btnClear, this._btnPin];
 
     this._bindEvents();
   }
@@ -459,6 +387,12 @@ export class QaRunner extends HTMLElement {
     return next;
   }
 
+  /** Hook de la aplicación para conocer los tests de una historia sin activarla. */
+  setStoryDescriber(fn) {
+    this._describeStory = typeof fn === 'function' ? fn : null;
+    this._syncStories();
+  }
+
   /** Actualiza la ruta del repositorio recibida vía interacción con `projectRoute`. */
   setRepo(repoPath) {
     this.setProjectContext({ repo: repoPath });
@@ -477,56 +411,44 @@ export class QaRunner extends HTMLElement {
   } = {}) {
     const nextRepo = String(repo || '').trim();
     const repoChanged = nextRepo !== this._linkedRepo;
-    const nextBranch = String(gitBranch || '').trim();
 
     this._linkedRepo = nextRepo;
     this._linkedCsvRoute = csvRoute ? { ...csvRoute } : null;
     this._linkedPyRoute = pyRoute ? { ...pyRoute } : null;
     this._projectCommits = Array.isArray(commits) ? commits : [];
-    this._projectBranch = nextBranch;
+    this._projectBranch = String(gitBranch || '').trim();
 
     if (repoChanged) {
-      this._branchUserEdited = false;
-      this._initializedCommits = false;
-      this._selectedCommits.clear();
+      this._stories.clear();
+      this._batch.clear();
+      this._batchInitialized = false;
+      this._pairsRef = null;
     }
 
-    if (nextBranch && (!this._branchUserEdited || repoChanged)) {
-      this._branch.value = nextBranch;
-    }
-
-    this._syncStoryPicker();
-    this._syncRouteInputs();
-    this._syncCommitSelectionOnContext({ resetPairDefaults: repoChanged });
-    this._renderCommitPicker();
+    this._syncStories();
     this._syncRunningUI();
-    this._renderCommandPreview();
   }
 
-  /** Recibe el contexto de dominio y sincroniza los selectores y la vista previa. */
-  updateContext(ctx, { resetPairDefaults = false } = {}) {
+  /** Recibe el contexto de dominio de la historia activa (sus tests y marcador). */
+  updateContext(ctx) {
     if (ctx) this._context = ctx;
-
-    this._syncTestSelectionOnContext({ resetPairDefaults });
-    this._syncCommitSelectionOnContext({ resetPairDefaults });
-
-    if (resetPairDefaults || !this._usInput.value.trim()) {
-      this._usInput.value = this._context?.usHint || '';
+    const key = this._context?.storyKey;
+    if (key) {
+      const st = this._ensureStory(key);
+      st.tests = (this._context.tests || []).map(t => t.name);
+      st.testInfo = new Map((this._context.tests || []).map(t => [t.name, t]));
+      st.usHint = this._context.usHint || st.usHint || '';
+      this._pruneTests(st);
     }
-
-    this._syncStoryPicker();
-    this._syncRouteInputs();
-    this._renderTestPicker();
-    this._renderCommitPicker();
-    this._renderCommandPreview();
+    this._syncStories();
   }
 
   getCommand() {
-    return this._buildCliPreview();
+    return this._buildBatchPreview();
   }
 
   copyCommand() {
-    copiarAlPortapapeles(this._buildCliPreview(), 'Comando copiado al portapapeles');
+    copiarAlPortapapeles(this._buildBatchPreview(), 'Comandos copiados al portapapeles');
   }
 
   clearConsole() {
@@ -541,13 +463,22 @@ export class QaRunner extends HTMLElement {
     return { phase: this._phase, exitCode: this._lastExitCode };
   }
 
+  /** Historias marcadas para el lote, en el orden en que se ejecutarán. */
+  getBatch() {
+    return getProjectRoutePairs().filter(s => this._batch.has(s.key)).map(s => s.key);
+  }
+
+  /** Corridas pendientes de la cola: [{ id, storyKey, label, detail, command }]. */
+  getQueue() {
+    return this._queue.map(item => ({ ...item }));
+  }
+
   async checkServer() {
     try {
       const resp = await fetch('/api/runner/status', { cache: 'no-store' });
       if (!resp.ok) throw new Error('no backend');
       const data = await resp.json();
       this._serverAvailable = Boolean(data.ok && data.scriptFound);
-      this._recoverAvailable = Boolean(data.ok && data.recoverScriptFound);
 
       this._applyQueueStatus(data);
 
@@ -573,93 +504,83 @@ export class QaRunner extends HTMLElement {
       if (data.running) this._setPhase('running');
       this._publishState({
         serverAvailable: this._serverAvailable,
-        recoverAvailable: this._recoverAvailable,
         status: data.running ? 'running' : (data.scriptFound ? 'ready' : 'error')
       });
     } catch (_) {
       this._serverAvailable = false;
-      this._recoverAvailable = false;
       this._setServerVisual('warn', 'Solo copiar comando (inicia con: python3 server.py)');
       this._setRunning(false);
       this._publishState({
         serverAvailable: false,
-        recoverAvailable: false,
         status: 'offline'
       });
     }
   }
 
+  /**
+   * Envía el lote a la cola de server.py, una corrida por historia marcada. Si no hay nada
+   * en curso, la primera arranca de inmediato; si hay, esperan a que termine.
+   */
   async run() {
     if (this.disabled) return;
     if (!this._serverAvailable) {
       showToast('Inicia la app con "python3 server.py" para ejecutar directo.', 'warn');
       return;
     }
-
-    const payload = this._buildPayload();
-    if (!this._validatePayload(payload)) return;
-
-    this._savePrefs();
-    const cmd = this._buildCliPreview(payload);
-    payload.meta = this._storyMeta();
-    this._consoleOutput.textContent = `${this._runHeader(payload.meta)}$ ${cmd}\n`;
-    this._consoleFresh = false;
-    this._currentRun = payload.meta;
-    this._scrollConsoleToBottom();
-    this._statusTxt.textContent = 'Ejecutando pytest_history_oev.sh...';
-    this._setRunning(true);
-    this._setPhase('running');
-    this._emit('runner-start', { kind: 'run', command: cmd, payload });
-
-    try {
-      const resp = await fetch('/api/runner/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      const data = await resp.json();
-      if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-      this._seenRunId = data.runId;
-      this._setServerVisual('run', 'Ejecutando...');
-      this._attachStream(0, data.runId);
-      this._syncStoryPicker();
-    } catch (e) {
-      this._currentRun = null;
-      this._setRunning(false);
-      this._appendConsole(`[ERROR] ${e.message}`);
-      this._statusTxt.textContent = `Error: ${e.message}`;
-      this._publishState({ status: 'error' });
-      this._setPhase('error');
-      this._emit('runner-error', { kind: 'run', error: e.message });
-      showToast('Error al iniciar script: ' + e.message, 'err');
-    }
-  }
-
-  /**
-   * Añade a la cola la historia activa con la selección actual de tests y commits.
-   * Se ejecutará cuando termine la corrida en curso (si no hay ninguna, arranca de inmediato).
-   */
-  async enqueue() {
-    if (this.disabled) return;
-    if (!this._serverAvailable) {
-      showToast('Inicia la app con "python3 server.py" para usar la cola.', 'warn');
+    if (!this._resolveRepo()) {
+      showToast('Conecta primero una ruta local del proyecto en el panel superior.', 'warn');
       return;
     }
-    const payload = this._buildPayload();
-    if (!this._validatePayload(payload)) return;
+
+    const keys = this.getBatch();
+    if (!keys.length) {
+      showToast('Marca al menos una historia en el lote.', 'warn');
+      return;
+    }
+    const invalid = keys.map(k => [k, this._storyProblem(k)]).filter(([, p]) => p);
+    if (invalid.length) {
+      const [k, problem] = invalid[0];
+      showToast(`${this._storyLabel(k)}: ${problem}`, 'warn');
+      return;
+    }
 
     this._savePrefs();
-    payload.meta = this._storyMeta();
+    const wasRunning = this._running;
+    let added = 0;
     try {
-      const data = await this._queueRequest({ action: 'add', payload });
-      if (!data.started) {
-        const pos = this._queue.length + 1;
-        showToast(`«${payload.meta.label || 'Historia'}» añadida a la cola (#${pos})`, 'ok');
+      for (const key of keys) {
+        await this._queueRequest({ action: 'add', payload: this._buildStoryPayload(key) });
+        added++;
       }
+      if (!wasRunning && this._queuePaused) await this._queueRequest({ action: 'resume' });
     } catch (e) {
-      showToast('No se pudo añadir a la cola: ' + e.message, 'err');
+      showToast(`No se pudo enviar ${this._storyLabel(keys[added])}: ${e.message}`, 'err');
+    }
+
+    if (added) {
+      this._batch.clear();
+      this._batchInitialized = true;
+      this._renderStoryPicker();
+      this._renderCommandPreview();
+      showToast(
+        wasRunning
+          ? `${added} historia(s) en cola: se ejecutarán al terminar la corrida en curso.`
+          : `Ejecutando ${added} historia(s) en orden.`,
+        'ok'
+      );
     }
     await this.checkServer();
+  }
+
+  async stop() {
+    try {
+      const resp = await fetch('/api/runner/stop', { method: 'POST' });
+      const data = await resp.json();
+      this._statusTxt.textContent = data.message || 'Deteniendo...';
+      showToast(data.message || 'Señal de detención enviada', 'warn');
+    } catch (e) {
+      showToast('No se pudo detener el proceso: ' + e.message, 'err');
+    }
   }
 
   /** Quita de la cola la corrida pendiente indicada. */
@@ -686,74 +607,6 @@ export class QaRunner extends HTMLElement {
     await this.checkServer();
   }
 
-  /** Corridas pendientes de la cola: [{ id, storyKey, label, detail, command }]. */
-  getQueue() {
-    return this._queue.map(item => ({ ...item }));
-  }
-
-  async recover() {
-    if (this.disabled) return;
-    if (!this._recoverAvailable) {
-      showToast('Script de recuperación no disponible (inicia con "python3 server.py").', 'warn');
-      return;
-    }
-
-    const p = this._buildPayload();
-    if (!p.repo) {
-      showToast('Conecta primero una ruta local del proyecto para recuperar el repositorio.', 'warn');
-      return;
-    }
-
-    const okConfirm = confirm(
-      '¿Recuperar el repositorio de una ejecución interrumpida?\n\n' +
-      'Esto limpiará los archivos temporales del commit actual, volverá a la rama original y aplicará el stash de pytest_history_oev.sh si existe.'
-    );
-    if (!okConfirm) return;
-
-    const payload = { repo: p.repo, branch: p.branch, csv: p.csv };
-    const cmd = this._buildRecoverCliPreview(payload);
-
-    this._consoleOutput.textContent = `$ ${cmd}\n`;
-    this._scrollConsoleToBottom();
-    this._statusTxt.textContent = 'Ejecutando recover_pytest_history.sh...';
-    this._setRunning(true);
-    this._setPhase('running');
-    this._emit('runner-start', { kind: 'recover', command: cmd, payload });
-
-    try {
-      const resp = await fetch('/api/runner/recover', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      const data = await resp.json();
-      if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-      this._seenRunId = data.runId;
-      this._consoleFresh = false;
-      this._setServerVisual('run', 'Recuperando repo...');
-      this._attachStream(0, data.runId);
-    } catch (e) {
-      this._setRunning(false);
-      this._appendConsole(`[ERROR] ${e.message}`);
-      this._statusTxt.textContent = `Error: ${e.message}`;
-      this._publishState({ status: 'error' });
-      this._setPhase('error');
-      this._emit('runner-error', { kind: 'recover', error: e.message });
-      showToast('Error al recuperar repo: ' + e.message, 'err');
-    }
-  }
-
-  async stop() {
-    try {
-      const resp = await fetch('/api/runner/stop', { method: 'POST' });
-      const data = await resp.json();
-      this._statusTxt.textContent = data.message || 'Deteniendo...';
-      showToast(data.message || 'Señal de detención enviada', 'warn');
-    } catch (e) {
-      showToast('No se pudo detener el proceso: ' + e.message, 'err');
-    }
-  }
-
   /* ── Internos: configuración y preferencias ── */
 
   async _hydrateConfig() {
@@ -768,13 +621,7 @@ export class QaRunner extends HTMLElement {
     }
 
     const prefs = loadPrefs();
-    const rcfg = this._config;
-    const activeBranch = this._projectBranch || getProjectRouteGitBranch();
-    this._branch.value = activeBranch || rcfg.rama || 'main';
-    this._execs.value = prefs.execs || rcfg.ejecuciones || 7;
-    this._fuente.value = prefs.fuente || rcfg.fuente || 'worktree';
-    this._venv.value = prefs.venv ?? rcfg.venv ?? '';
-    this._timeout.value = prefs.timeout ?? rcfg.timeout ?? 0;
+    this._execs.value = prefs.execs || this._config.ejecuciones || 7;
     if (typeof prefs.autoRefresh === 'boolean') {
       this._autoRefresh.checked = prefs.autoRefresh;
     }
@@ -788,91 +635,351 @@ export class QaRunner extends HTMLElement {
     try {
       localStorage.setItem(PREFS_KEY, JSON.stringify({
         execs: this._execs.value || '',
-        fuente: this._fuente.value || 'worktree',
-        venv: this._venv.value || '',
-        timeout: this._timeout.value || '0',
         autoRefresh: Boolean(this._autoRefresh.checked)
       }));
     } catch (_) {}
   }
 
-  /* ── Internos: helpers de contexto y selectores ── */
+  /* ── Internos: selección por historia ── */
 
-  /**
-   * Refleja en el cuadro de historias las de `projectRoute`, la activa (seleccionada)
-   * y su estado en la consola: en ejecución o en cola.
-   */
-  _syncStoryPicker() {
+  _ensureStory(key) {
+    let st = this._stories.get(key);
+    if (!st) {
+      st = {
+        tests: null,            // nombres de tests (null = aún no se conocen)
+        testInfo: new Map(),
+        usHint: '',
+        allTests: true,
+        selTests: new Set(),
+        allCommits: false,
+        selCommits: null,       // null = por defecto, el último commit
+        describing: false
+      };
+      this._stories.set(key, st);
+    }
+    return st;
+  }
+
+  _viewedStory() {
+    const key = getProjectRouteActiveStory()?.key;
+    return key ? this._ensureStory(key) : null;
+  }
+
+  _storyLabel(key) {
+    const s = getProjectRoutePairs().find(p => p.key === key);
+    return s?.label || key || 'Historia';
+  }
+
+  _pruneTests(st) {
+    if (!st.tests) return;
+    if (st.allTests) {
+      st.selTests = new Set(st.tests);
+      return;
+    }
+    const valid = new Set(st.tests);
+    st.selTests = new Set([...st.selTests].filter(n => valid.has(n)));
+  }
+
+  /** Commits seleccionados de una historia (por defecto, el último de la rama). */
+  _commitSelection(st) {
+    const commits = this._resolveCommits();
+    if (st.allCommits) return new Set(commits.map(c => c.hash));
+    if (st.selCommits == null) {
+      const last = commits.at(-1)?.hash;
+      return new Set(last ? [last] : []);
+    }
+    const valid = new Set(commits.map(c => c.hash));
+    return new Set([...st.selCommits].filter(h => valid.has(h)));
+  }
+
+  /** Alinea las historias con las de `projectRoute` y pide los tests de las que aún no se conocen. */
+  _syncStories() {
+    const pairs = getProjectRoutePairs();
+    if (pairs !== this._pairsRef) {
+      this._pairsRef = pairs;
+      const keys = new Set(pairs.map(s => s.key));
+      for (const key of [...this._stories.keys()]) {
+        if (!keys.has(key)) this._stories.delete(key);
+      }
+      this._batch = new Set([...this._batch].filter(k => keys.has(k)));
+      // Tras un reescaneo, los tests de las historias no activas se vuelven a leer
+      const activeKey = this._context?.storyKey;
+      for (const [key, st] of this._stories) {
+        if (key !== activeKey) st.tests = null;
+      }
+    }
+    // Al abrir el proyecto, el lote empieza con la historia activa
+    if (!this._batchInitialized) {
+      const active = getProjectRouteActiveStory()?.key;
+      if (active) {
+        this._batch.add(active);
+        this._batchInitialized = true;
+      }
+    }
+    for (const s of pairs) this._describeIfNeeded(s.key);
+
+    this._renderStoryPicker();
+    this._renderTestPicker();
+    this._renderCommitPicker();
+    this._renderCommandPreview();
+  }
+
+  async _describeIfNeeded(key) {
+    const st = this._ensureStory(key);
+    if (st.tests || st.describing || !this._describeStory) return;
+    st.describing = true;
+    try {
+      const info = await this._describeStory(key);
+      // La historia activa recibe su contexto completo desde la aplicación; no se pisa
+      if (info && this._stories.get(key) === st && !st.tests) {
+        st.tests = Array.isArray(info.tests) ? info.tests : [];
+        st.usHint = st.usHint || info.usHint || '';
+        this._pruneTests(st);
+      }
+    } catch (_) {
+      if (this._stories.get(key) === st && !st.tests) st.tests = [];
+    } finally {
+      st.describing = false;
+    }
+    this._renderStoryPicker();
+    if (key === getProjectRouteActiveStory()?.key) this._renderTestPicker();
+    this._renderCommandPreview();
+  }
+
+  _afterSelectionChange() {
+    this._renderStoryPicker();
+    this._renderTestSummary();
+    this._renderCommitSummary();
+    this._renderCommandPreview();
+  }
+
+  /** «x/y tests · a/b commits» de una historia. */
+  _storyCounts(key) {
+    const st = this._ensureStory(key);
+    const total = this._resolveCommits().length;
+    const commits = `${this._commitSelection(st).size}/${total} commits`;
+    if (!st.tests) return { text: `… tests · ${commits}`, tests: null };
+    const n = st.tests.length;
+    const sel = st.allTests ? n : st.selTests.size;
+    return { text: `${sel}/${n} tests · ${commits}`, tests: sel };
+  }
+
+  /* ── Internos: render de los cuadros ── */
+
+  _renderStoryPicker() {
     if (!this._storyChecklist) return;
     const pairs = getProjectRoutePairs();
     const active = getProjectRouteActiveStory();
-    const runningKey = this._running ? (this._currentRun?.storyKey || '') : '';
-    const queuedAt = new Map();
-    this._queue.forEach((item, i) => {
-      if (!item.storyKey) return;
-      if (!queuedAt.has(item.storyKey)) queuedAt.set(item.storyKey, []);
-      queuedAt.get(item.storyKey).push(i + 1);
-    });
-
-    const items = pairs.map(s => {
-      const badges = [];
-      if (s.key === runningKey) badges.push({ label: 'en ejecución', tone: 'info', size: 'xs', pill: true });
-      const pos = queuedAt.get(s.key);
-      if (pos) {
-        badges.push({
-          label: `en cola ${pos.map(n => `#${n}`).join(' ')}`,
-          tone: 'warn', size: 'xs', pill: true, bordered: true
-        });
-      }
-      return {
-        id: s.key,
-        label: s.label,
-        title: s.label,
-        searchText: [s.key, pos ? 'en cola' : '', s.key === runningKey ? 'en ejecución' : ''].join(' '),
-        badges
-      };
-    });
-
-    const disabled = this.disabled || !pairs.length;
-    const summary = active
-      ? `Seleccionada: ${active.label || active.key}`
-      : (pairs.length ? 'Ninguna historia seleccionada' : 'Sin historias detectadas');
-    const sig = JSON.stringify([items, active?.key || '', disabled, summary]);
-    if (sig === this._storySig) return;
-    this._storySig = sig;
+    const items = pairs.map(s => ({
+      id: s.key,
+      label: s.label,
+      title: `${s.label} · clic para ver y editar su selección`,
+      searchText: s.key,
+      badges: [{ label: this._storyCounts(s.key).text, tone: 'neutral', size: 'xs', pill: true, bordered: true }]
+    }));
+    const inBatch = pairs.filter(s => this._batch.has(s.key)).length;
     this._storyChecklist.setState({
       items,
-      selected: active?.key ? [active.key] : [],
-      summary,
-      disabled
+      selected: this._batch,
+      activeId: active?.key || '',
+      summary: pairs.length
+        ? `${inBatch} de ${pairs.length} historias en el lote`
+        : 'Sin historias detectadas',
+      disabled: this.disabled || !pairs.length
     });
   }
 
-  /** Historia activa y alcance elegido, para identificar la corrida en la consola y en la cola. */
-  _storyMeta() {
-    const story = getProjectRouteActiveStory();
+  _renderTestPicker() {
+    const active = getProjectRouteActiveStory();
+    const st = active ? this._ensureStory(active.key) : null;
+    this._testsLbl.textContent = active ? `2 · Tests de ${active.label}` : '2 · Tests de la historia';
+    const items = (st?.tests || []).map(name => ({
+      id: name,
+      label: name,
+      title: name,
+      searchText: String(st.testInfo?.get(name)?.searchExtra || '')
+    }));
+    this._testsChecklist?.setState({
+      items,
+      selected: st ? (st.allTests ? new Set(st.tests || []) : st.selTests) : [],
+      emptyText: st && !st.tests ? 'Cargando tests de la historia...' : 'Sin tests en la historia.',
+      disabled: this.disabled || !st
+    });
+    this._renderTestSummary();
+  }
+
+  _renderTestSummary() {
+    const st = this._viewedStory();
+    let summary = 'Sin historia seleccionada';
+    if (st?.tests) {
+      const n = st.tests.length;
+      summary = st.allTests
+        ? `Todos los tests (${n})`
+        : `${st.selTests.size} de ${n} tests seleccionados`;
+    }
+    this._testsChecklist?.setState({ summary });
+  }
+
+  _renderCommitPicker() {
+    const active = getProjectRouteActiveStory();
+    const st = active ? this._ensureStory(active.key) : null;
+    this._commitsLbl.textContent = active ? `3 · Commits de ${active.label}` : '3 · Commits de la historia';
+    const items = [...this._resolveCommits()].reverse().map(c => {
+      const titleParts = [c.hash];
+      if (c.asunto) titleParts.push(c.asunto);
+      if (c.autor) titleParts.push(`(${c.autor})`);
+      return {
+        id: c.hash,
+        label: c.shortHash || c.hash.slice(0, 7),
+        title: titleParts.join(' · '),
+        strong: true,
+        meta: String(c.fecha || '').slice(0, 16),
+        searchText: [c.hash, c.fecha, c.autor || '', c.asunto || ''].join(' ')
+      };
+    });
+    this._commitsChecklist?.setState({
+      items,
+      selected: st ? this._commitSelection(st) : [],
+      disabled: this.disabled || !st
+    });
+    this._renderCommitSummary();
+  }
+
+  _renderCommitSummary() {
+    const st = this._viewedStory();
+    let summary = 'Sin historia seleccionada';
+    if (st) {
+      const n = this._resolveCommits().length;
+      summary = st.allCommits
+        ? `Todos los commits (${n}, --reemplazar)`
+        : `${this._commitSelection(st).size} de ${n} commits seleccionados`;
+    }
+    this._commitsChecklist?.setState({ summary });
+  }
+
+  /* ── Internos: rutas y parámetros de cada historia ── */
+
+  _resolveCommits() {
+    if (this._projectCommits.length) return this._projectCommits;
+    const fromRoute = getProjectRouteCommits();
+    if (fromRoute.length) return fromRoute;
+    return this._context?.commits || [];
+  }
+
+  _resolveRepo() {
+    return this._linkedRepo || getProjectRouteFsPath();
+  }
+
+  _resolveBranch() {
+    return this._projectBranch || getProjectRouteGitBranch() || this._config.rama || 'main';
+  }
+
+  /** CSV objetivo de una historia; si aún no tiene, se propone uno que el script crea. */
+  _resolveStoryCsv(key) {
+    const story = getProjectRoutePairs().find(s => s.key === key);
+    const isActive = key === getProjectRouteActiveStory()?.key;
+    const route = isActive ? (this._linkedCsvRoute || getProjectRouteActiveCsv()) : storyFileRoute(story, 'csv');
+    if (route?.status === 'ok' && route.path) return route.path;
+    if (route && route.status !== 'missing') return '';
+    const stem = story?.storyNum
+      ? `1-us-${String(story.storyNum).padStart(2, '0')}`
+      : String(story?.mdName || '').replace(/\.md$/i, '');
+    return stem ? `docs/tests/${stem}.csv` : '';
+  }
+
+  _resolveStoryPy(key) {
+    const story = getProjectRoutePairs().find(s => s.key === key);
+    const isActive = key === getProjectRouteActiveStory()?.key;
+    const route = isActive ? (this._linkedPyRoute || getProjectRouteActivePy()) : storyFileRoute(story, 'py');
+    return route?.status === 'ok' && route.path ? route.path : '';
+  }
+
+  /** Motivo por el que una historia del lote no se puede ejecutar ('' si está bien). */
+  _storyProblem(key) {
+    const st = this._ensureStory(key);
+    if (!st.tests) return 'todavía se están leyendo sus tests.';
+    if (!st.allTests && !st.selTests.size) return 'no tiene ningún test seleccionado.';
+    if (!this._commitSelection(st).size) return 'no tiene ningún commit seleccionado.';
+    return '';
+  }
+
+  _buildStoryPayload(key) {
+    const st = this._ensureStory(key);
+    const csv = this._resolveStoryCsv(key);
+    const py = this._resolveStoryPy(key);
+    const specific = !st.allTests;
+    const tests = specific ? (st.tests || []).filter(n => st.selTests.has(n)).join(',') : '';
+    // Con tests concretos y el .py de la historia basta para ubicarlos; -m descartaría
+    // los que no llevan marcador
+    const us = (specific && py) ? '' : (st.usHint || '');
+    const selected = this._commitSelection(st);
+    const commits = st.allCommits
+      ? ''
+      : this._resolveCommits().filter(c => selected.has(c.hash)).map(c => c.hash.slice(0, 7)).join(',');
     const execs = Math.max(1, parseInt(this._execs.value, 10) || 7);
+
     return {
-      storyKey: story?.key || '',
-      label: story?.label || this._context?.pairLabel || '',
-      detail: `${this._getTestSummary()} · ${this._getCommitSummary()} · ${execs} ejecuciones`
+      us,
+      csv,
+      py,
+      tests,
+      // Tests concretos: solo se tocan sus filas (--estricto), nunca las de otros tests
+      strict: Boolean(tests),
+      commits,
+      replace: st.allCommits || !specific,
+      execs,
+      branch: this._resolveBranch(),
+      fuente: this._config.fuente || 'worktree',
+      venv: String(this._config.venv || '').trim(),
+      timeout: Math.max(0, parseInt(this._config.timeout, 10) || 0),
+      repo: this._resolveRepo(),
+      meta: {
+        storyKey: key,
+        label: this._storyLabel(key),
+        detail: `${this._storyCounts(key).text} · ${execs} ejecuciones`
+      }
     };
   }
 
-  _validatePayload(payload) {
-    if (!payload.repo) {
-      showToast('Conecta primero una ruta local del proyecto en el panel superior.', 'warn');
-      return false;
-    }
-    if (this._testMode === 'selected' && !payload.tests) {
-      showToast('Selecciona al menos un test para ejecutar.', 'warn');
-      return false;
-    }
-    if (this._commitMode === 'selected' && !payload.commits) {
-      showToast('Selecciona al menos un commit para ejecutar.', 'warn');
-      return false;
-    }
-    return true;
+  _scriptCommand() {
+    const scriptName = this._config.script || DEFAULT_CONFIG.script;
+    if (scriptName.startsWith('/')) return scriptName;
+    return `./${scriptName.replace(/^\.\//, '')}`;
+  }
+
+  _buildCliPreview(p) {
+    const parts = [];
+    if (p.repo) parts.push(`REPO=${shellQuote(p.repo)}`);
+    if (p.branch && p.branch !== 'main') parts.push(`RAMA=${shellQuote(p.branch)}`);
+    if (p.execs !== 7) parts.push(`EJECUCIONES=${p.execs}`);
+    if (p.fuente && p.fuente !== 'worktree') parts.push(`FUENTE=${shellQuote(p.fuente)}`);
+    if (p.venv) parts.push(`VENV=${shellQuote(p.venv)}`);
+    if (p.timeout > 0) parts.push(`TIMEOUT=${p.timeout}`);
+
+    parts.push(this._scriptCommand());
+
+    if (p.us) parts.push('--us', shellQuote(p.us));
+    if (p.csv) parts.push('--csv', shellQuote(p.csv));
+    if (p.py) parts.push('--py', shellQuote(p.py));
+    if (p.commits) parts.push('--commit', shellQuote(p.commits));
+    if (p.tests) parts.push('--test', shellQuote(p.tests));
+    if (p.strict) parts.push('--estricto');
+    if (p.replace) parts.push('--reemplazar');
+
+    return parts.join(' ');
+  }
+
+  /** Un comando por historia del lote (o el de la historia que se ve, si el lote está vacío). */
+  _buildBatchPreview() {
+    const keys = this.getBatch();
+    const active = getProjectRouteActiveStory()?.key;
+    const list = keys.length ? keys : (active ? [active] : []);
+    if (!list.length) return this._scriptCommand();
+    return list.map(k => this._buildCliPreview(this._buildStoryPayload(k))).join('\n');
+  }
+
+  _renderCommandPreview() {
+    this._cmdPreview.textContent = this._buildBatchPreview();
   }
 
   /* ── Internos: cola de ejecución ── */
@@ -888,7 +995,7 @@ export class QaRunner extends HTMLElement {
     return data;
   }
 
-  /** Toma de /api/runner/status la cola, su pausa y la corrida en curso. */
+  /** Toma de /api/runner/status la cola y su pausa. */
   _applyQueueStatus(data) {
     const queue = Array.isArray(data.queue) ? data.queue : [];
     const paused = Boolean(data.queuePaused) && queue.length > 0;
@@ -897,9 +1004,7 @@ export class QaRunner extends HTMLElement {
     }
     this._queue = queue;
     this._queuePaused = paused;
-    this._currentRun = data.running ? (data.current || null) : null;
     this._renderQueue();
-    this._syncStoryPicker();
   }
 
   _renderQueue() {
@@ -945,7 +1050,7 @@ export class QaRunner extends HTMLElement {
       .sort((a, b) => a.runId - b.runId)[0] || null;
   }
 
-  /** Muestra en la consola una corrida que esta consola no lanzó (siguiente de la cola o ya en curso). */
+  /** Muestra en la consola una corrida lanzada por la cola. */
   _announceRun(run) {
     this._seenRunId = run.runId;
     const meta = run.meta || null;
@@ -954,397 +1059,14 @@ export class QaRunner extends HTMLElement {
       this._consoleOutput.textContent = `${text}\n`;
       this._consoleFresh = false;
     } else {
-      this._appendConsole(`\n════════ Siguiente corrida de la cola ════════\n${text}`);
+      this._appendConsole(`\n────────────────────────────────────────\n${text}`);
     }
     if (this._consolePinned) this._scrollConsoleToBottom();
     this._statusTxt.textContent = meta?.label
       ? `Ejecutando ${meta.label}...`
       : 'Ejecutando pytest_history_oev.sh...';
     this._setPhase('running');
-    this._emit('runner-start', { kind: 'queue', command: run.command || '', payload: null, meta });
-  }
-
-  _resolveCommits() {
-    if (this._projectCommits.length) return this._projectCommits;
-    const fromRoute = getProjectRouteCommits();
-    if (fromRoute.length) return fromRoute;
-    return this._context?.commits || [];
-  }
-
-  _getLastCommitHash() {
-    const commits = this._resolveCommits();
-    return commits.length ? commits[commits.length - 1].hash : '';
-  }
-
-  _resolveRepo() {
-    return this._linkedRepo || getProjectRouteFsPath();
-  }
-
-  _resolveCsvPath() {
-    const r = this._linkedCsvRoute || getProjectRouteActiveCsv();
-    if (r?.status === 'ok' && r.path) return r.path;
-    if (r?.status !== 'missing') return '';
-    // La historia aún no tiene .csv: se propone uno y el runner lo crea al ejecutar
-    const story = getProjectRouteActiveStory();
-    const stem = story?.storyNum
-      ? `1-us-${String(story.storyNum).padStart(2, '0')}`
-      : String(story?.mdName || '').replace(/\.md$/i, '');
-    return stem ? `docs/tests/${stem}.csv` : '';
-  }
-
-  _resolvePyPath() {
-    const r = this._linkedPyRoute || getProjectRouteActivePy();
-    return r?.status === 'ok' && r.path ? r.path : '';
-  }
-
-  _syncRouteInputs() {
-    if (this._csvInput) this._csvInput.value = this._resolveCsvPath();
-    if (this._pyInput) this._pyInput.value = this._resolvePyPath();
-  }
-
-  /**
-   * Commits de la rama sin registro en el CSV. Con tests concretos seleccionados,
-   * un commit falta si alguno de esos tests no tiene fila en él.
-   */
-  _getMissingCommitHashes() {
-    const commits = this._resolveCommits();
-    if (!commits.length) return [];
-    const missingFrom = present => commits
-      .filter(c => !present.some(h => hashMatches(c.hash, h)))
-      .map(c => c.hash);
-
-    if (this._testMode === 'selected' && this._selectedTests.size) {
-      const missing = new Set();
-      for (const t of this._context?.tests || []) {
-        if (!this._selectedTests.has(t.name)) continue;
-        for (const h of missingFrom(t.presentHashes || [])) missing.add(h);
-      }
-      return commits.filter(c => missing.has(c.hash)).map(c => c.hash);
-    }
-    return missingFrom(this._context?.csvCommitHashes || []);
-  }
-
-  /** Re-evalúa los commits faltantes tras cambiar la selección de tests. */
-  _refreshMissingCommits() {
-    if (this._commitMode === 'missing') {
-      this._selectedCommits = new Set(this._getMissingCommitHashes());
-    }
-    this._renderCommitPicker();
-    this._renderCommandPreview();
-  }
-
-  _syncTestSelectionOnContext({ resetPairDefaults = false } = {}) {
-    const tests = this._context?.tests || [];
-    const validSet = new Set(tests.map(t => t.name));
-
-    if (!tests.length) {
-      this._selectedTests.clear();
-      if (resetPairDefaults) {
-        this._testMode = 'all';
-        this._initializedTests = false;
-        this._testsChecklist?.setQuery('');
-      }
-      return;
-    }
-
-    if (resetPairDefaults || !this._initializedTests) {
-      this._testMode = 'all';
-      this._testsChecklist?.setQuery('');
-      this._selectedTests = new Set(validSet);
-      this._initializedTests = true;
-      return;
-    }
-
-    if (this._testMode === 'all') {
-      this._selectedTests = new Set(validSet);
-      return;
-    }
-
-    this._selectedTests = new Set(
-      [...this._selectedTests].filter(name => validSet.has(name))
-    );
-  }
-
-  _getTestActions() {
-    const allActive = this._testMode === 'all';
-    return [
-      {
-        id: 'all',
-        label: 'Todos',
-        active: allActive,
-        pressed: allActive,
-        title: 'Ejecutar toda la historia (sin filtro --test)'
-      },
-      { id: 'none', label: 'Ninguno', title: 'Deseleccionar todos' }
-    ];
-  }
-
-  _getTestSummary() {
-    const tests = this._context?.tests || [];
-    if (this._testMode === 'all') {
-      return `Toda la historia (${tests.length} tests)`;
-    }
-    const count = this._selectedTests.size;
-    if (count === 0) return 'Ningún test seleccionado';
-    if (count === 1) return `1 test seleccionado (${[...this._selectedTests][0]})`;
-    return `${count} de ${tests.length} tests seleccionados`;
-  }
-
-  _syncTestChecklistMeta() {
-    this._testsChecklist?.setState({
-      actions: this._getTestActions(),
-      summary: this._getTestSummary()
-    });
-  }
-
-  _renderTestPicker() {
-    const tests = this._context?.tests || [];
-    const items = tests.map(t => ({
-      id: t.name,
-      label: t.name,
-      title: t.name,
-      searchText: String(t.searchExtra || ''),
-      score: t.score ? { ...t.score, size: 'xs' } : null
-    }));
-    this._testsChecklist?.setState({
-      items,
-      selected: this._selectedTests,
-      actions: this._getTestActions(),
-      summary: this._getTestSummary()
-    });
-  }
-
-  _syncCommitSelectionOnContext({ resetPairDefaults = false } = {}) {
-    const commits = this._resolveCommits();
-    const validSet = new Set(commits.map(c => c.hash));
-    const lastHash = this._getLastCommitHash();
-
-    if (!commits.length) {
-      this._selectedCommits.clear();
-      if (resetPairDefaults) {
-        this._commitMode = 'selected';
-        this._initializedCommits = false;
-        this._commitsChecklist?.setQuery('');
-      }
-      return;
-    }
-
-    if (resetPairDefaults || !this._initializedCommits) {
-      this._commitMode = 'selected';
-      this._commitsChecklist?.setQuery('');
-      this._selectedCommits = new Set(lastHash ? [lastHash] : []);
-      this._initializedCommits = true;
-      return;
-    }
-
-    if (this._commitMode === 'all') {
-      this._selectedCommits = new Set(validSet);
-      return;
-    }
-
-    if (this._commitMode === 'missing') {
-      this._selectedCommits = new Set(this._getMissingCommitHashes());
-      return;
-    }
-
-    const prevSize = this._selectedCommits.size;
-    this._selectedCommits = new Set(
-      [...this._selectedCommits].filter(h => validSet.has(h))
-    );
-    if (prevSize > 0 && this._selectedCommits.size === 0 && lastHash) {
-      this._selectedCommits.add(lastHash);
-    }
-  }
-
-  _getCommitActions() {
-    const allActive = this._commitMode === 'all';
-    const missActive = this._commitMode === 'missing';
-    return [
-      {
-        id: 'all',
-        label: 'Todos',
-        active: allActive,
-        pressed: allActive,
-        title: 'Seleccionar todos los commits de la rama (--reemplazar)'
-      },
-      {
-        id: 'missing',
-        label: 'Solo faltantes',
-        active: missActive,
-        pressed: missActive,
-        title: 'Detectar y ejecutar solo commits faltantes en el CSV'
-      }
-    ];
-  }
-
-  _getCommitSummary() {
-    const commits = this._resolveCommits();
-    const lastHash = this._getLastCommitHash();
-    const missingCount = this._getMissingCommitHashes().length;
-
-    if (this._commitMode === 'all') {
-      return `Todos los commits de la rama (${commits.length}, --reemplazar)`;
-    }
-    if (this._commitMode === 'missing') {
-      return missingCount > 0
-        ? `Solo faltantes · ${missingCount} de ${commits.length} sin registro en CSV`
-        : 'Solo faltantes · todos los commits de la rama ya figuran en el CSV';
-    }
-    const count = this._selectedCommits.size;
-    if (count === 0) return 'Ningún commit seleccionado';
-    if (count === 1) {
-      const onlyHash = [...this._selectedCommits][0];
-      return onlyHash === lastHash
-        ? `1 commit seleccionado (${onlyHash.slice(0, 7)} · último)`
-        : `1 commit seleccionado (${onlyHash.slice(0, 7)})`;
-    }
-    return `${count} de ${commits.length} commits seleccionados`;
-  }
-
-  _syncCommitChecklistMeta() {
-    this._commitsChecklist?.setState({
-      actions: this._getCommitActions(),
-      summary: this._getCommitSummary()
-    });
-  }
-
-  _renderCommitPicker() {
-    const commits = this._resolveCommits();
-    const lastHash = this._getLastCommitHash();
-    const missingSet = new Set(this._getMissingCommitHashes());
-
-    const items = [...commits].reverse().map(c => {
-      const isLast = c.hash === lastHash;
-      const isMissing = missingSet.has(c.hash);
-      const badges = [];
-      if (isLast) badges.push({ label: 'último', tone: 'info', size: 'xs', pill: true });
-      if (isMissing) badges.push({ label: 'faltante', tone: 'warn', size: 'xs', pill: true, bordered: true });
-
-      const titleParts = [c.hash];
-      if (c.asunto) titleParts.push(c.asunto);
-      if (c.autor) titleParts.push(`(${c.autor})`);
-
-      return {
-        id: c.hash,
-        label: c.shortHash || c.hash.slice(0, 7),
-        title: titleParts.join(' · '),
-        strong: true,
-        meta: String(c.fecha || '').slice(0, 16),
-        searchText: [
-          c.hash,
-          c.fecha,
-          c.autor || '',
-          c.asunto || '',
-          isLast ? 'ultimo último' : '',
-          isMissing ? 'faltante' : ''
-        ].join(' '),
-        badges
-      };
-    });
-
-    this._commitsChecklist?.setState({
-      items,
-      selected: this._selectedCommits,
-      actions: this._getCommitActions(),
-      summary: this._getCommitSummary()
-    });
-  }
-
-  /* ── Internos: parámetros y comando CLI ── */
-
-  _buildPayload() {
-    const csv = this._resolveCsvPath();
-    const py = this._resolvePyPath();
-    const specific = this._testMode === 'selected';
-
-    let tests = '';
-    if (specific) {
-      tests = (this._context?.tests || [])
-        .filter(item => this._selectedTests.has(item.name))
-        .map(item => item.name)
-        .join(',');
-    }
-    // Con tests concretos y el .py de la historia basta para ubicarlos; -m descartaría
-    // los que no llevan marcador
-    const us = (this._useUs.checked && !(specific && py)) ? this._usInput.value.trim() : '';
-
-    let commits = '';
-    if (this._commitMode === 'selected') {
-      const orderedCommits = this._resolveCommits()
-        .filter(c => this._selectedCommits.has(c.hash))
-        .map(c => c.hash.slice(0, 7));
-      commits = orderedCommits.join(',');
-    }
-
-    // Tests concretos: solo se tocan sus filas (--estricto), nunca las de otros tests
-    const strict = Boolean(tests);
-    const replace = this._commitMode === 'all'
-      || (this._commitMode === 'selected' && !specific);
-
-    return {
-      us,
-      csv,
-      py,
-      tests,
-      strict,
-      commits,
-      replace,
-      execs: Math.max(1, parseInt(this._execs.value, 10) || 7),
-      branch: this._branch.value.trim() || this._projectBranch || this._config.rama || 'main',
-      fuente: this._fuente.value || 'worktree',
-      venv: this._venv.value.trim(),
-      timeout: Math.max(0, parseInt(this._timeout.value, 10) || 0),
-      extra: this._extra.value.trim(),
-      repo: this._resolveRepo()
-    };
-  }
-
-  _scriptCommand() {
-    const scriptName = this._config.script || DEFAULT_CONFIG.script;
-    if (scriptName.startsWith('/')) return scriptName;
-    return `./${scriptName.replace(/^\.\//, '')}`;
-  }
-
-  _recoverScriptCommand() {
-    const scriptName = this._config.recoverScript || DEFAULT_CONFIG.recoverScript;
-    if (scriptName.startsWith('/')) return scriptName;
-    return `./${scriptName.replace(/^\.\//, '')}`;
-  }
-
-  _buildRecoverCliPreview({ repo = '', branch = '', csv = '' } = {}) {
-    const parts = [];
-    if (repo) parts.push(`REPO=${shellQuote(repo)}`);
-    if (branch && branch !== 'main') parts.push(`RAMA=${shellQuote(branch)}`);
-    parts.push(this._recoverScriptCommand());
-    if (csv) parts.push('--csv', shellQuote(csv));
-    return parts.join(' ');
-  }
-
-  _buildCliPreview(p = this._buildPayload()) {
-    const parts = [];
-    if (p.repo) parts.push(`REPO=${shellQuote(p.repo)}`);
-    if (p.branch && p.branch !== 'main') parts.push(`RAMA=${shellQuote(p.branch)}`);
-    if (p.execs !== 7) parts.push(`EJECUCIONES=${p.execs}`);
-    if (p.fuente && p.fuente !== 'worktree') parts.push(`FUENTE=${shellQuote(p.fuente)}`);
-    if (p.venv) parts.push(`VENV=${shellQuote(p.venv)}`);
-    if (p.timeout > 0) parts.push(`TIMEOUT=${p.timeout}`);
-
-    parts.push(this._scriptCommand());
-
-    if (p.us) parts.push('--us', shellQuote(p.us));
-    if (p.csv) parts.push('--csv', shellQuote(p.csv));
-    if (p.py) parts.push('--py', shellQuote(p.py));
-    if (p.commits) parts.push('--commit', shellQuote(p.commits));
-    if (p.tests) parts.push('--test', shellQuote(p.tests));
-    if (p.strict) parts.push('--estricto');
-    if (p.replace) parts.push('--reemplazar');
-    if (p.extra) parts.push('--', p.extra);
-
-    return parts.join(' ');
-  }
-
-  _renderCommandPreview() {
-    this._cmdPreview.textContent = this._buildCliPreview();
+    this._emit('runner-start', { kind: 'run', command: run.command || '', meta });
   }
 
   /* ── Internos: salida de consola y streaming ── */
@@ -1368,25 +1090,18 @@ export class QaRunner extends HTMLElement {
     const disabled = this.disabled;
     const hasRepo = Boolean(this._resolveRepo());
 
-    this._btnRun.disabled = disabled || running || !this._serverAvailable || !hasRepo;
-    this._btnRun.title = hasRepo
-      ? 'Ejecutar pytest_history_oev.sh sobre el proyecto conectado'
-      : 'Conecta primero una ruta local del proyecto (con server.py)';
-    this._btnRun.setVisible(!running);
-
-    // Con algo en curso (o una cola pendiente) la selección actual se encola en vez de ejecutarse
-    this._btnEnqueue.setVisible(running || this._queue.length > 0);
-    this._btnEnqueue.disabled = disabled || !this._serverAvailable || !hasRepo;
+    // Sin nada en curso el lote arranca de inmediato; con algo en curso, espera en la cola
+    this._btnRun.textContent = running ? '➕ Añadir a la cola' : '▶ Ejecutar';
+    this._btnRun.disabled = disabled || !this._serverAvailable || !hasRepo;
+    this._btnRun.title = !hasRepo
+      ? 'Conecta primero una ruta local del proyecto (con server.py)'
+      : (running
+        ? 'Ejecutar las historias marcadas cuando termine lo que está en curso'
+        : 'Ejecutar en orden las historias marcadas');
 
     this._btnStop.setVisible(running);
     this._btnStop.disabled = disabled || !running;
-
-    this._btnRecover.disabled = disabled || running || !this._recoverAvailable || !hasRepo;
-    this._syncStoryPicker();
     this._renderQueue();
-    this._btnRecover.title = hasRepo
-      ? 'Restaurar rama original y stash si una ejecución previa se interrumpió bruscamente'
-      : 'Conecta primero una ruta local del proyecto para recuperar el repositorio';
   }
 
   _isConsoleAtBottom(el) {
@@ -1510,33 +1225,16 @@ export class QaRunner extends HTMLElement {
     for (const btn of this._panelButtons) btn.theme = t;
     const termTheme = t === 'default' ? 'default' : 'dark';
     for (const btn of this._termButtons) btn.theme = termTheme;
-    if (this._storyChecklist) this._storyChecklist.theme = t;
     this._queueList?.querySelectorAll('qa-button').forEach(b => { b.theme = t; });
     if (this._serverBadge) this._serverBadge.theme = t;
+    if (this._storyChecklist) this._storyChecklist.theme = t;
     if (this._testsChecklist) this._testsChecklist.theme = t;
     if (this._commitsChecklist) this._commitsChecklist.theme = t;
   }
 
   _bindEvents() {
-    this._btnRecover.addEventListener('click', () => this.recover());
-
-    this._btnToggleAdv.addEventListener('click', () => {
-      const hidden = this._advBox.classList.toggle('hidden');
-      this._btnToggleAdv.setAttribute('aria-expanded', String(!hidden));
-      this._btnToggleAdv.textContent = hidden ? '⚙ Opciones avanzadas ▾' : '⚙ Opciones avanzadas ▴';
-    });
-
-    const watchEls = [
-      this._useUs, this._usInput,
-      this._execs, this._branch, this._fuente, this._venv, this._timeout,
-      this._extra, this._autoRefresh
-    ];
-    for (const el of watchEls) {
+    for (const el of [this._execs, this._autoRefresh]) {
       el.addEventListener('change', () => {
-        if (el === this._branch) {
-          this._branchUserEdited = true;
-          this._publishState({ branch: this._branch.value.trim() });
-        }
         this._renderCommandPreview();
         this._savePrefs();
       });
@@ -1545,7 +1243,8 @@ export class QaRunner extends HTMLElement {
 
     this._btnCopyCmd.addEventListener('click', () => this.copyCommand());
     this._btnRun.addEventListener('click', () => this.run());
-    this._btnEnqueue.addEventListener('click', () => this.enqueue());
+    this._btnStop.addEventListener('click', () => this.stop());
+    this._btnClear.addEventListener('click', () => this.clearConsole());
     this._btnResume.addEventListener('click', () => this.resumeQueue());
     this._btnClearQueue.addEventListener('click', () => this.clearQueue());
     this._queueList.addEventListener('click', e => {
@@ -1553,8 +1252,6 @@ export class QaRunner extends HTMLElement {
       if (!btn || btn.disabled || this.disabled) return;
       this.dequeue(Number(btn.dataset.qid));
     });
-    this._btnStop.addEventListener('click', () => this.stop());
-    this._btnClear.addEventListener('click', () => this.clearConsole());
 
     this._consoleOutput.addEventListener('scroll', () => {
       if (this._consoleOutput.clientHeight === 0) return;
@@ -1579,6 +1276,7 @@ export function createRunner(target = null, {
   open,
   disabled,
   context = null,
+  describeStory = null,
   onRunSuccess = null,
   onRunStart = null,
   onRunDone = null,
@@ -1599,6 +1297,7 @@ export function createRunner(target = null, {
   if (theme !== undefined) el.theme = theme;
   if (open !== undefined) el.setOpen(Boolean(open), { silent: true });
   if (disabled !== undefined) el.disabled = Boolean(disabled);
+  if (describeStory) el.setStoryDescriber(describeStory);
   if (context) el.updateContext(context);
   return el;
 }

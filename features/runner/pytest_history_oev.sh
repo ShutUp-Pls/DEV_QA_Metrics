@@ -389,19 +389,6 @@ crear_worktree() {  # crear_worktree REF_INICIAL
   fi
 
   CURRENT_WT_SHA="$(git -C "$WORKTREE" rev-parse HEAD)"
-  cat > "$STATE_FILE" <<EOF
-PID=$$
-ORIG_REF=$ORIG_REF
-RAMA=$RAMA
-WORKTREE=$WORKTREE
-WORKTREE_ROOT=$WORKTREE_ROOT
-STASHED=0
-STASH_MSG=
-SALIDA=$SALIDA
-VENV_REL=$VENV_REL
-DIRECTORIO_SRC=$DIRECTORIO_SRC
-CSV_DEST_REL=$CSV_DEST_REL
-EOF
   copiar_ignorados_config
   echo ">> Worktree temporal creado en: $WORKTREE"
 }
@@ -1638,9 +1625,6 @@ ACUM="$(mktemp -d)"
 PARCIAL="$(mktemp -d)"   # CSV de cada commit entre una repetición y la siguiente
 PLAN_JSON="$SNAP/.test_plan.json"
 
-ORIG_REF="$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)"
-GIT_DIR="$(git rev-parse --absolute-git-dir)"
-STATE_FILE="$GIT_DIR/pytest_history_oev.state"
 WORKTREE_ROOT=""
 WORKTREE=""
 CURRENT_WT_SHA=""
@@ -1693,8 +1677,6 @@ cleanup() {
         echo ">> No se modificó ningún CSV."
       fi
     fi
-
-    rm -f "$STATE_FILE"
   fi
   rm -rf "$SNAP" "$ACUM" "$PARCIAL"
 }

@@ -301,9 +301,8 @@ def pick_directory_native(initial_dir=""):
 
 
 class RunnerManager:
-    def __init__(self, script_path, recover_script_path=""):
+    def __init__(self, script_path):
         self.script_path = script_path
-        self.recover_script_path = recover_script_path
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self.proc = None
@@ -336,44 +335,8 @@ class RunnerManager:
                 "queuePaused": self.queue_paused,
                 "scriptFound": os.path.isfile(self.script_path),
                 "scriptPath": self.script_path,
-                "recoverScriptFound": bool(self.recover_script_path and os.path.isfile(self.recover_script_path)),
-                "recoverScriptPath": self.recover_script_path,
                 "logCount": len(self.logs),
             }
-
-    def start_recover(self, payload):
-        if not self.recover_script_path or not os.path.isfile(self.recover_script_path):
-            return False, f"No se encontró el script de recuperación en: {self.recover_script_path}"
-
-        repo = str(payload.get("repo") or "").strip()
-        if not repo:
-            return False, "Falta la ruta del proyecto (repo). Conecta un proyecto primero."
-        if not os.path.isdir(repo):
-            return False, f"La ruta del proyecto no existe: {repo}"
-
-        argv = ["bash", self.recover_script_path]
-        env = os.environ.copy()
-        env["PYTHONUNBUFFERED"] = "1"
-        env["REPO"] = repo
-
-        branch = str(payload.get("branch") or "").strip()
-        csv_rel = _normalize_rel_path(payload.get("csv") or "")
-        if branch:
-            env["RAMA"] = branch
-        if csv_rel:
-            argv += ["--csv", csv_rel]
-        if payload.get("force"):
-            argv.append("--forzar")
-        if payload.get("restoreCsv"):
-            argv.append("--restaurar-csv")
-
-        with self.lock:
-            if self.running:
-                return False, "Ya hay una ejecución en curso."
-            return self._launch_locked(
-                argv, env, {"label": "Recuperar repositorio"},
-                "No se pudo iniciar el proceso de recuperación"
-            )
 
     def start(self, payload):
         built = self._build_run(payload)
@@ -885,18 +848,6 @@ def make_handler(runner: RunnerManager):
                     return self._send_json({"ok": False, "error": info}, status)
                 return self._send_json({"ok": True, **info})
 
-            if parsed.path == "/api/runner/recover":
-                try:
-                    payload = self._read_json_body()
-                except json.JSONDecodeError:
-                    payload = {}
-
-                ok, info = runner.start_recover(payload)
-                if not ok:
-                    status = HTTPStatus.CONFLICT if "en curso" in str(info) else HTTPStatus.BAD_REQUEST
-                    return self._send_json({"ok": False, "error": info}, status)
-                return self._send_json({"ok": True, **info})
-
             if parsed.path == "/api/runner/queue":
                 try:
                     payload = self._read_json_body()
@@ -946,28 +897,18 @@ def main():
     if not os.path.isabs(default_script):
         default_script = os.path.join(APP_DIR, default_script)
 
-    default_recover = rcfg.get("recoverScript") or os.path.join("features", "runner", "recover_pytest_history.sh")
-    if not os.path.isabs(default_recover):
-        default_recover = os.path.join(APP_DIR, default_recover)
-
     parser = argparse.ArgumentParser(description="Servidor local QA Métricas + Runner")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--script", default=default_script, help="Ruta a pytest_history_oev.sh (en features/runner/)")
-    parser.add_argument("--recover-script", default=default_recover, help="Ruta a recover_pytest_history.sh (en features/runner/)")
     args = parser.parse_args()
 
     script_path = os.path.abspath(args.script)
-    recover_script_path = os.path.abspath(args.recover_script)
-    runner = RunnerManager(
-        script_path=script_path,
-        recover_script_path=recover_script_path,
-    )
+    runner = RunnerManager(script_path=script_path)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(runner))
 
     print(f"QA Métricas disponible en: http://{args.host}:{args.port}/index.html")
     print(f"Script runner configurado: {script_path} ({'OK' if os.path.isfile(script_path) else 'NO ENCONTRADO'})")
-    print(f"Script recuperación:       {recover_script_path} ({'OK' if os.path.isfile(recover_script_path) else 'NO ENCONTRADO'})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

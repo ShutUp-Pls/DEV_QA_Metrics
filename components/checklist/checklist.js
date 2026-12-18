@@ -1,5 +1,7 @@
 // components/checklist/checklist.js — COMPONENTE NIVEL 1: lista seleccionable con buscador,
 // acciones rápidas, badges, puntajes y resumen (<qa-checklist>). Hereda <qa-button>, <qa-badge> y <qa-score> (Nivel 0).
+// Con `activatable`, un clic en la leyenda de un elemento lo activa (evento checklist-activate)
+// sin marcarlo; el check y el resto de la fila siguen marcando y desmarcando.
 
 import {
   escapeHtml,
@@ -49,7 +51,7 @@ const normalizeActions = (list = []) => (Array.isArray(list) ? list : [])
 
 export class QaChecklist extends HTMLElement {
   static get observedAttributes() {
-    return ['theme', 'search-placeholder', 'empty-text', 'no-match-text', 'aria-label', 'disabled', 'hide-search', 'sortable', 'columns'];
+    return ['theme', 'search-placeholder', 'empty-text', 'no-match-text', 'aria-label', 'disabled', 'hide-search', 'sortable', 'columns', 'activatable'];
   }
 
   constructor() {
@@ -62,6 +64,7 @@ export class QaChecklist extends HTMLElement {
       actions: [],
       query: '',
       summary: '',
+      activeId: '',
       searchPlaceholder: 'Buscar...',
       emptyText: 'Sin elementos.',
       noMatchText: 'No hay elementos que coincidan con la búsqueda.',
@@ -134,7 +137,7 @@ export class QaChecklist extends HTMLElement {
       this._state.hideSearch = this.hasAttribute('hide-search');
       this._syncToolbarVisibility();
     }
-    if ((name === 'sortable' || name === 'columns') && this.isConnected) this._renderList();
+    if ((name === 'sortable' || name === 'columns' || name === 'activatable') && this.isConnected) this._renderList();
   }
 
   /* ── Propiedades reflejadas ── */
@@ -147,6 +150,9 @@ export class QaChecklist extends HTMLElement {
     this.toggleAttribute('disabled', Boolean(flag));
     this._syncDisabled();
   }
+
+  get activatable() { return this.hasAttribute('activatable'); }
+  set activatable(flag) { this.toggleAttribute('activatable', Boolean(flag)); }
 
   get sortable() { return this.hasAttribute('sortable'); }
   set sortable(flag) { this.toggleAttribute('sortable', Boolean(flag)); }
@@ -197,6 +203,13 @@ export class QaChecklist extends HTMLElement {
     }
     if ('summary' in patch) {
       st.summary = String(patch.summary ?? '');
+    }
+    if ('activeId' in patch) {
+      const nextActive = String(patch.activeId ?? '');
+      if (nextActive !== st.activeId) {
+        st.activeId = nextActive;
+        if (!needsList) this._syncActiveDom();
+      }
     }
     if ('searchPlaceholder' in patch) {
       st.searchPlaceholder = String(patch.searchPlaceholder || 'Buscar...');
@@ -369,6 +382,7 @@ export class QaChecklist extends HTMLElement {
     const theme = this.theme;
     const allDisabled = this.disabled;
     const drag = this._canSort();
+    const activatable = this.activatable;
     const gripTitle = this.columns > 1
       ? 'Arrastra para reordenar; suelta a un lado de otra para ponerlas en columnas'
       : 'Arrastra para reordenar';
@@ -423,10 +437,11 @@ export class QaChecklist extends HTMLElement {
           })).join('')}${scoreHtml}</span>`
         : '';
 
-      return `<label class="cl-item${checked ? ' is-selected' : ''}${isDisabled ? ' is-disabled' : ''}"${drag ? ' draggable="true"' : ''} data-cl-id="${escapeHtml(item.id)}">
+      const isActive = activatable && item.id === this._state.activeId;
+      return `<label class="cl-item${checked ? ' is-selected' : ''}${isActive ? ' is-active' : ''}${isDisabled ? ' is-disabled' : ''}"${drag ? ' draggable="true"' : ''} data-cl-id="${escapeHtml(item.id)}">
         ${gripHtml}<input type="checkbox" data-cl-check value="${escapeHtml(item.id)}"${checked ? ' checked' : ''}${isDisabled ? ' disabled' : ''}>
         ${iconHtml}
-        <span class="cl-item-label${item.strong ? ' is-strong' : ''}" title="${escapeHtml(item.title)}">${escapeHtml(item.label)}</span>
+        <span class="cl-item-label${item.strong ? ' is-strong' : ''}${activatable ? ' is-activator' : ''}" title="${escapeHtml(item.title)}"${activatable ? ' data-cl-activate' : ''}>${escapeHtml(item.label)}</span>
         ${metaHtml}
         ${badgesHtml}
       </label>`;
@@ -445,6 +460,13 @@ export class QaChecklist extends HTMLElement {
       const checked = this._selected.has(chk.value);
       chk.checked = checked;
       chk.closest('.cl-item')?.classList.toggle('is-selected', checked);
+    });
+  }
+
+  _syncActiveDom() {
+    const activeId = this.activatable ? this._state.activeId : '';
+    this._listEl.querySelectorAll('.cl-item[data-cl-id]').forEach(el => {
+      el.classList.toggle('is-active', Boolean(activeId) && el.dataset.clId === activeId);
     });
   }
 
@@ -523,6 +545,20 @@ export class QaChecklist extends HTMLElement {
       });
     });
 
+    // La leyenda de un elemento activable no marca el check: lo activa
+    this._listEl.addEventListener('click', e => {
+      if (!this.activatable) return;
+      const lbl = e.target.closest?.('[data-cl-activate]');
+      if (!lbl) return;
+      e.preventDefault();
+      const item = lbl.closest('.cl-item[data-cl-id]');
+      if (!item || this.disabled || item.classList.contains('is-disabled')) return;
+      const id = item.dataset.clId;
+      this._state.activeId = id;
+      this._syncActiveDom();
+      this._emit('checklist-activate', { id, selected: this.getSelected() });
+    });
+
     this._listEl.addEventListener('change', e => {
       const chk = e.target.closest('input[data-cl-check]');
       if (!chk || chk.disabled || this.disabled) return;
@@ -598,9 +634,11 @@ export function createChecklist(target = null, cfg = {}) {
     onAction = null,
     onSearch = null,
     onReorder = null,
+    onActivate = null,
     theme,
     disabled,
     sortable,
+    activatable,
     ...initialState
   } = cfg;
 
@@ -608,13 +646,15 @@ export function createChecklist(target = null, cfg = {}) {
     'checklist-change': onChange ? e => onChange(e.detail) : null,
     'checklist-action': onAction ? e => onAction(e.detail) : null,
     'checklist-search': onSearch ? e => onSearch(e.detail) : null,
-    'checklist-reorder': onReorder ? e => onReorder(e.detail) : null
+    'checklist-reorder': onReorder ? e => onReorder(e.detail) : null,
+    'checklist-activate': onActivate ? e => onActivate(e.detail) : null
   }, controllers);
   if (!el) return null;
 
   if (theme !== undefined) el.theme = theme;
   if (disabled !== undefined) el.disabled = Boolean(disabled);
   if (sortable !== undefined) el.sortable = Boolean(sortable);
+  if (activatable !== undefined) el.activatable = Boolean(activatable);
   if (Object.keys(initialState).length) el.setState(initialState);
   return el;
 }

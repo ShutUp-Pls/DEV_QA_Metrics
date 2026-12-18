@@ -1,7 +1,7 @@
 // En src/app.js — bloque de imports y variables de módulo completo
 import {
   state, analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
-  mdInfoDe, paresValidos, inferUsMarker,
+  mdInfoDe, paresValidos, inferUsMarker, resumirHistoriaSinActivar,
   upsertDocCampoEnMd, observacionesQaDe, verificarEtiquetas,
   testScoreLabel, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
@@ -1385,6 +1385,7 @@ function bindEvents() {
   // Feature: consola de ejecución (<qa-runner>), pestaña propia ligada a la historia activa
   runnerCtrl = createRunner('runnerConsole', {
     theme: 'light',
+    describeStory: key => describirHistoriaParaRunner(key),
     onRunSuccess: () => actualizarDatosSinReiniciar(),
     onPhase: detail => syncRunnerTabIndicator(detail)
   });
@@ -1508,19 +1509,33 @@ function describirTests(R = state.report.data) {
 function runnerContext() {
   const R = state.report.data;
   const pair = state.pairs.map.get(state.pairs.activeKey);
-  const csvCommitHashes = R?.commits?.map(c => c.hash) || [];
-  const tests = describirTests(R).map((desc, i) => ({
-    ...desc,
-    presentHashes: R.tests[i].xs.map(x => R.commits[x]?.hash).filter(Boolean)
-  }));
-
   return {
-    tests,
+    storyKey: state.pairs.activeKey || '',
+    tests: describirTests(R).map(({ name, searchExtra }) => ({ name, searchExtra })),
     commits: R?.commits?.map(c => ({ hash: c.hash, fecha: c.fecha })) || [],
-    csvCommitHashes,
     usHint: inferUsMarker(),
     pairLabel: pair?.label || ''
   };
+}
+
+/**
+ * Tests y marcador de cualquier historia para la consola, que arma lotes de varias historias.
+ * La activa sale del informe cargado; las demás se leen de su .csv y .md sin activarlas.
+ */
+async function describirHistoriaParaRunner(key) {
+  if (key === state.pairs.activeKey && state.report.data) {
+    return { tests: describirTests().map(t => t.name), usHint: inferUsMarker() };
+  }
+  const pair = state.pairs.map.get(key);
+  // La aplicación aún no registró la historia: la consola volverá a preguntar más tarde
+  if (!pair) return null;
+  let rows = [];
+  if (pair.csvHandle) {
+    const text = await (await pair.csvHandle.getFile()).text();
+    if (text.replace(/^\uFEFF/, '').trim()) rows = (await parseCsvAsync(text)).data || [];
+  }
+  const mdText = pair.mdHandle ? await (await pair.mdHandle.getFile()).text() : '';
+  return resumirHistoriaSinActivar(rows, mdText, pair);
 }
 
 /** Re-sincroniza la consola con el estado actual de la aplicación. */

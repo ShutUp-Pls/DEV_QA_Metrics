@@ -1,6 +1,5 @@
 {
   "script": "features/runner/pytest_history_oev.sh",
-  "recoverScript": "features/runner/recover_pytest_history.sh",
   "rama": "main",
   "ejecuciones": 7,
   "fuente": "worktree",

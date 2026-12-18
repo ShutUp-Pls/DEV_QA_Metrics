@@ -2754,6 +2754,41 @@ export function inferUsMarker(preferredTest = null) {
   return '';
 }
 
+/**
+ * Tests y marcador de una historia que no es la activa, sin tocar el estado de la aplicación:
+ * los del CSV (filtrados por la rama, como `analyze`) más los casos del .md con firma que aún
+ * no tienen ejecuciones. Lo usa la consola pytest para mostrar y ejecutar lotes de historias.
+ */
+export function resumirHistoriaSinActivar(rows, mdText, pair) {
+  const branchCommits = getProjectRouteCommits();
+  const usDe = s => String(s || '').split(',').map(x => x.trim()).find(x => /^us[-_]?\d+$/i.test(x)) || '';
+  const names = new Set();
+  let marker = '';
+  for (const r of (rows || [])) {
+    if (r.git_version == null || !String(r.git_version).trim() || !r.nombre_caso_prueba) continue;
+    if (branchCommits.length && findBranchCommitIndex(r.git_version, branchCommits) < 0) continue;
+    names.add(String(r.nombre_caso_prueba));
+    if (!marker) marker = usDe(r.marcadores);
+  }
+
+  const present = new Set([...names].map(n => n.replace(/\[.*\]$/, '').toLowerCase()));
+  for (const m of String(mdText || '').matchAll(/\*\*Firma Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/gi)) {
+    const firma = m[1].replace(/\[.*\]$/, '').trim();
+    if (!firma || present.has(firma.toLowerCase())) continue;
+    present.add(firma.toLowerCase());
+    names.add(firma);
+  }
+
+  if (!marker) {
+    const title = (String(mdText || '').match(/^#\s+(.*)/m) || [])[1];
+    for (const src of [pair?.storyId, title, pair?.label, pair?.mdName, pair?.key]) {
+      const m = String(src || '').match(/us[-_ ]?(\d+)/i);
+      if (m) { marker = `us${m[1].padStart(2, '0')}`; break; }
+    }
+  }
+  return { tests: [...names].sort((a, b) => a.localeCompare(b)), usHint: marker.toLowerCase() };
+}
+
 /** Separa las leyendas entre paréntesis del título de un caso (ej. "(Happy Path)"). */
 export function splitTitleParentheses(titulo) {
   const raw = String(titulo || '').trim();

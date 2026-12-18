@@ -29,7 +29,6 @@ export const RUNNER_INITIAL_STATE = Object.freeze({
   open: false,
   running: false,
   serverAvailable: false,
-  recoverAvailable: false,
   repo: '',
   csvPath: '',
   pyPath: '',
@@ -257,21 +256,6 @@ defineInteraction({
       || next.activeStoryKey !== prev.activeStoryKey;
   },
   effect: syncRunnerFromProjectRoute
-});
-
-defineInteraction({
-  id: 'runner:syncBranch->projectRoute',
-  source: 'runner',
-  target: 'projectRoute',
-  runOnBind: false,
-  when: (next, prev) => {
-    const b = String(next?.branch || '').trim();
-    const pb = String(prev?.branch || '').trim();
-    return Boolean(b && b !== pb && b !== getProjectRouteGitBranch());
-  },
-  effect: ({ sourceState, targetController }) => {
-    targetController?.loadGitCommits?.(sourceState.branch);
-  }
 });
 
 defineInteraction({
