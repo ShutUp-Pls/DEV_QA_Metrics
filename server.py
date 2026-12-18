@@ -312,6 +312,15 @@ class RunnerManager:
         self.command_str = ""
         self.logs = []
         self.exit_code = None
+        # Corridas anteriores recientes: run_id → {logs, exit_code, meta, command}, para que la
+        # consola termine de leer (o reproduzca) una corrida aunque la cola ya haya lanzado la siguiente.
+        self.history = {}
+        # Cola de corridas: al terminar una, se lanza la siguiente salvo que el usuario la detuviera.
+        self.current_meta = {}
+        self.queue = []
+        self.queue_seq = 0
+        self.queue_paused = False
+        self.stop_requested = False
 
     def status(self):
         with self.lock:
@@ -321,6 +330,10 @@ class RunnerManager:
                 "runId": self.run_id,
                 "exitCode": self.exit_code,
                 "command": self.command_str,
+                "current": dict(self.current_meta) if self.running else None,
+                "runs": self._recent_runs_locked(),
+                "queue": [self._queue_view(item) for item in self.queue],
+                "queuePaused": self.queue_paused,
                 "scriptFound": os.path.isfile(self.script_path),
                 "scriptPath": self.script_path,
                 "recoverScriptFound": bool(self.recover_script_path and os.path.isfile(self.recover_script_path)),
@@ -357,36 +370,170 @@ class RunnerManager:
         with self.lock:
             if self.running:
                 return False, "Ya hay una ejecución en curso."
-
-            self.run_id += 1
-            self.running = True
-            self.exit_code = None
-            self.logs = []
-            self.command_str = " ".join(shlex.quote(a) for a in argv)
-
-            try:
-                self.proc = subprocess.Popen(
-                    argv,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    bufsize=1,
-                    env=env,
-                    start_new_session=True,
-                )
-            except Exception as e:
-                self.running = False
-                self.proc = None
-                return False, f"No se pudo iniciar el proceso de recuperación: {e}"
-
-            t = threading.Thread(target=self._reader_loop, args=(self.proc, self.run_id), daemon=True)
-            t.start()
-            self.cond.notify_all()
-            return True, {"runId": self.run_id, "command": self.command_str}
+            return self._launch_locked(
+                argv, env, {"label": "Recuperar repositorio"},
+                "No se pudo iniciar el proceso de recuperación"
+            )
 
     def start(self, payload):
+        built = self._build_run(payload)
+        if not built[0]:
+            return built
+        _, argv, env = built
+        with self.lock:
+            if self.running:
+                return False, "Ya hay una ejecución en curso."
+            return self._launch_locked(argv, env, self._meta_of(payload), "No se pudo iniciar el proceso")
+
+    def enqueue(self, payload):
+        """Añade una corrida a la cola; si no hay nada en curso ni la cola está en pausa, la lanza."""
+        built = self._build_run(payload)
+        if not built[0]:
+            return built
+        _, argv, _env = built
+        with self.lock:
+            self.queue_seq += 1
+            item = {
+                "id": self.queue_seq,
+                "payload": payload,
+                "meta": self._meta_of(payload),
+                "command": " ".join(shlex.quote(a) for a in argv),
+            }
+            self.queue.append(item)
+            started = None
+            if not self.running and not self.queue_paused:
+                started = self._start_next_locked()
+            return True, {"queued": self._queue_view(item), "started": started}
+
+    def dequeue(self, item_id):
+        with self.lock:
+            before = len(self.queue)
+            self.queue = [i for i in self.queue if i["id"] != item_id]
+            if not self.queue:
+                self.queue_paused = False
+            return before != len(self.queue)
+
+    def clear_queue(self):
+        with self.lock:
+            n = len(self.queue)
+            self.queue = []
+            self.queue_paused = False
+            return n
+
+    def resume_queue(self):
+        """Quita la pausa de la cola y, si no hay nada en curso, lanza la siguiente corrida."""
+        with self.lock:
+            self.queue_paused = False
+            if self.running:
+                return True, {"started": None}
+            if not self.queue:
+                return False, "La cola está vacía."
+            started = self._start_next_locked()
+            if not started:
+                return False, "No se pudo iniciar ninguna corrida de la cola."
+            return True, {"started": started}
+
+    @staticmethod
+    def _meta_of(payload):
+        meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+        return {
+            "storyKey": str(meta.get("storyKey") or ""),
+            "label": str(meta.get("label") or ""),
+            "detail": str(meta.get("detail") or ""),
+        }
+
+    @staticmethod
+    def _queue_view(item):
+        return {"id": item["id"], "command": item["command"], **item["meta"]}
+
+    def _start_next_locked(self):
+        """Lanza la primera corrida válida de la cola (requiere el lock). Devuelve su info o None."""
+        while self.queue:
+            item = self.queue.pop(0)
+            built = self._build_run(item["payload"])
+            if built[0]:
+                ok, info = self._launch_locked(built[1], built[2], item["meta"], "No se pudo iniciar el proceso")
+                if ok:
+                    return info
+                err = info
+            else:
+                err = built[1]
+            # La corrida no pudo arrancar: queda registrada como fallida y se sigue con la próxima
+            self._archive_locked()
+            self.run_id += 1
+            self.logs = [f"[COLA] No se pudo iniciar «{item['meta'].get('label') or item['id']}»: {err}"]
+            self.exit_code = 1
+            self.current_meta = dict(item["meta"])
+            self.command_str = item["command"]
+        return None
+
+    def _archive_locked(self):
+        if self.run_id:
+            self.history[self.run_id] = {
+                "logs": self.logs,
+                "exit_code": self.exit_code,
+                "meta": dict(self.current_meta),
+                "command": self.command_str,
+            }
+            for old in sorted(self.history)[:-10]:
+                del self.history[old]
+
+    def _recent_runs_locked(self):
+        runs = [
+            {"runId": rid, "running": False, "exitCode": h["exit_code"], "command": h["command"], "meta": h["meta"]}
+            for rid, h in sorted(self.history.items())
+        ]
+        if self.run_id:
+            runs.append({
+                "runId": self.run_id, "running": self.running, "exitCode": self.exit_code,
+                "command": self.command_str, "meta": dict(self.current_meta),
+            })
+        return runs
+
+    def _launch_locked(self, argv, env, meta, error_prefix):
+        """Lanza el proceso (requiere el lock y que no haya otro en curso)."""
+        self._archive_locked()
+        self.run_id += 1
+        self.running = True
+        self.stop_requested = False
+        self.exit_code = None
+        self.logs = []
+        self.current_meta = dict(meta or {})
+        self.command_str = " ".join(shlex.quote(a) for a in argv)
+
+        try:
+            self.proc = subprocess.Popen(
+                argv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                env=env,
+                start_new_session=True,
+            )
+        except Exception as e:
+            self.running = False
+            self.proc = None
+            self.exit_code = 1
+            self.cond.notify_all()
+            return False, f"{error_prefix}: {e}"
+
+        t = threading.Thread(target=self._reader_loop, args=(self.proc, self.run_id), daemon=True)
+        t.start()
+        self.cond.notify_all()
+        return True, {"runId": self.run_id, "command": self.command_str}
+
+    def run_view(self, run_id):
+        """(logs, running, exit_code) de una corrida, aunque ya no sea la actual."""
+        if run_id == self.run_id:
+            return self.logs, self.running, self.exit_code
+        h = self.history.get(run_id) or {}
+        return h.get("logs", []), False, h.get("exit_code")
+
+    def _build_run(self, payload):
+        """Valida el payload y arma (True, argv, env) o (False, mensaje)."""
         if not os.path.isfile(self.script_path):
             return False, f"No se encontró el script en: {self.script_path}"
 
@@ -457,37 +604,7 @@ class RunnerManager:
                 argv.append("--")
                 argv += extra_parts
 
-        with self.lock:
-            if self.running:
-                return False, "Ya hay una ejecución en curso."
-
-            self.run_id += 1
-            self.running = True
-            self.exit_code = None
-            self.logs = []
-            self.command_str = " ".join(shlex.quote(a) for a in argv)
-
-            try:
-                self.proc = subprocess.Popen(
-                    argv,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    bufsize=1,
-                    env=env,
-                    start_new_session=True,
-                )
-            except Exception as e:
-                self.running = False
-                self.proc = None
-                return False, f"No se pudo iniciar el proceso: {e}"
-
-            t = threading.Thread(target=self._reader_loop, args=(self.proc, self.run_id), daemon=True)
-            t.start()
-            self.cond.notify_all()
-            return True, {"runId": self.run_id, "command": self.command_str}
+        return True, argv, env
 
     def _reader_loop(self, proc, run_id):
         try:
@@ -505,12 +622,19 @@ class RunnerManager:
                     self.exit_code = rc
                     self.running = False
                     self.proc = None
+                    if self.queue:
+                        # Detener con ⏹ pausa la cola; cualquier otro final da paso a la siguiente
+                        if self.stop_requested:
+                            self.queue_paused = True
+                        elif not self.queue_paused:
+                            self._start_next_locked()
                     self.cond.notify_all()
 
     def stop(self):
         with self.lock:
             if not self.running or not self.proc:
                 return False, "No hay ninguna ejecución activa."
+            self.stop_requested = True
             pid = self.proc.pid
         try:
             os.killpg(pid, signal.SIGINT)
@@ -640,16 +764,18 @@ def make_handler(runner: RunnerManager):
                 try:
                     with runner.lock:
                         cur_run = runner.run_id
+                    try:
+                        cur_run = int(qs.get("run", [cur_run])[0])
+                    except (TypeError, ValueError):
+                        pass
                     while True:
                         with runner.cond:
-                            while idx >= len(runner.logs) and runner.running and runner.run_id == cur_run:
+                            logs, still_running, rc = runner.run_view(cur_run)
+                            if idx >= len(logs) and still_running:
                                 runner.cond.wait(timeout=1.0)
-                                if idx >= len(runner.logs) and runner.running:
-                                    break
-                            batch = runner.logs[idx:]
+                                logs, still_running, rc = runner.run_view(cur_run)
+                            batch = logs[idx:]
                             idx += len(batch)
-                            still_running = runner.running and runner.run_id == cur_run
-                            rc = runner.exit_code
 
                         for line in batch:
                             msg = f"event: log\ndata: {json.dumps(line, ensure_ascii=False)}\n\n"
@@ -770,6 +896,29 @@ def make_handler(runner: RunnerManager):
                     status = HTTPStatus.CONFLICT if "en curso" in str(info) else HTTPStatus.BAD_REQUEST
                     return self._send_json({"ok": False, "error": info}, status)
                 return self._send_json({"ok": True, **info})
+
+            if parsed.path == "/api/runner/queue":
+                try:
+                    payload = self._read_json_body()
+                except json.JSONDecodeError:
+                    return self._send_json({"ok": False, "error": "JSON inválido"}, HTTPStatus.BAD_REQUEST)
+                action = str(payload.get("action") or "add")
+                if action == "add":
+                    ok, info = runner.enqueue(payload.get("payload") or {})
+                    if not ok:
+                        return self._send_json({"ok": False, "error": info}, HTTPStatus.BAD_REQUEST)
+                    return self._send_json({"ok": True, **info})
+                if action == "remove":
+                    removed = runner.dequeue(int(payload.get("id") or 0))
+                    return self._send_json({"ok": True, "removed": removed})
+                if action == "clear":
+                    return self._send_json({"ok": True, "removed": runner.clear_queue()})
+                if action == "resume":
+                    ok, info = runner.resume_queue()
+                    if not ok:
+                        return self._send_json({"ok": False, "error": info}, HTTPStatus.BAD_REQUEST)
+                    return self._send_json({"ok": True, **info})
+                return self._send_json({"ok": False, "error": f"Acción desconocida: {action}"}, HTTPStatus.BAD_REQUEST)
 
             if parsed.path == "/api/runner/stop":
                 ok, msg = runner.stop()

@@ -20,7 +20,7 @@ import {
   setThemeAttr,
   setElementVisible,
   createChecklist,
-  createSelector,
+  escapeHtml,
   showToast,
   copiarAlPortapapeles
 } from '../../components/index.js';
@@ -98,6 +98,14 @@ export class QaRunner extends HTMLElement {
     this._selectedCommits = new Set();
     this._initializedCommits = false;
 
+    // Cola de corridas (vive en server.py): se refleja aquí desde /api/runner/status
+    this._queue = [];
+    this._queuePaused = false;
+    this._currentRun = null;        // { storyKey, label, detail } de la corrida en curso
+    this._seenRunId = null;         // última corrida anunciada en la consola
+    this._consoleFresh = true;      // la consola solo muestra el mensaje inicial
+    this._storySig = '';
+
     const root = this.attachShadow({ mode: 'open' });
     this._styles = createStyleManager(root, CSS_URL);
 
@@ -116,24 +124,21 @@ export class QaRunner extends HTMLElement {
         </div>
       </div>
 
-      <div class="rn-story" part="story">
-        <span class="rn-story-lbl">Historia</span>
-        <qa-selector
-          class="rn-story-selector"
-          data-ref="storySelector"
-          size="xs"
-          full-width
-          hide-delete
-          empty-label="— Sin historias detectadas —"
-          prev-title="Historia anterior"
-          next-title="Historia siguiente"
-          aria-label="Historia de usuario cuyos tests ejecuta la consola"
-        ></qa-selector>
-      </div>
-
       <div class="rn-steps" part="steps">
         <div class="rn-step">
-          <div class="rn-step-lbl">1 · ¿Qué tests de la historia ejecutar?</div>
+          <div class="rn-step-lbl">1 · ¿De qué historia?</div>
+          <qa-checklist
+            data-ref="storyChecklist"
+            part="story-checklist"
+            search-placeholder="Buscar historia..."
+            empty-text="Sin historias detectadas."
+            no-match-text="No hay historias que coincidan con la búsqueda."
+            aria-label="Historia de usuario cuyos tests ejecuta la consola"
+          ></qa-checklist>
+        </div>
+
+        <div class="rn-step">
+          <div class="rn-step-lbl">2 · ¿Qué tests de la historia ejecutar?</div>
           <qa-checklist
             data-ref="testsChecklist"
             part="tests-checklist"
@@ -144,7 +149,7 @@ export class QaRunner extends HTMLElement {
         </div>
 
         <div class="rn-step">
-          <div class="rn-step-lbl">2 · ¿En qué commits?</div>
+          <div class="rn-step-lbl">3 · ¿En qué commits?</div>
           <qa-checklist
             data-ref="commitsChecklist"
             part="commits-checklist"
@@ -164,6 +169,18 @@ export class QaRunner extends HTMLElement {
           <input type="checkbox" data-ref="autoRefresh" checked> Actualizar datos al terminar
         </label>
         <qa-button data-ref="btnToggleAdv" class="rn-ml-auto" variant="ghost" size="xs" aria-expanded="false">⚙ Opciones avanzadas ▾</qa-button>
+      </div>
+
+      <div data-ref="queueBox" class="rn-queue hidden" part="queue">
+        <div class="rn-queue-head">
+          <span class="rn-step-lbl">Cola de ejecución</span>
+          <span data-ref="queueState" class="rn-queue-state"></span>
+          <div class="rn-row rn-ml-auto">
+            <qa-button data-ref="btnResume" class="hidden" variant="primary" size="xs" title="Lanzar la siguiente corrida de la cola y seguir con el resto">▶ Reanudar cola</qa-button>
+            <qa-button data-ref="btnClearQueue" size="xs" title="Quitar todas las corridas pendientes">Vaciar cola</qa-button>
+          </div>
+        </div>
+        <ol data-ref="queueList" class="rn-queue-list"></ol>
       </div>
 
       <div data-ref="advBox" class="rn-adv hidden" part="advanced">
@@ -220,6 +237,7 @@ export class QaRunner extends HTMLElement {
           <div class="rn-row">
             <qa-button data-ref="btnCopyCmd" size="xs" title="Copiar comando">📋 Copiar</qa-button>
             <qa-button data-ref="btnRun" variant="primary" size="xs">▶ Ejecutar</qa-button>
+            <qa-button data-ref="btnEnqueue" class="hidden" variant="primary" size="xs" title="Ejecutar esta historia con la selección actual cuando termine lo que está en curso">➕ Añadir a la cola</qa-button>
             <qa-button data-ref="btnStop" class="hidden" size="xs">⏹ Detener</qa-button>
             <qa-button data-ref="btnClear" size="xs" title="Limpiar salida">🧹</qa-button>
           </div>
@@ -300,14 +318,24 @@ export class QaRunner extends HTMLElement {
       }
     });
 
-    // Mismo selector que «Proyecto y rutas»: elegir aquí cambia la historia activa de la app
-    this._storySelector = createSelector(q('storySelector'), {
+    // Selección única: elegir aquí cambia la historia activa de la app (igual que «Proyecto y rutas»).
+    // Sigue habilitada durante una corrida para preparar y encolar la siguiente historia.
+    this._storyChecklist = createChecklist(q('storyChecklist'), {
       theme: this.theme,
-      onChange: ({ value }) => {
-        if (!value || value === getProjectRouteActiveStory()?.key) return;
+      summary: 'Sin historias detectadas',
+      onChange: ({ id, checked }) => {
+        const active = getProjectRouteActiveStory()?.key || '';
+        if (!checked || id === active) {
+          this._storySig = '';
+          this._syncStoryPicker();
+          return;
+        }
+        this._storyChecklist.setState({ selected: [id] });
+        // Se invalida para que la próxima sincronización refleje la historia que realmente quedó activa
+        this._storySig = '';
         // Se vacía antes para que volver a pedir la misma historia también dispare la interacción
         this._publishState({ storyKey: '' });
-        this._publishState({ storyKey: value });
+        this._publishState({ storyKey: id });
       }
     });
 
@@ -330,15 +358,22 @@ export class QaRunner extends HTMLElement {
     this._cmdPreview = q('cmdPreview');
     this._btnCopyCmd = q('btnCopyCmd');
     this._btnRun = q('btnRun');
+    this._btnEnqueue = q('btnEnqueue');
     this._btnStop = q('btnStop');
     this._btnClear = q('btnClear');
     this._consoleOutput = q('consoleOutput');
     this._statusTxt = q('statusTxt');
     this._btnPin = q('btnPin');
 
-    this._panelButtons = [this._btnRecover, this._btnToggleAdv];
+    this._queueBox = q('queueBox');
+    this._queueState = q('queueState');
+    this._queueList = q('queueList');
+    this._btnResume = q('btnResume');
+    this._btnClearQueue = q('btnClearQueue');
+
+    this._panelButtons = [this._btnRecover, this._btnToggleAdv, this._btnResume, this._btnClearQueue];
     this._termButtons = [
-      this._btnCopyCmd, this._btnRun, this._btnStop, this._btnClear, this._btnPin
+      this._btnCopyCmd, this._btnRun, this._btnEnqueue, this._btnStop, this._btnClear, this._btnPin
     ];
 
     this._bindEvents();
@@ -460,7 +495,7 @@ export class QaRunner extends HTMLElement {
       this._branch.value = nextBranch;
     }
 
-    this._syncStorySelector();
+    this._syncStoryPicker();
     this._syncRouteInputs();
     this._syncCommitSelectionOnContext({ resetPairDefaults: repoChanged });
     this._renderCommitPicker();
@@ -479,7 +514,7 @@ export class QaRunner extends HTMLElement {
       this._usInput.value = this._context?.usHint || '';
     }
 
-    this._syncStorySelector();
+    this._syncStoryPicker();
     this._syncRouteInputs();
     this._renderTestPicker();
     this._renderCommitPicker();
@@ -514,9 +549,22 @@ export class QaRunner extends HTMLElement {
       this._serverAvailable = Boolean(data.ok && data.scriptFound);
       this._recoverAvailable = Boolean(data.ok && data.recoverScriptFound);
 
+      this._applyQueueStatus(data);
+
       if (data.scriptFound) {
         this._setServerVisual(data.running ? 'run' : 'ok', data.running ? 'Ejecutando...' : 'Servidor listo');
-        if (data.running && !this._eventSource) this._attachStream(0);
+        // Sin stream abierto: se sigue la siguiente corrida que la consola no ha mostrado
+        // (la cola pudo lanzar, e incluso terminar, otras mientras tanto)
+        if (!this._eventSource) {
+          const next = this._nextUnseenRun(data);
+          if (next) {
+            this._announceRun(next);
+            this._attachStream(0, next.runId);
+          } else if (data.running) {
+            this._attachStream(0, data.runId);
+          }
+        }
+        if (this._seenRunId == null) this._seenRunId = data.runId;
       } else {
         this._setServerVisual('err', `Script no encontrado (${data.scriptPath})`);
       }
@@ -549,25 +597,14 @@ export class QaRunner extends HTMLElement {
     }
 
     const payload = this._buildPayload();
-
-    if (!payload.repo) {
-      showToast('Conecta primero una ruta local del proyecto en el panel superior.', 'warn');
-      return;
-    }
-
-    if (this._testMode === 'selected' && !payload.tests) {
-      showToast('Selecciona al menos un test para ejecutar.', 'warn');
-      return;
-    }
-
-    if (this._commitMode === 'selected' && !payload.commits) {
-      showToast('Selecciona al menos un commit para ejecutar.', 'warn');
-      return;
-    }
+    if (!this._validatePayload(payload)) return;
 
     this._savePrefs();
     const cmd = this._buildCliPreview(payload);
-    this._consoleOutput.textContent = `$ ${cmd}\n`;
+    payload.meta = this._storyMeta();
+    this._consoleOutput.textContent = `${this._runHeader(payload.meta)}$ ${cmd}\n`;
+    this._consoleFresh = false;
+    this._currentRun = payload.meta;
     this._scrollConsoleToBottom();
     this._statusTxt.textContent = 'Ejecutando pytest_history_oev.sh...';
     this._setRunning(true);
@@ -582,9 +619,12 @@ export class QaRunner extends HTMLElement {
       });
       const data = await resp.json();
       if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      this._seenRunId = data.runId;
       this._setServerVisual('run', 'Ejecutando...');
-      this._attachStream(0);
+      this._attachStream(0, data.runId);
+      this._syncStoryPicker();
     } catch (e) {
+      this._currentRun = null;
       this._setRunning(false);
       this._appendConsole(`[ERROR] ${e.message}`);
       this._statusTxt.textContent = `Error: ${e.message}`;
@@ -593,6 +633,62 @@ export class QaRunner extends HTMLElement {
       this._emit('runner-error', { kind: 'run', error: e.message });
       showToast('Error al iniciar script: ' + e.message, 'err');
     }
+  }
+
+  /**
+   * Añade a la cola la historia activa con la selección actual de tests y commits.
+   * Se ejecutará cuando termine la corrida en curso (si no hay ninguna, arranca de inmediato).
+   */
+  async enqueue() {
+    if (this.disabled) return;
+    if (!this._serverAvailable) {
+      showToast('Inicia la app con "python3 server.py" para usar la cola.', 'warn');
+      return;
+    }
+    const payload = this._buildPayload();
+    if (!this._validatePayload(payload)) return;
+
+    this._savePrefs();
+    payload.meta = this._storyMeta();
+    try {
+      const data = await this._queueRequest({ action: 'add', payload });
+      if (!data.started) {
+        const pos = this._queue.length + 1;
+        showToast(`«${payload.meta.label || 'Historia'}» añadida a la cola (#${pos})`, 'ok');
+      }
+    } catch (e) {
+      showToast('No se pudo añadir a la cola: ' + e.message, 'err');
+    }
+    await this.checkServer();
+  }
+
+  /** Quita de la cola la corrida pendiente indicada. */
+  async dequeue(id) {
+    try { await this._queueRequest({ action: 'remove', id }); }
+    catch (e) { showToast('No se pudo quitar de la cola: ' + e.message, 'err'); }
+    await this.checkServer();
+  }
+
+  /** Quita todas las corridas pendientes de la cola. */
+  async clearQueue() {
+    if (!this._queue.length) return;
+    if (!confirm(`¿Quitar las ${this._queue.length} corridas pendientes de la cola?`)) return;
+    try { await this._queueRequest({ action: 'clear' }); }
+    catch (e) { showToast('No se pudo vaciar la cola: ' + e.message, 'err'); }
+    await this.checkServer();
+  }
+
+  /** Quita la pausa de la cola y lanza la siguiente corrida si no hay nada en curso. */
+  async resumeQueue() {
+    if (this.disabled) return;
+    try { await this._queueRequest({ action: 'resume' }); }
+    catch (e) { showToast('No se pudo reanudar la cola: ' + e.message, 'err'); }
+    await this.checkServer();
+  }
+
+  /** Corridas pendientes de la cola: [{ id, storyKey, label, detail, command }]. */
+  getQueue() {
+    return this._queue.map(item => ({ ...item }));
   }
 
   async recover() {
@@ -632,8 +728,10 @@ export class QaRunner extends HTMLElement {
       });
       const data = await resp.json();
       if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      this._seenRunId = data.runId;
+      this._consoleFresh = false;
       this._setServerVisual('run', 'Recuperando repo...');
-      this._attachStream(0);
+      this._attachStream(0, data.runId);
     } catch (e) {
       this._setRunning(false);
       this._appendConsole(`[ERROR] ${e.message}`);
@@ -700,15 +798,170 @@ export class QaRunner extends HTMLElement {
 
   /* ── Internos: helpers de contexto y selectores ── */
 
-  /** Refleja en el selector de la consola las historias y la activa de `projectRoute`. */
-  _syncStorySelector() {
+  /**
+   * Refleja en el cuadro de historias las de `projectRoute`, la activa (seleccionada)
+   * y su estado en la consola: en ejecución o en cola.
+   */
+  _syncStoryPicker() {
+    if (!this._storyChecklist) return;
     const pairs = getProjectRoutePairs();
     const active = getProjectRouteActiveStory();
-    this._storySelector?.setState({
-      options: pairs.map(s => ({ value: s.key, label: s.label, title: s.label })),
-      value: active?.key || '',
-      disabled: this.disabled || this._running || !pairs.length
+    const runningKey = this._running ? (this._currentRun?.storyKey || '') : '';
+    const queuedAt = new Map();
+    this._queue.forEach((item, i) => {
+      if (!item.storyKey) return;
+      if (!queuedAt.has(item.storyKey)) queuedAt.set(item.storyKey, []);
+      queuedAt.get(item.storyKey).push(i + 1);
     });
+
+    const items = pairs.map(s => {
+      const badges = [];
+      if (s.key === runningKey) badges.push({ label: 'en ejecución', tone: 'info', size: 'xs', pill: true });
+      const pos = queuedAt.get(s.key);
+      if (pos) {
+        badges.push({
+          label: `en cola ${pos.map(n => `#${n}`).join(' ')}`,
+          tone: 'warn', size: 'xs', pill: true, bordered: true
+        });
+      }
+      return {
+        id: s.key,
+        label: s.label,
+        title: s.label,
+        searchText: [s.key, pos ? 'en cola' : '', s.key === runningKey ? 'en ejecución' : ''].join(' '),
+        badges
+      };
+    });
+
+    const disabled = this.disabled || !pairs.length;
+    const summary = active
+      ? `Seleccionada: ${active.label || active.key}`
+      : (pairs.length ? 'Ninguna historia seleccionada' : 'Sin historias detectadas');
+    const sig = JSON.stringify([items, active?.key || '', disabled, summary]);
+    if (sig === this._storySig) return;
+    this._storySig = sig;
+    this._storyChecklist.setState({
+      items,
+      selected: active?.key ? [active.key] : [],
+      summary,
+      disabled
+    });
+  }
+
+  /** Historia activa y alcance elegido, para identificar la corrida en la consola y en la cola. */
+  _storyMeta() {
+    const story = getProjectRouteActiveStory();
+    const execs = Math.max(1, parseInt(this._execs.value, 10) || 7);
+    return {
+      storyKey: story?.key || '',
+      label: story?.label || this._context?.pairLabel || '',
+      detail: `${this._getTestSummary()} · ${this._getCommitSummary()} · ${execs} ejecuciones`
+    };
+  }
+
+  _validatePayload(payload) {
+    if (!payload.repo) {
+      showToast('Conecta primero una ruta local del proyecto en el panel superior.', 'warn');
+      return false;
+    }
+    if (this._testMode === 'selected' && !payload.tests) {
+      showToast('Selecciona al menos un test para ejecutar.', 'warn');
+      return false;
+    }
+    if (this._commitMode === 'selected' && !payload.commits) {
+      showToast('Selecciona al menos un commit para ejecutar.', 'warn');
+      return false;
+    }
+    return true;
+  }
+
+  /* ── Internos: cola de ejecución ── */
+
+  async _queueRequest(body) {
+    const resp = await fetch('/api/runner/queue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    return data;
+  }
+
+  /** Toma de /api/runner/status la cola, su pausa y la corrida en curso. */
+  _applyQueueStatus(data) {
+    const queue = Array.isArray(data.queue) ? data.queue : [];
+    const paused = Boolean(data.queuePaused) && queue.length > 0;
+    if (paused && !this._queuePaused) {
+      showToast(`Cola en pausa: ${queue.length} corrida(s) pendiente(s). Usa «Reanudar cola» para seguir.`, 'warn');
+    }
+    this._queue = queue;
+    this._queuePaused = paused;
+    this._currentRun = data.running ? (data.current || null) : null;
+    this._renderQueue();
+    this._syncStoryPicker();
+  }
+
+  _renderQueue() {
+    const queue = this._queue;
+    this._queueBox.classList.toggle('hidden', !queue.length);
+    if (!queue.length) {
+      this._queueList.innerHTML = '';
+      return;
+    }
+    this._queueState.textContent = this._queuePaused
+      ? '· En pausa: se detuvo la corrida anterior'
+      : (this._running ? '· Se ejecutará al terminar la corrida en curso' : '');
+    this._btnResume.classList.toggle('hidden', !this._queuePaused);
+    this._btnResume.disabled = this.disabled;
+    this._btnClearQueue.disabled = this.disabled;
+
+    const theme = escapeHtml(this.theme || 'default');
+    this._queueList.innerHTML = queue.map((item, i) => `
+      <li class="rn-queue-item" title="${escapeHtml(item.command || '')}">
+        <span class="rn-queue-pos">#${i + 1}</span>
+        <span class="rn-queue-label">${escapeHtml(item.label || item.storyKey || 'Historia')}</span>
+        <span class="rn-queue-detail">${escapeHtml(item.detail || '')}</span>
+        <qa-button size="xs" variant="ghost" theme="${theme}" data-qid="${escapeHtml(item.id)}" title="Quitar de la cola"${this.disabled ? ' disabled' : ''}>✕</qa-button>
+      </li>`).join('');
+  }
+
+  _runHeader(meta) {
+    if (!meta?.label) return '';
+    return `▶ ${meta.label}${meta.detail ? ` · ${meta.detail}` : ''}\n`;
+  }
+
+  /**
+   * Siguiente corrida que la consola no ha mostrado. Al abrir la app solo interesa la que
+   * esté en curso; después, todas las posteriores a la última mostrada, en orden.
+   */
+  _nextUnseenRun(data) {
+    const runs = Array.isArray(data.runs) ? data.runs : [];
+    if (this._seenRunId == null) {
+      return data.running ? runs.find(r => r.runId === data.runId) || null : null;
+    }
+    return runs
+      .filter(r => r.runId > this._seenRunId)
+      .sort((a, b) => a.runId - b.runId)[0] || null;
+  }
+
+  /** Muestra en la consola una corrida que esta consola no lanzó (siguiente de la cola o ya en curso). */
+  _announceRun(run) {
+    this._seenRunId = run.runId;
+    const meta = run.meta || null;
+    const text = `${this._runHeader(meta)}$ ${run.command || ''}`;
+    if (this._consoleFresh) {
+      this._consoleOutput.textContent = `${text}\n`;
+      this._consoleFresh = false;
+    } else {
+      this._appendConsole(`\n════════ Siguiente corrida de la cola ════════\n${text}`);
+    }
+    if (this._consolePinned) this._scrollConsoleToBottom();
+    this._statusTxt.textContent = meta?.label
+      ? `Ejecutando ${meta.label}...`
+      : 'Ejecutando pytest_history_oev.sh...';
+    this._setPhase('running');
+    this._emit('runner-start', { kind: 'queue', command: run.command || '', payload: null, meta });
   }
 
   _resolveCommits() {
@@ -1121,11 +1374,16 @@ export class QaRunner extends HTMLElement {
       : 'Conecta primero una ruta local del proyecto (con server.py)';
     this._btnRun.setVisible(!running);
 
+    // Con algo en curso (o una cola pendiente) la selección actual se encola en vez de ejecutarse
+    this._btnEnqueue.setVisible(running || this._queue.length > 0);
+    this._btnEnqueue.disabled = disabled || !this._serverAvailable || !hasRepo;
+
     this._btnStop.setVisible(running);
     this._btnStop.disabled = disabled || !running;
 
     this._btnRecover.disabled = disabled || running || !this._recoverAvailable || !hasRepo;
-    this._syncStorySelector();
+    this._syncStoryPicker();
+    this._renderQueue();
     this._btnRecover.title = hasRepo
       ? 'Restaurar rama original y stash si una ejecución previa se interrumpió bruscamente'
       : 'Conecta primero una ruta local del proyecto para recuperar el repositorio';
@@ -1160,9 +1418,10 @@ export class QaRunner extends HTMLElement {
     }
   }
 
-  _attachStream(fromIdx = 0) {
+  _attachStream(fromIdx = 0, runId = null) {
     this._closeStream();
-    const es = new EventSource(`/api/runner/stream?from=${fromIdx}`);
+    const runParam = runId != null ? `&run=${encodeURIComponent(runId)}` : '';
+    const es = new EventSource(`/api/runner/stream?from=${fromIdx}${runParam}`);
     this._eventSource = es;
 
     es.addEventListener('log', e => {
@@ -1196,6 +1455,8 @@ export class QaRunner extends HTMLElement {
       if (ok && autoRefresh) {
         this._emit('runner-success', { exitCode: rc });
       }
+      // Si la cola lanzó la siguiente corrida, se anuncia y se sigue su salida
+      this.checkServer();
     });
 
     es.onerror = () => {
@@ -1238,6 +1499,7 @@ export class QaRunner extends HTMLElement {
   }
 
   _onDestroy() {
+    this._storyChecklist?.destroy?.();
     this._testsChecklist?.destroy?.();
     this._commitsChecklist?.destroy?.();
   }
@@ -1248,7 +1510,8 @@ export class QaRunner extends HTMLElement {
     for (const btn of this._panelButtons) btn.theme = t;
     const termTheme = t === 'default' ? 'default' : 'dark';
     for (const btn of this._termButtons) btn.theme = termTheme;
-    if (this._storySelector) this._storySelector.theme = t;
+    if (this._storyChecklist) this._storyChecklist.theme = t;
+    this._queueList?.querySelectorAll('qa-button').forEach(b => { b.theme = t; });
     if (this._serverBadge) this._serverBadge.theme = t;
     if (this._testsChecklist) this._testsChecklist.theme = t;
     if (this._commitsChecklist) this._commitsChecklist.theme = t;
@@ -1282,6 +1545,14 @@ export class QaRunner extends HTMLElement {
 
     this._btnCopyCmd.addEventListener('click', () => this.copyCommand());
     this._btnRun.addEventListener('click', () => this.run());
+    this._btnEnqueue.addEventListener('click', () => this.enqueue());
+    this._btnResume.addEventListener('click', () => this.resumeQueue());
+    this._btnClearQueue.addEventListener('click', () => this.clearQueue());
+    this._queueList.addEventListener('click', e => {
+      const btn = e.target.closest('[data-qid]');
+      if (!btn || btn.disabled || this.disabled) return;
+      this.dequeue(Number(btn.dataset.qid));
+    });
     this._btnStop.addEventListener('click', () => this.stop());
     this._btnClear.addEventListener('click', () => this.clearConsole());
 
