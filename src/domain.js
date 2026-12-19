@@ -2755,6 +2755,27 @@ export function inferUsMarker(preferredTest = null) {
 }
 
 /**
+ * Salud global (0-100, sin tests omitidos) de una historia que no es la activa, o null si no
+ * hay tests evaluables. Usa el mismo motor que la historia activa: interpreta su .md en
+ * `state.md` el tiempo justo de analizar su CSV y lo deja como estaba. Es síncrona, así que
+ * nada puede leer el estado prestado mientras dura.
+ */
+export function saludHistoriaSinActivar(rows, mdText, mdName = '') {
+  if (!rows?.length) return null;
+  const guardado = { ...state.md };
+  try {
+    resetMd();
+    if (mdText) parseMd(mdText, mdName || 'documentacion.md');
+    const R = analyze(rows);
+    return R.globalEvaluable ? R.global : null;
+  } catch (_) {
+    return null;
+  } finally {
+    Object.assign(state.md, guardado);
+  }
+}
+
+/**
  * Tests y marcador de una historia que no es la activa, sin tocar el estado de la aplicación:
  * los del CSV (filtrados por la rama, como `analyze`) más los casos del .md con firma que aún
  * no tienen ejecuciones. Lo usa la consola pytest para mostrar y ejecutar lotes de historias.

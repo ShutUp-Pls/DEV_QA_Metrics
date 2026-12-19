@@ -99,9 +99,9 @@ export class QaRunner extends HTMLElement {
     this._projectCommits = [];
     this._projectBranch = '';
     this._context = null;
-    this._describeStory = null;     // hook (key) => Promise<{ tests: string[], usHint }>
+    this._describeStory = null;     // hook (key) => Promise<{ tests: string[], usHint, health }>
 
-    // Selección por historia: key → { tests, usHint, allTests, selTests, allCommits, selCommits, describing }
+    // Selección por historia: key → { tests, usHint, health, allTests, selTests, allCommits, selCommits, describing }
     this._stories = new Map();
     this._pairsRef = null;
     this._batch = new Set();        // historias marcadas para ejecutar
@@ -452,6 +452,7 @@ export class QaRunner extends HTMLElement {
       st.tests = (this._context.tests || []).map(t => t.name);
       st.testInfo = new Map((this._context.tests || []).map(t => [t.name, t]));
       st.usHint = this._context.usHint || st.usHint || '';
+      if ('health' in this._context) st.health = this._context.health ?? null;
       this._pruneTests(st);
     }
     this._syncStories();
@@ -485,6 +486,18 @@ export class QaRunner extends HTMLElement {
   /** Corridas pendientes de la cola: [{ id, storyKey, label, detail, command }]. */
   getQueue() {
     return this._queue.map(item => ({ ...item }));
+  }
+
+  /**
+   * Vuelve a leer tests y salud de las historias no activas (la activa llega por
+   * `updateContext`). Úsalo cuando cambie algo que afecte a todas, como la referencia.
+   */
+  refreshStories() {
+    const activeKey = this._context?.storyKey;
+    for (const key of this._stories.keys()) {
+      if (key !== activeKey) this._invalidateStory(key);
+    }
+    this._syncStories();
   }
 
   async checkServer() {
@@ -667,6 +680,7 @@ export class QaRunner extends HTMLElement {
         tests: null,            // nombres de tests (null = aún no se conocen)
         testInfo: new Map(),
         usHint: '',
+        health: undefined,      // salud global 0-100; null = sin tests evaluables; undefined = aún no se conoce
         allTests: true,
         selTests: new Set(),
         allCommits: false,
@@ -722,8 +736,8 @@ export class QaRunner extends HTMLElement {
       this._batch = new Set([...this._batch].filter(k => keys.has(k)));
       // Tras un reescaneo, los tests de las historias no activas se vuelven a leer
       const activeKey = this._context?.storyKey;
-      for (const [key, st] of this._stories) {
-        if (key !== activeKey) st.tests = null;
+      for (const key of this._stories.keys()) {
+        if (key !== activeKey) this._invalidateStory(key);
       }
     }
     // Al abrir el proyecto, el lote empieza con la historia activa
@@ -742,6 +756,14 @@ export class QaRunner extends HTMLElement {
     this._renderCommandPreview();
   }
 
+  /** Marca para releer los tests y la salud de una historia (su selección se conserva). */
+  _invalidateStory(key) {
+    const st = this._stories.get(key);
+    if (!st) return;
+    st.tests = null;
+    st.health = undefined;
+  }
+
   async _describeIfNeeded(key) {
     const st = this._ensureStory(key);
     if (st.tests || st.describing || !this._describeStory) return;
@@ -752,10 +774,14 @@ export class QaRunner extends HTMLElement {
       if (info && this._stories.get(key) === st && !st.tests) {
         st.tests = Array.isArray(info.tests) ? info.tests : [];
         st.usHint = st.usHint || info.usHint || '';
+        st.health = info.health ?? null;
         this._pruneTests(st);
       }
     } catch (_) {
-      if (this._stories.get(key) === st && !st.tests) st.tests = [];
+      if (this._stories.get(key) === st && !st.tests) {
+        st.tests = [];
+        st.health = null;
+      }
     } finally {
       st.describing = false;
     }
@@ -782,6 +808,20 @@ export class QaRunner extends HTMLElement {
     return { text: `${sel}/${n} tests · ${commits}`, tests: sel };
   }
 
+  /** Puntos de salud de una historia para su fila (<qa-score>), como en el selector de tests. */
+  _storyHealthScore(key) {
+    const health = this._ensureStory(key).health;
+    if (health === undefined) {
+      return { value: null, label: '…', title: 'Calculando la salud de la historia...' };
+    }
+    return {
+      value: health,
+      title: health == null
+        ? 'Salud global: sin tests evaluables'
+        : `Salud global de la historia: ${health}/100 (sin tests omitidos)`
+    };
+  }
+
   /* ── Internos: render de los cuadros ── */
 
   _renderStoryPicker() {
@@ -793,7 +833,8 @@ export class QaRunner extends HTMLElement {
       label: s.label,
       title: `${s.label} · clic para ver y editar su selección`,
       searchText: s.key,
-      badges: [{ label: this._storyCounts(s.key).text, tone: 'neutral', size: 'xs', pill: true, bordered: true }]
+      badges: [{ label: this._storyCounts(s.key).text, tone: 'neutral', size: 'xs', pill: true, bordered: true }],
+      score: this._storyHealthScore(s.key)
     }));
     const inBatch = pairs.filter(s => this._batch.has(s.key)).length;
     this._storyChecklist.setState({
@@ -1281,6 +1322,11 @@ export class QaRunner extends HTMLElement {
       let rc = -1;
       try { rc = JSON.parse(e.data).exitCode; } catch (_) {}
 
+      const ranKey = this._current?.runId === runId ? this._current.meta?.storyKey : '';
+      if (ranKey && ranKey !== this._context?.storyKey && this._stories.has(ranKey)) {
+        this._invalidateStory(ranKey);
+        this._describeIfNeeded(ranKey);
+      }
       this._finishCurrentCell(runId);
       this._setRunning(false);
       this._setServerVisual('ok', 'Servidor listo');

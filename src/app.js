@@ -1,7 +1,7 @@
 // En src/app.js — bloque de imports y variables de módulo completo
 import {
   state, analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
-  mdInfoDe, paresValidos, inferUsMarker, resumirHistoriaSinActivar,
+  mdInfoDe, paresValidos, inferUsMarker, resumirHistoriaSinActivar, saludHistoriaSinActivar,
   upsertDocCampoEnMd, observacionesQaDe, verificarEtiquetas,
   testScoreLabel, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
@@ -1431,6 +1431,9 @@ function bindEvents() {
       recalcularPuntuaciones(state.report.data, nextMode);
       render();
       refrescarListaTests(true, true);
+      // La salud de las historias en la consola depende también de la referencia
+      syncRunner(false);
+      runnerCtrl?.refreshStories();
       if (state.ui.tab === 'detalle') drawGlobalCharts();
       showToast(`Puntuación recalculada respecto a: ${nextMode === 'promedio' ? 'Promedio' : 'Mediana'}`, 'ok');
     }
@@ -1514,28 +1517,48 @@ function runnerContext() {
     tests: describirTests(R).map(({ name, searchExtra }) => ({ name, searchExtra })),
     commits: R?.commits?.map(c => ({ hash: c.hash, fecha: c.fecha })) || [],
     usHint: inferUsMarker(),
+    health: saludGlobalDe(R),
     pairLabel: pair?.label || ''
   };
 }
 
+/** Salud global de un informe (0-100, sin tests omitidos), o null si no hay tests evaluables. */
+function saludGlobalDe(R) {
+  return R?.globalEvaluable ? R.global : null;
+}
+
 /**
- * Tests y marcador de cualquier historia para la consola, que arma lotes de varias historias.
- * La activa sale del informe cargado; las demás se leen de su .csv y .md sin activarlas.
+ * Tests, marcador y salud global de cualquier historia para la consola, que arma lotes de
+ * varias historias. La activa sale del informe cargado; las demás se leen de su .csv y .md
+ * sin activarlas.
  */
 async function describirHistoriaParaRunner(key) {
   if (key === state.pairs.activeKey && state.report.data) {
-    return { tests: describirTests().map(t => t.name), usHint: inferUsMarker() };
+    return {
+      tests: describirTests().map(t => t.name),
+      usHint: inferUsMarker(),
+      health: saludGlobalDe(state.report.data)
+    };
   }
   const pair = state.pairs.map.get(key);
   // La aplicación aún no registró la historia: la consola volverá a preguntar más tarde
   if (!pair) return null;
   let rows = [];
+  let esquemaValido = false;
   if (pair.csvHandle) {
     const text = await (await pair.csvHandle.getFile()).text();
-    if (text.replace(/^\uFEFF/, '').trim()) rows = (await parseCsvAsync(text)).data || [];
+    if (text.replace(/^\uFEFF/, '').trim()) {
+      const parsed = await parseCsvAsync(text);
+      rows = parsed.data || [];
+      const fields = (parsed.meta?.fields || []).map(f => f.trim().toLowerCase());
+      esquemaValido = CSV_FORMAT.matchesSchema(fields);
+    }
   }
   const mdText = pair.mdHandle ? await (await pair.mdHandle.getFile()).text() : '';
-  return resumirHistoriaSinActivar(rows, mdText, pair);
+  return {
+    ...resumirHistoriaSinActivar(rows, mdText, pair),
+    health: esquemaValido ? saludHistoriaSinActivar(rows, mdText, pair.mdName) : null
+  };
 }
 
 /** Re-sincroniza la consola con el estado actual de la aplicación. */
