@@ -818,13 +818,28 @@ export class QaRunner extends HTMLElement {
       value: health,
       title: health == null
         ? 'Salud global: sin tests evaluables'
-        : `Salud global de la historia: ${health}/100 (sin tests omitidos)`
+        : `Salud global de la historia: ${health}/100 (sin tests omitidos ni excluidos por etiqueta)`
     };
   }
 
   /* ── Internos: render de los cuadros ── */
 
+  /** Publica la salud ya conocida de cada historia para que otras features la muestren. */
+  _publishStoryHealth(pairs = getProjectRoutePairs()) {
+    const map = {};
+    for (const s of pairs) {
+      const h = this._stories.get(s.key)?.health;
+      if (h !== undefined) map[s.key] = h;
+    }
+    const prev = this._publishedHealth || {};
+    const keys = Object.keys(map);
+    if (keys.length === Object.keys(prev).length && keys.every(k => prev[k] === map[k])) return;
+    this._publishedHealth = map;
+    this._publishState({ storyHealth: Object.freeze(map) });
+  }
+
   _renderStoryPicker() {
+    this._publishStoryHealth();
     if (!this._storyChecklist) return;
     const pairs = getProjectRoutePairs();
     const active = getProjectRouteActiveStory();

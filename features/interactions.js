@@ -35,6 +35,7 @@ export const RUNNER_INITIAL_STATE = Object.freeze({
   branch: '',
   storyKey: '',
   commitCount: 0,
+  storyHealth: Object.freeze({}),   // key → salud global 0-100, o null si no tiene tests evaluables
   status: 'idle'
 });
 
@@ -269,6 +270,16 @@ defineInteraction({
   },
   effect: ({ sourceState, targetController }) => {
     targetController?.selectStory?.(sourceState.storyKey);
+  }
+});
+
+defineInteraction({
+  id: 'runner:storyHealth->projectRoute',
+  source: 'runner',
+  target: 'projectRoute',
+  when: (next, prev) => next === prev || next?.storyHealth !== prev?.storyHealth,
+  effect: ({ sourceState, targetController }) => {
+    targetController?.setStoryHealth?.(sourceState.storyHealth || {});
   }
 });
 

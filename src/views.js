@@ -11,7 +11,7 @@ import {
   aplicarAlcanceMetricas,
   editarAjusteMetrica, normalizarAjustes, agruparColumnasPorSeccion,
   listarCriteriosAceptacion, calcularSiguienteAcDisponible, calcularSiguienteSerieAc,
-  testScoreLabel, splitTitleParentheses, observacionesQaDe,
+  testScoreLabel, splitTitleParentheses, observacionesQaDe, etiquetasSistemaDe, ajustesSaludDe, definicionAjusteSalud,
   defaultPyPathForPair, inferUsMarker,
   validarAjusteMetrica,
   buildNewStorySpec, suggestNextStoryDefaults
@@ -21,7 +21,9 @@ import {
   flushWorkspaceMdSync,
   autoLoadCodeForCurrentTest,
   renderMdEditorForCurrentTest,
-  writeMdToDisk
+  writeMdToDisk,
+  collectTestsCode,
+  openObservationEditor
 } from './workspace.js';
 import {
   $, escapeHtml, fmt, rgb, renderButton, showToast, copiarAlPortapapeles,
@@ -31,8 +33,8 @@ import {
   createModal
 } from '../components/index.js';
 import {
-  CFG, label, DUP, metricaOculta, prioridadQaInfo, isProjectRouteConnected, syncActiveProjectStory,
-  colorTest, colorMetrica,
+  CFG, label, metricaOculta, prioridadQaInfo, isProjectRouteConnected, syncActiveProjectStory,
+  colorTest, colorMetrica, locatePythonTest, verifyTestStepsInPython,
   getProjectCsvFiles, getProjectMdFiles, getProjectPyFiles, getProjectPairs
 } from '../features/index.js';
 
@@ -90,7 +92,7 @@ function testOptionMeta(t) {
   return {
     label: t.name,
     score: {
-      value: (t.skipping || t.unexecuted) ? null : t.score,
+      value: (t.skipping || t.unexecuted || t.excluded) ? null : t.score,
       label: testScoreLabel(t, { withDenominator: true }),
       title: 'Salud del test en el último commit'
     }
@@ -143,7 +145,6 @@ export function heatmapTableSpec(R = state.report.data) {
 
   const rows = R.tests.map((t, idx) => {
     const hasDoc = Boolean(mdInfoDe(t)?.data);
-    const dm = t.metrics[DUP];
 
     const badges = [];
     if (t.unexecuted) {
@@ -153,7 +154,6 @@ export function heatmapTableSpec(R = state.report.data) {
         title: 'Test creado en .md/.py sin ejecuciones registradas en el CSV todavía'
       });
     }
-    if (hasDoc) badges.push({ text: 'Docs', tone: 'neutral' });
     if (t.absent && !t.unexecuted) {
       badges.push({
         text: 'Ausente',
@@ -161,14 +161,6 @@ export function heatmapTableSpec(R = state.report.data) {
         title: 'No apareció en el último commit; métricas tomadas de su última ejecución'
       });
     }
-    if (!t.unexecuted && dm && !dm.ignored && t.dup > 0) {
-      badges.push({
-        text: `Dup ${fmt(t.dup)}`,
-        tone: 'neutral',
-        title: 'Consultas duplicadas en el último commit'
-      });
-    }
-
     const cells = {};
     for (const c of R.cols) {
       const m = t.metrics[c];
@@ -195,15 +187,12 @@ export function heatmapTableSpec(R = state.report.data) {
       id: t.name,
       name: t.name,
       badges,
-      actionButton: {
-        label: '</>',
-        size: 'xs',
-        title: 'Abrir en Análisis detallado',
-        dataset: { action: 'open-test', idx }
-      },
+      highlight: t.resaltada === 'gris' ? 'muted' : Boolean(t.resaltada),
+      actionButton: botonCodigoDe(t, idx),
+      actionBadges: hasDoc ? [insigniaObservacionDe(t, idx), ...insigniasEtiquetasDe(t, idx)] : [],
       fixedCells: [
         {
-          text: (t.skipping || t.unexecuted) ? '—' : String(t.score),
+          text: (t.skipping || t.unexecuted || t.excluded) ? '—' : String(t.score),
           bold: true,
           bg: rgb(colorTest(t))
         }
@@ -221,8 +210,139 @@ export function heatmapTableSpec(R = state.report.data) {
     rows,
     onAction: (action, dataset) => {
       if (action === 'open-test') abrirTestEnDetalle(+dataset.idx);
+      else if (action === 'open-obs') abrirObservacionDeTest(+dataset.idx);
     }
   };
+}
+
+/* ── Acciones de cada fila del mapa de calor ── */
+
+/** Estado de la trazabilidad (✓ ? ✕) de los pasos de cada test frente a su código: test → 'ok' | 'warn' | 'fail' | ''. */
+const trazaPasos = { seq: 0, sig: '', map: new Map() };
+
+const BOTON_CODIGO = {
+  ok: { variant: 'primary', title: 'Todos los pasos están implementados en el código (✓)' },
+  warn: { variant: 'warning', title: 'Hay pasos con su comentario pero sin código debajo (?)' },
+  fail: { variant: 'danger', title: 'Hay pasos documentados que no están en el código (✕)' },
+  '': { variant: 'default', title: 'Sin trazabilidad: falta el caso en el .md, el código o los pasos' }
+};
+
+/** Botón `</>` que abre el test; su color resume la trazabilidad: rojo (✕) > amarillo (?) > azul (todo ✓) > gris. */
+function botonCodigoDe(t, idx) {
+  const info = BOTON_CODIGO[trazaPasos.map.get(t.name) || ''];
+  return {
+    label: '</>',
+    size: 'xs',
+    variant: info.variant,
+    title: `Abrir en Análisis detallado · ${info.title}`,
+    dataset: { action: 'open-test', idx }
+  };
+}
+
+/** Color de la insignia de observación QA cuando solo tiene prioridad o solo comentario. */
+const OBS_INCOMPLETA = { bg: 'rgb(233, 213, 255)', color: '#6b21a8' };
+
+/** Insignia de la observación QA: color de su prioridad, "Incompleta" si le falta prioridad o comentario, gris si no hay. */
+function insigniaObservacionDe(t, idx) {
+  const o = observacionesQaDe(t)[0] || null;
+  const base = { action: 'open-obs', dataset: { idx }, bordered: true };
+  if (!o) {
+    return { ...base, text: '🗒 —', tone: 'neutral', title: 'Sin observación QA · clic para escribirla' };
+  }
+  if (!o.priority || !o.comment) {
+    return {
+      ...base,
+      text: '🗒 Incompleta',
+      ...OBS_INCOMPLETA,
+      title: `${o.priority ? `Prioridad ${o.priority} sin comentario` : `Comentario sin prioridad: ${o.comment}`} · clic para editarla`
+    };
+  }
+  const info = prioridadQaInfo(o.priority);
+  return {
+    ...base,
+    text: `🗒 ${info.value}`,
+    bg: rgb(info.color),
+    color: '#111827',
+    title: `${info.value}: ${o.comment} · clic para editarla`
+  };
+}
+
+/** Una insignia por etiqueta del sistema escrita en el caso (afirmada o negada con `!`); abren el editor de observaciones. */
+function insigniasEtiquetasDe(t, idx) {
+  const fijas = etiquetasSistemaDe(t)
+    .filter(g => g.estado)
+    .map(g => ({
+      text: g.estado === 'off' ? `!${g.id}` : g.id,
+      // Mismo color que la fila que pinta: amarillo → warn, gris → neutral
+      tone: g.estado === 'off' || !g.definida || g.resalta === 'gris' ? 'neutral' : (g.resalta === 'amarillo' ? 'warn' : 'info'),
+      bordered: true,
+      action: 'open-obs',
+      dataset: { idx },
+      title: `${g.estado === 'off' ? 'Negada: la herramienta no la verifica ni la aplica' : (g.motivo || 'Etiqueta del sistema')} · clic para editar`
+    }));
+  // Ajustes de salud por métrica: "Mem. peak +50%" (sum) o "Mem. peak −50%" (res)
+  const ajustes = ajustesSaludDe(t).map(a => {
+    const nombre = a.cols.length === 1 ? label(a.cols[0]) : a.metrica;
+    const txt = `${nombre} ${a.modo === 'res' ? '−' : '+'}${a.pct}%`;
+    const sinMetrica = !a.cols.length;
+    return {
+      text: a.estado === 'off' ? `!${txt}` : txt,
+      tone: a.estado === 'off' || sinMetrica ? 'neutral' : (a.modo === 'res' ? 'warn' : 'info'),
+      bordered: true,
+      action: 'open-obs',
+      dataset: { idx },
+      title: `${a.id}: ${sinMetrica ? 'no coincide con ninguna métrica del informe; no tiene efecto'
+        : a.estado === 'off' ? 'negada, no se aplica'
+        : a.modo === 'res' ? `baja la salud de la métrica un ${a.pct} % de lo que tiene`
+        : `sube la salud de la métrica un ${a.pct} % de lo que le falta para 100`} · clic para editar`
+    };
+  });
+  return [...fijas, ...ajustes];
+}
+
+/** Estado de trazabilidad de un test a partir de su código ya ubicado. */
+function trazaPasosDe(t, codeInfo) {
+  const doc = mdInfoDe(t)?.data;
+  if (!doc || !codeInfo?.code) return '';
+  const fields = ['setup', 'pasos', 'oraculo', 'teardown'].map(id => ({ id, value: doc[id] || '' }));
+  const range = locatePythonTest(codeInfo.code, [codeInfo.funcName]);
+  const res = verifyTestStepsInPython(fields, codeInfo.code, range);
+  if (!res?.total) return '';
+  if (res.missing) return 'fail';
+  if (res.empty) return 'warn';
+  return 'ok';
+}
+
+/**
+ * Recalcula en segundo plano la trazabilidad de todos los tests (lee el .py activo una vez)
+ * y vuelve a pintar el mapa de calor solo si cambió algún estado.
+ */
+async function actualizarTrazaPasos(R) {
+  const seq = ++trazaPasos.seq;
+  let codes = new Map();
+  try {
+    codes = await collectTestsCode(R.tests);
+  } catch (e) {
+    console.error('[heatmap:traza]', e);
+  }
+  if (seq !== trazaPasos.seq || R !== state.report.data) return;
+  const map = new Map(R.tests.map(t => [t.name, trazaPasosDe(t, codes.get(t.name))]));
+  const sig = [...map].map(([k, v]) => `${k}=${v}`).join('|');
+  if (sig === trazaPasos.sig) return;
+  trazaPasos.sig = sig;
+  trazaPasos.map = map;
+  createGroupedColumnsTable($('heat'), heatmapTableSpec(R));
+}
+
+/** Abre el test en el Workspace con el editor de su observación QA. */
+export function abrirObservacionDeTest(idx) {
+  if (!state.report.data?.tests[idx]) return;
+  state.ui.testIdx = idx;
+  detailTabsCtrl?.setValue('workspace', { silent: true });
+  showTab('detalle');
+  if (!openObservationEditor()) {
+    showToast('El test no tiene caso en el .md: no se puede editar su observación QA.', 'warn');
+  }
 }
 
 /** Dibuja la pantalla de resumen (mapa de calor y salud global). */
@@ -233,6 +353,7 @@ export function render() {
 
   renderTestScoreBadge();
   createGroupedColumnsTable($('heat'), heatmapTableSpec(R));
+  actualizarTrazaPasos(R);
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -476,14 +597,25 @@ function renderTestScoreBadge(t) {
     el.classList.add('hidden');
     return;
   }
-  el.value = (test.skipping || test.unexecuted) ? null : test.score;
-  el.label = test.unexecuted
+  el.value = (test.skipping || test.unexecuted || test.excluded) ? null : test.score;
+  el.label = test.excluded
+    ? (test.excludedBadge || 'Excluido')
+    : test.unexecuted
     ? 'Sin ejecuciones'
     : test.skipping
       ? 'Omitido'
       : `Salud: ${test.score}/100`;
   el.title = 'Puntuación del test en el último commit';
   el.classList.remove('hidden');
+}
+
+/** Límite de 0 puntos de una métrica evolutiva (el máximo histórico si la métrica es de otra versión). */
+const limiteCeroVista = m => (m.limite0 !== undefined ? m.limite0 : m.hMax);
+
+/** Hash corto del commit de la posición `i` de la serie de un test. */
+function commitCorto(R, t, i) {
+  const c = R?.commits?.[t?.xs?.[i]];
+  return c?.hash ? String(c.hash).slice(0, 7) : `el commit ${i + 1}`;
 }
 
 /** Prepara el descriptor de la tabla de métricas por secciones para `<qa-table>`. */
@@ -502,16 +634,27 @@ export function metricsTableSpec(t, R = state.report.data) {
       const customMark = m.isCustom ? ' ✎' : '';
       const rng = m.abs
         ? `${fmt(okLim)}–${fmt(riskLim)}${customMark}`
-        : (m.target !== null && m.hMax !== null
-            ? `${fmt(m.target)}–${fmt(m.hMax)}${m.minEspecial !== null && m.targetKind === 'min_especial' ? ' ★' : ''}${customMark}`
+        : (m.target !== null && limiteCeroVista(m) !== null
+            ? `${fmt(m.target)}–${fmt(limiteCeroVista(m))}${m.minEspecial !== null && m.targetKind === 'min_especial' ? ' ★' : ''}${customMark}`
             : '-');
       const reasonNote = m.customReason ? ` | Motivo: ${m.customReason}` : '';
       const rngTitle = m.abs
         ? `100 pts con ≤${fmt(okLim)} · 0 pts con ≥${fmt(riskLim)} (lineal entre ambos)${m.isCustom ? ' (Manual)' : ''}${reasonNote}`
         : (m.target !== null
-            ? `Objetivo 100 pts (${m.targetKind === 'manual' ? 'Manual' : m.targetKind === 'min_especial' ? 'Mín. especial' : (m.refMode === 'promedio' ? 'Promedio' : 'Mediana')}): ${fmt(m.target)} | Máx. (OK): ${fmt(m.hMax)} | Mín. (OK): ${fmt(m.hMin)} | Mediana: ${fmt(m.passMed)} | Promedio: ${fmt(m.passAvg)}${reasonNote}`
+            ? `Objetivo 100 pts (${m.targetKind === 'manual' ? 'Manual' : m.targetKind === 'min_especial' ? 'Mín. especial' : (m.refMode === 'promedio' ? 'Promedio' : 'Mediana')}): ${fmt(m.target)} | Límite 0 pts${m.custom?.max != null ? ' (manual)' : ''}: ${fmt(limiteCeroVista(m))} | Máx. (OK): ${fmt(m.hMax)} | Mín. (OK): ${fmt(m.hMin)} | Mediana: ${fmt(m.passMed)} | Promedio: ${fmt(m.passAvg)}${reasonNote}`
             : 'Sin commits exitosos');
-      const scoreTxt = hideBySkip ? (m.ignored ? 'No aplica' : 'Omitido') : String(m.score);
+      const marcas = hideBySkip ? '' : `${m.ajustesSalud?.length ? ' ±' : ''}${!m.abs && m.escalon ? ' ⤴' : ''}`;
+      const scoreTxt = hideBySkip ? (m.ignored ? 'No aplica' : 'Omitido') : `${m.score}${marcas}`;
+      const scoreTitle = m.ignored
+        ? m.ignoredReason
+        : [
+            m.ajustesSalud?.length
+              ? `Ajuste de salud (${m.ajustesSalud.map(a => a.id).join(', ')}): ${m.scoreSinAjuste} → ${m.score}. El motivo está en las Notas del caso.`
+              : '',
+            !m.abs && m.escalon
+              ? `Escalón persistente desde ${commitCorto(R, t, m.escalon.i)}: ${fmt(m.escalon.desde)} → ${fmt(m.escalon.hasta)} (+${fmt(m.escalon.delta)}), aunque la salud no lo muestre.`
+              : ''
+          ].filter(Boolean).join(' ');
 
       return {
         id: c,
@@ -520,7 +663,7 @@ export function metricsTableSpec(t, R = state.report.data) {
           { text: label(c), bold: true },
           { text: hideBySkip ? '—' : fmt(m.v) },
           { text: rng, title: rngTitle },
-          { text: scoreTxt, bold: true, bg, title: m.ignored ? m.ignoredReason : '' }
+          { text: scoreTxt, bold: true, bg, title: scoreTitle }
         ]
       };
     })
@@ -533,10 +676,10 @@ export function metricsTableSpec(t, R = state.report.data) {
       { key: 'last', label: 'Último' },
       {
         key: 'range',
-        label: 'Obj.–Máx.',
-        title: 'Objetivo 100 pts – Máximo histórico exitoso (★ = mínimo especial)'
+        label: 'Obj.–Lím. 0',
+        title: 'Objetivo 100 pts – Límite de 0 pts (★ = mínimo especial)'
       },
-      { key: 'score', label: 'Score', title: 'Salud de la métrica (0-100)' }
+      { key: 'score', label: 'Score', title: 'Salud de la métrica (0-100). ± = ajuste de salud por etiqueta; ⤴ = escalón persistente' }
     ],
     sections,
     labels: {
@@ -607,6 +750,11 @@ export function renderTestMetricsTable() {
 
   if (noticesEl) {
     const notices = [];
+    if (t.excluded) {
+      notices.push(
+        `<div class="metrics-notice skip"><b>${escapeHtml(t.excludedBadge || 'Excluido')} (etiqueta ${escapeHtml(t.excludedTag)}):</b> ${escapeHtml(t.excluded)}. El test no cuenta en la salud de la historia ni en la global.</div>`
+      );
+    }
     if (t.unexecuted) {
       notices.push(
         `<div class="metrics-notice pass"><b>🆕 Test sin ejecuciones en el CSV:</b> todavía no tiene métricas registradas. Ejecútalo desde la Consola pytest para registrar sus resultados.</div>`
@@ -795,6 +943,17 @@ export function renderCodeReportPanel({
     visible: true,
     enabled: Boolean(md),
     observations: observaciones,
+    tags: md?.data ? etiquetasSistemaDe(t) : [],
+    metricAdjust: md?.data && definicionAjusteSalud()
+      ? {
+          motivo: String(definicionAjusteSalud().motivo || ''),
+          metrics: state.report.data.cols
+            // Las métricas absolutas no entran en la salud; el puntaje que se muestra es el previo a los ajustes
+            .filter(c => t.metrics[c] && !t.metrics[c].ignored && !t.metrics[c].abs)
+            .map(c => ({ id: c, label: label(c), score: metricaOculta(t, t.metrics[c]) ? null : (t.metrics[c].scoreSinAjuste ?? t.metrics[c].score) })),
+          items: ajustesSaludDe(t).map(a => ({ id: a.id, estado: a.estado, metrica: a.metrica, modo: a.modo, pct: a.pct, valida: a.cols.length > 0 }))
+        }
+      : null,
     testName: t.name,
     reason: md ? '' : 'El test no tiene ID tipo ACx_yyy en su nombre: no se puede registrar en el .md.'
   });
@@ -1191,14 +1350,24 @@ export function metricChartSpec(t, c, report = state.report.data) {
       pointRadius: 0
     });
   } else {
-    if (m.hMax !== null) {
+    if (limiteCeroVista(m) !== null) {
       refDatasetIndices.max = datasets.length;
       datasets.push({
-        label: m.custom?.max != null ? 'Máx. (manual)' : 'Máx. histórico (OK)',
-        data: fill(m.hMax),
+        label: m.custom?.max != null ? 'Límite 0 pts (manual)' : 'Límite 0 pts',
+        data: fill(limiteCeroVista(m)),
         borderColor: '#dc2626',
         borderDash: [5, 4],
         borderWidth: m.custom?.max != null ? 1.8 : 1.2,
+        pointRadius: 0
+      });
+    }
+    if (m.hMax !== null && m.hMax !== limiteCeroVista(m)) {
+      datasets.push({
+        label: 'Máx. histórico (OK)',
+        data: fill(m.hMax),
+        borderColor: '#9ca3af',
+        borderDash: [2, 4],
+        borderWidth: 1,
         pointRadius: 0
       });
     }
@@ -1269,7 +1438,7 @@ export function metricChartSpec(t, c, report = state.report.data) {
       : m.targetKind === 'min_especial'
         ? `Obj. 100: Mín. esp. (${fmt(m.target)})`
         : `Obj. 100: ${m.refMode === 'promedio' ? 'Prom.' : 'Med.'} (${fmt(m.target)})`;
-    const maxLbl = m.custom?.max != null ? ` · Máx. man.: ${fmt(m.hMax)}` : '';
+    const maxLbl = ` · Lím. 0${m.custom?.max != null ? ' man.' : ''}: ${fmt(limiteCeroVista(m))}`;
     subtitle = `${objLbl}${maxLbl} · Med: ${fmt(passMed)} · Prom: ${fmt(passAvg)}`;
   } else if (passMed !== null) {
     subtitle = `Mediana (OK): ${fmt(passMed)} · Promedio (OK): ${fmt(passAvg)}`;
@@ -1278,7 +1447,7 @@ export function metricChartSpec(t, c, report = state.report.data) {
   const v = t.skipping ? null : m.v;
   const bands = m.abs
     ? absoluteBands({ ok: okLim, risk: riskLim, v: m.v })
-    : evolutionBands({ hMin: m.hMin, target: m.target, hMax: m.hMax, v });
+    : evolutionBands({ hMin: m.hMin, target: m.target, hMax: limiteCeroVista(m), v });
 
   return {
     type: 'line',
@@ -1305,7 +1474,7 @@ export function globalChartSpec(kind, report = state.report.data) {
   const R = report;
 
   if (kind === 'salud') {
-    const tests = R.tests;
+    const tests = R.tests.filter(t => !t.excluded);
     return {
       type: 'bar',
       labels: tests.map(t => t.name.replace(/^test_/, '')),
@@ -1369,7 +1538,7 @@ export function drawTestMetricCharts() {
     $('grafTestName').textContent = '—';
     return;
   }
-  $('grafTestName').textContent = `${t.name} (${(t.skipping || t.unexecuted) ? '—' : t.score})`;
+  $('grafTestName').textContent = `${t.name} (${(t.skipping || t.unexecuted || t.excluded) ? '—' : t.score})`;
   if (detailTabsCtrl && detailTabsCtrl.value !== 'graficos') return;
   if (!window.Chart) return;
 
@@ -1392,6 +1561,12 @@ export function drawTestMetricCharts() {
     ];
     if (!m.abs && m.minEspecial !== null) {
       stats.push({ label: 'Mín. esp.', value: fmt(m.minEspecial) });
+    }
+    if (!m.abs && m.escalon) {
+      stats.push({ label: 'Escalón', value: `+${fmt(m.escalon.delta)} (${commitCorto(state.report.data, t, m.escalon.i)})` });
+    }
+    if (m.ajustesSalud?.length && !hideBySkip) {
+      stats.push({ label: 'Ajuste', value: `${m.scoreSinAjuste} → ${m.score} (${m.ajustesSalud.map(a => `${a.modo}_${a.pct}`).join(', ')})` });
     }
 
     const params = m.abs
@@ -1430,10 +1605,10 @@ export function drawTestMetricCharts() {
           },
           {
             key: 'max',
-            label: 'Máximo (0 pts)',
-            value: m.hMax,
-            defaultValue: m.auto?.hMax ?? null,
-            displayDefault: fmt(m.auto?.hMax),
+            label: 'Límite 0 pts',
+            value: limiteCeroVista(m),
+            defaultValue: m.auto ? limiteCeroVista(m.auto) : null,
+            displayDefault: fmt(m.auto ? limiteCeroVista(m.auto) : null),
             custom: m.custom?.max != null,
             step: 'any',
             min: 0
@@ -1481,11 +1656,11 @@ export function drawTestMetricCharts() {
       };
     } else {
       const dragItems = [];
-      if (m.hMax !== null) {
+      if (limiteCeroVista(m) !== null) {
         dragItems.push({
           key: 'max',
-          label: 'Máximo',
-          value: m.hMax,
+          label: 'Límite 0 pts',
+          value: limiteCeroVista(m),
           color: '#dc2626',
           datasetIndex: spec.refDatasetIndices.max,
           min: 0,

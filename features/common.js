@@ -156,6 +156,14 @@ export const FALLBACK_CFG = {
   DUP_RISK: 10,
   REF_MODE: 'mediana',
   PISO: {},
+  // Piso de la tolerancia de ruido por métrica (la estimada desde la serie nunca baja de aquí)
+  TOLERANCIA_MIN: {},
+  // 'relativa': el límite de 0 puntos es el objetivo + una fracción de él (ESCALA_RELATIVA);
+  // 'historica': el límite de 0 puntos es el máximo histórico exitoso.
+  ESCALA_SALUD: 'relativa',
+  ESCALA_RELATIVA: { default: 0.5 },
+  // Commits exitosos seguidos que debe mantenerse una bajada para fijar un mínimo especial (y un escalón para informarse)
+  MIN_ESPECIAL_PERSISTENCIA: 2,
   ETIQUETAS: [
     {
       id: 'sin_db',
@@ -170,6 +178,33 @@ export const FALLBACK_CFG = {
         'consultas_duplicadas'
       ],
       motivo: 'Sin acceso a la BD'
+    },
+    {
+      id: 'sin_implementacion',
+      excluye_test: true,
+      resalta_fila: 'gris',
+      corto: 'S/IMPL',
+      badge: 'Sin implementación',
+      motivo: 'Funcionalidad no implementada en el proyecto'
+    },
+    {
+      id: 'posible_falso_positivo',
+      excluye_test: true,
+      resalta_fila: 'amarillo',
+      corto: 'P/FP',
+      badge: 'Posible falso positivo',
+      motivo: 'El análisis QA no pudo descartar que su resultado o su salud sea un falso positivo: el test sale de la salud de la historia y de la global hasta resolverlo. El motivo va en las Notas del caso.'
+    },
+    {
+      id: 'omitido',
+      omite_test: true,
+      marca_skip: true,
+      motivo: 'Omitido por el QA: sale de la salud y se marca con @pytest.mark.skip'
+    },
+    {
+      id: 'ajuste_salud',
+      dinamica: 'ajuste_salud',
+      motivo: 'Corrige la salud de una métrica penalizada o favorecida injustamente: <metrica>:sum_N la sube un N % de lo que le falta para 100 y <metrica>:res_N la baja un N % de lo que tiene. El motivo va en las Notas del caso.'
     }
   ],
   METRIC_SECTIONS: [
@@ -218,6 +253,9 @@ export function setCFG(cfg = {}) {
     REF_MODE: restCfg.REF_MODE === 'promedio' ? 'promedio' : FALLBACK_CFG.REF_MODE,
     SHORT: { ...FALLBACK_CFG.SHORT, ...(restCfg.SHORT || {}) },
     PISO: { ...FALLBACK_CFG.PISO, ...(restCfg.PISO || {}) },
+    TOLERANCIA_MIN: { ...FALLBACK_CFG.TOLERANCIA_MIN, ...(restCfg.TOLERANCIA_MIN || {}) },
+    ESCALA_SALUD: restCfg.ESCALA_SALUD === 'historica' ? 'historica' : FALLBACK_CFG.ESCALA_SALUD,
+    ESCALA_RELATIVA: { ...FALLBACK_CFG.ESCALA_RELATIVA, ...(restCfg.ESCALA_RELATIVA || {}) },
     ETIQUETAS: Array.isArray(restCfg.ETIQUETAS) ? restCfg.ETIQUETAS : FALLBACK_CFG.ETIQUETAS,
     METRIC_SECTIONS: Array.isArray(restCfg.METRIC_SECTIONS) && restCfg.METRIC_SECTIONS.length
       ? restCfg.METRIC_SECTIONS
@@ -304,8 +342,8 @@ export const isSkip = r => String(r?.resultado_final || '').trim().toUpperCase()
 export const isPass = r => String(r?.resultado_final || '').trim().toUpperCase() === 'PASSED';
 export const isFail = r => !isSkip(r) && !isPass(r);
 
-/** ¿La métrica se muestra en gris? (test sin ejecuciones, omitido o métrica no aplicable). */
-export const metricaOculta = (t, m) => Boolean(m.ignored || t.unexecuted || (t.skipping && !m.abs));
+/** ¿La métrica se muestra en gris? (test sin ejecuciones, omitido, excluido por etiqueta o métrica no aplicable). */
+export const metricaOculta = (t, m) => Boolean(m.ignored || t.unexecuted || t.excluded || (t.skipping && !m.abs));
 
 
 
@@ -320,9 +358,9 @@ export function colorSalud(score, { solid = false } = {}) {
   return scoreColor(score, { min: 0, max: 100, solid });
 }
 
-/** Color de la salud de un test (gris si está omitido o sin ejecuciones). */
+/** Color de la salud de un test (gris si está omitido, excluido por etiqueta o sin ejecuciones). */
 export const colorTest = (t, opts) =>
-  colorSalud(t && !t.skipping && !t.unexecuted ? t.score : null, opts);
+  colorSalud(t && !t.skipping && !t.unexecuted && !t.excluded ? t.score : null, opts);
 
 /** Color de la salud de una métrica de un test (gris si está oculta). */
 export const colorMetrica = (t, m, opts) =>
@@ -330,27 +368,29 @@ export const colorMetrica = (t, m, opts) =>
 
 /* ══════════════════════════════════════════════════════════════════════
  * 7 · Etiqueta y observación QA (campos del caso de prueba en el .md)
- *     La etiqueta es una de QA_PRIORIDADES; "Omitido" además marca el test con skip en el .py.
+ *     La etiqueta es una de QA_PRIORIDADES. Omitir un test es la etiqueta del sistema `omitido`.
  * ══════════════════════════════════════════════════════════════════════ */
 
 /** Columna heredada del .csv: ya no se lee ni se escribe, solo se tolera en el esquema de CSV antiguos. */
 export const QA_OBS_COLUMN = 'qa_observacion';
 
-/** Etiqueta que, además de registrarse en el .md, añade la marca skip al código del test. */
+/**
+ * Valor heredado del campo Etiqueta QA: "Omitido" ya no es una prioridad sino la etiqueta del
+ * sistema `omitido`. Solo se reconoce para migrar los casos que aún lo tengan en ese campo.
+ */
 export const QA_ETIQUETA_OMITIDO = 'Omitido';
 
 export const QA_PRIORIDADES = Object.freeze([
   Object.freeze({ value: 'Crítica', rank: 0, tone: 'danger', color: [254, 202, 202] }),
   Object.freeze({ value: 'Alta', rank: 1, tone: 'warn', color: [254, 215, 170] }),
   Object.freeze({ value: 'Media', rank: 2, tone: 'info', color: [219, 234, 254] }),
-  Object.freeze({ value: 'Baja', rank: 3, tone: 'neutral', color: [229, 231, 235] }),
-  Object.freeze({ value: 'Sano', rank: 4, tone: 'ok', color: [187, 247, 208] }),
-  Object.freeze({ value: QA_ETIQUETA_OMITIDO, rank: 5, tone: 'neutral', color: [209, 213, 219] })
+  Object.freeze({ value: 'Baja', rank: 3, tone: 'neutral', color: [204, 251, 241] }),
+  Object.freeze({ value: 'Sano', rank: 4, tone: 'ok', color: [187, 247, 208] })
 ]);
 
 const normObsKey = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
 
-/** ¿La etiqueta indicada es "Omitido" (sin importar mayúsculas ni tildes)? */
+/** ¿El valor heredado del campo Etiqueta QA es "Omitido" (sin importar mayúsculas ni tildes)? */
 export const esEtiquetaOmitida = raw => normObsKey(raw) === normObsKey(QA_ETIQUETA_OMITIDO);
 
 /** Información de presentación de una prioridad (acepta mayúsculas y tildes en cualquier forma). */

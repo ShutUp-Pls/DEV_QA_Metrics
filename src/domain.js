@@ -73,18 +73,105 @@ const normRefMode = m => (m === 'promedio' ? 'promedio' : 'mediana');
 
 const NOISE_K = 2;
 
+/** ¿Es la fila que el runner copia del commit anterior cuando el código del test no cambió? */
+const esFilaCopiada = r => /^muestra copiada de /i.test(String(r?.mensaje_error || '').trim());
+
+/** Tolerancia mínima de una métrica (TOLERANCIA_MIN de config.json; 0 si no tiene). */
+const toleranciaMinima = c => Math.max(0, Number(CFG.TOLERANCIA_MIN?.[c]) || 0);
+
 /**
  * Tolerancia de ruido estimada desde la propia serie: k·σ, con σ obtenida de la mediana de los
  * saltos absolutos entre commits exitosos consecutivos (robusta frente a escalones sostenidos,
- * que son pocos saltos grandes). El PISO de config.json actúa solo como tope máximo.
+ * que son pocos saltos grandes). Queda entre TOLERANCIA_MIN (piso) y PISO (tope): como la mayoría
+ * de los commits no toca el código de un test, la mediana de sus saltos tiende a 0 y sin piso la
+ * tolerancia quedaría por debajo del ruido real de la medición.
+ * Las métricas sin PISO (conteos) usan solo su TOLERANCIA_MIN, que por defecto es 0: son deterministas.
  */
 function toleranciaRuido(passVals, col) {
   const cap = piso(col);
-  if (!(cap > 0)) return 0;
-  if (isTimeMetric(col) || passVals.length < 3) return cap;
+  const floor = toleranciaMinima(col);
+  if (!(cap > 0)) return floor;
+  if (isTimeMetric(col) || passVals.length < 3) return Math.max(cap, floor);
   const diffs = passVals.slice(1).map((y, k) => Math.abs(y - passVals[k]));
   const sigma = median(diffs) / (0.6745 * Math.SQRT2);
-  return Math.min(cap, NOISE_K * sigma);
+  return Math.min(cap, Math.max(floor, NOISE_K * sigma));
+}
+
+/** Fracción del objetivo que lleva una métrica de 100 a 0 puntos (ESCALA_RELATIVA); null = escala histórica. */
+function escalaRelativaDe(col) {
+  if (CFG.ESCALA_SALUD === 'historica') return null;
+  const e = CFG.ESCALA_RELATIVA || {};
+  const r = Number(e[col] ?? e.default);
+  return Number.isFinite(r) && r > 0 ? r : null;
+}
+
+/**
+ * Límite de 0 puntos de una métrica evolutiva.
+ *  - Escala relativa (por defecto): objetivo + tolerancia + r·máx(|objetivo|, unidad), con r de
+ *    ESCALA_RELATIVA y unidad = PISO de la métrica (1 en los conteos). El puntaje dice cuánto empeoró
+ *    respecto del objetivo, no si el valor es el máximo de la historia.
+ *  - Escala histórica (ESCALA_SALUD = "historica"): el máximo histórico exitoso, como antes.
+ */
+function limiteCeroDe(target, hMax, col, fl) {
+  if (target == null) return null;
+  const r = escalaRelativaDe(col);
+  if (r == null) return hMax;
+  const unidad = piso(col) > 0 ? piso(col) : 1;
+  return target + fl + r * Math.max(Math.abs(target), unidad);
+}
+
+/** Puntaje lineal de una métrica evolutiva: 100 hasta objetivo + tolerancia, 0 en el límite de 0 puntos. */
+function puntajeEvolutivo(v, target, lim0, fl, col) {
+  if (v == null || target == null || lim0 == null) return 0;
+  if (v <= target + fl) return 100;
+  const relativa = escalaRelativaDe(col) != null;
+  const desde = relativa ? target + fl : target;
+  if (lim0 - desde <= (relativa ? 0 : fl)) return 0;
+  return Math.round(clamp(100 * (lim0 - v) / (lim0 - desde), 0, 100));
+}
+
+/**
+ * Mínimo especial: tras alcanzar la referencia, una bajada que supera la tolerancia y se mantiene
+ * MIN_ESPECIAL_PERSISTENCIA commits exitosos seguidos fija el nivel alcanzado (el mayor valor de esa
+ * racha) como objetivo. Una bajada de un solo commit (ruido, o un commit ajeno que se revirtió) no cuenta.
+ */
+function minimoEspecialDe(passVals, refVal, fl) {
+  const persist = Math.max(1, Math.round(Number(CFG.MIN_ESPECIAL_PERSISTENCIA) || 1));
+  let reached = false;
+  let out = null;
+  for (let k = 0; k < passVals.length; k++) {
+    const y = passVals[k];
+    if (y >= refVal) { reached = true; continue; }
+    if (!reached) continue;
+    const racha = passVals.slice(k, k + persist);
+    if (racha.length < persist) break;
+    if (racha.every(z => refVal - z > fl)) {
+      const nivel = Math.max(...racha);
+      if (out === null || nivel < out) out = nivel;
+    }
+  }
+  return out;
+}
+
+/**
+ * Escalón persistente: la subida más grande entre dos commits exitosos consecutivos que supera la
+ * tolerancia y que ningún commit posterior deshace (todos quedan sobre el valor de antes + tolerancia),
+ * con al menos MIN_ESPECIAL_PERSISTENCIA commits desde la subida. Se informa aunque el puntaje sea 100,
+ * porque la mediana puede absorberlo. Devuelve { i (índice en `vals`), desde, hasta, delta } o null.
+ */
+function escalonPersistenteDe(vals, ok, fl) {
+  const persist = Math.max(1, Math.round(Number(CFG.MIN_ESPECIAL_PERSISTENCIA) || 1));
+  const idx = vals.flatMap((_, k) => (!ok || ok[k] ? [k] : []));
+  let best = null;
+  for (let p = 1; p < idx.length; p++) {
+    const antes = vals[idx[p - 1]];
+    const despues = idx.slice(p).map(k => vals[k]);
+    if (despues.length < persist) break;
+    const delta = vals[idx[p]] - antes;
+    if (!(delta > fl) || !(Math.min(...despues) > antes + fl)) continue;
+    if (!best || delta > best.delta) best = { i: idx[p], desde: antes, hasta: vals[idx[p]], delta };
+  }
+  return best;
 }
 
 /** Puntaje lineal de una métrica absoluta: 100 con `okLim` o menos, 0 con `riskLim` o más. */
@@ -157,6 +244,8 @@ function scoreMetric(vals, col, ok, refMode = state.ui.refMode) {
       minEspecial: null,
       target: null,
       targetKind: null,
+      limite0: null,
+      escalon: null,
       delta: null,
       score: 0,
       ref: mode,
@@ -168,7 +257,7 @@ function scoreMetric(vals, col, ok, refMode = state.ui.refMode) {
       isCustom: false,
       customReason: '',
       auto: {
-        hMin: null, hMax: null, target: null, targetKind: null,
+        hMin: null, hMax: null, target: null, targetKind: null, limite0: null,
         score: 0, delta: null, band: { min: 0, max: 0 }
       }
     };
@@ -180,29 +269,14 @@ function scoreMetric(vals, col, ok, refMode = state.ui.refMode) {
   const passAvg = mean(passVals);
   const refVal = mode === 'promedio' ? passAvg : passMed;
 
-  // Detectar si hubo disminución real por debajo de la referencia tras haberla alcanzado
-  let reachedRef = false;
-  let minEspecial = null;
   // Las métricas de tiempo son volátiles: su objetivo es siempre la referencia, sin mínimo especial
-  for (const y of (isTimeMetric(col) ? [] : passVals)) {
-    if (y >= refVal) {
-      reachedRef = true;
-    } else if (reachedRef && (refVal - y) > fl) {
-      if (minEspecial === null || y < minEspecial) minEspecial = y;
-    }
-  }
+  const minEspecial = isTimeMetric(col) ? null : minimoEspecialDe(passVals, refVal, fl);
 
   const target = minEspecial !== null ? minEspecial : refVal;
   const targetKind = minEspecial !== null ? 'min_especial' : mode;
-
-  let score;
-  if (v <= target + fl) {
-    score = 100;
-  } else if (hMax - target <= fl) {
-    score = 0;
-  } else {
-    score = Math.round(clamp(100 * (hMax - v) / (hMax - target), 0, 100));
-  }
+  const limite0 = limiteCeroDe(target, hMax, col, fl);
+  const score = puntajeEvolutivo(v, target, limite0, fl, col);
+  const escalon = escalonPersistenteDe(vals, ok, fl);
 
   const delta = target !== 0
     ? ((v - target) / Math.abs(target)) * 100
@@ -219,19 +293,21 @@ function scoreMetric(vals, col, ok, refMode = state.ui.refMode) {
     minEspecial,
     target,
     targetKind,
+    limite0,
+    escalon,
     delta,
     score,
     ref: targetKind,
     vals,
-    band: { min: target, max: hMax },
+    band: { min: target, max: limite0 },
     noise: fl,
     abs: false,
     custom: null,
     isCustom: false,
     customReason: '',
     auto: {
-      hMin, hMax, target, targetKind,
-      score, delta, band: { min: target, max: hMax }
+      hMin, hMax, target, targetKind, limite0,
+      score, delta, band: { min: target, max: limite0 }
     }
   };
 }
@@ -253,6 +329,8 @@ function unexecutedMetric(col, refMode = state.ui.refMode) {
     minEspecial: null,
     target: null,
     targetKind: null,
+    limite0: null,
+    escalon: null,
     ok: okLim,
     risk: riskLim,
     delta: null,
@@ -267,7 +345,7 @@ function unexecutedMetric(col, refMode = state.ui.refMode) {
     auto: abs
       ? { ok: okLim, risk: riskLim, score: 0 }
       : {
-          hMin: null, hMax: null, target: null, targetKind: null,
+          hMin: null, hMax: null, target: null, targetKind: null, limite0: null,
           score: 0, delta: null, band: { min: 0, max: 0 }
         }
   };
@@ -344,14 +422,20 @@ export function analyze(rows, refMode = state.ui.refMode) {
     cols = [...new Set((CFG.METRIC_SECTIONS || []).flatMap(s => s.metricas || []))];
   }
 
+  // Fecha de un commit: la del commit en git (lista de la rama), no la de la ejecución de sus tests.
+  // La fecha de ejecución (la más temprana de sus filas) queda aparte, y es la única cuando no hay rama.
   const cm = new Map();
   validRows.forEach(r => {
     const hash = String(r.git_version).trim();
     const f = String(r.fecha_ejecucion), c = cm.get(hash);
-    if (!c || f < c.fecha) cm.set(hash, { hash, fecha: f });
+    if (!c || f < c.fechaEjecucion) cm.set(hash, { hash, fecha: f, fechaEjecucion: f });
   });
   const commits = [...cm.values()];
   if (filterByBranch) {
+    for (const c of commits) {
+      const fechaCommit = branchCommits[findBranchCommitIndex(c.hash, branchCommits)]?.fecha;
+      if (fechaCommit) c.fecha = String(fechaCommit);
+    }
     commits.sort((a, b) => findBranchCommitIndex(a.hash, branchCommits) - findBranchCommitIndex(b.hash, branchCommits));
   }
   const idx = new Map(commits.map((c, i) => [c.hash, i]));
@@ -375,7 +459,14 @@ export function analyze(rows, refMode = state.ui.refMode) {
       const vals = Object.fromEntries(cols.map(c => {
         // Una celda vacía significa "no medido en esta repetición", no cero
         const conValor = rs => rs.filter(r => String(r[c] ?? '').trim() !== '');
-        const medidas = conValor(sampleReps);
+        let medidas = conValor(sampleReps);
+        // La fila copiada del commit anterior (runner con REDUCIR_SIN_CAMBIOS / REDUCIR_POR_TEST) solo
+        // completa el tiempo. En las demás métricas, si el commit tiene medición propia, se usa solo esa:
+        // si no, la mediana promediaría el valor propio con el copiado y suavizaría la serie.
+        if (!isTimeMetric(c)) {
+          const propias = medidas.filter(r => !esFilaCopiada(r));
+          if (propias.length) medidas = propias;
+        }
         const nums = (medidas.length ? medidas : conValor(e.reps)).map(r => +r[c] || 0);
         return [c, isTimeMetric(c) ? minVal(nums) : median(nums)];
       }));
@@ -500,6 +591,58 @@ function columnasDePatron(patron, cols) {
 const etiquetasDefinidas = () =>
   (Array.isArray(CFG.ETIQUETAS) ? CFG.ETIQUETAS : []).filter(d => d?.id);
 
+/** Etiquetas fijas (un id, un switch). Las dinámicas, como el ajuste de salud, se escriben con otro formato. */
+const etiquetasFijas = () => etiquetasDefinidas().filter(d => !d.dinamica);
+
+/* ── Ajuste de salud por métrica (etiqueta dinámica `ajuste_salud`) ──
+ * Formato en la sección 8: `<metrica>:sum_<N>` o `<metrica>:res_<N>`, con N entre 0 y 100, y `!` delante
+ * para dejarla escrita sin aplicarla. La métrica es una columna del CSV, su nombre corto o un patrón con `*`.
+ *   sum_N: la salud de la métrica sube un N % de lo que le falta para 100 (sum_100 la deja en 100).
+ *   res_N: la salud de la métrica baja un N % de lo que tiene (res_100 la deja en 0).
+ * N = 0 no cambia nada. El resultado siempre queda entre 0 y 100.
+ */
+const AJUSTE_SALUD_RE = /^(.+?):(sum|res)_(\d{1,3})$/;
+
+/** Definición de la etiqueta dinámica de ajuste de salud en CFG.ETIQUETAS (null si no está). */
+export const definicionAjusteSalud = () => etiquetasDefinidas().find(d => d.dinamica === 'ajuste_salud') || null;
+
+/** `{ metrica, modo: 'sum' | 'res', pct }` de un id de etiqueta, o null si no es un ajuste de salud. */
+export function parseAjusteSalud(id) {
+  const m = String(id || '').trim().toLowerCase().replace(/^!/, '').match(AJUSTE_SALUD_RE);
+  if (!m) return null;
+  const metrica = m[1].trim();
+  const pct = Number(m[3]);
+  if (!metrica || pct > 100) return null;
+  return { metrica, modo: m[2], pct };
+}
+
+/** Id de etiqueta de un ajuste de salud. */
+export function formatAjusteSalud({ metrica = '', modo = 'sum', pct = 0 } = {}) {
+  const n = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  return `${String(metrica).trim().toLowerCase()}:${modo === 'res' ? 'res' : 'sum'}_${n}`;
+}
+
+/** Salud de una métrica tras un ajuste: sum sube hacia 100 y res baja hacia 0, en un `pct` % del tramo. */
+export function aplicarAjusteSaludAPuntaje(score, modo, pct) {
+  const s = clamp(Number(score) || 0, 0, 100);
+  const f = clamp(Number(pct) || 0, 0, 100) / 100;
+  return Math.round(clamp(modo === 'res' ? s - s * f : s + (100 - s) * f, 0, 100));
+}
+
+/**
+ * Ajustes de salud escritos en un test, en el orden del .md:
+ * [{ id, estado: 'on' | 'off', metrica, modo, pct, cols }]. `cols` son las columnas a las que apunta.
+ */
+export function ajustesSaludDe(t, cols = state.report.data?.cols || []) {
+  if (!definicionAjusteSalud()) return [];
+  const out = [];
+  for (const [id, estado] of etiquetasDe(t)) {
+    const a = parseAjusteSalud(id);
+    if (a) out.push({ id, estado, ...a, cols: columnasDePatron(a.metrica, cols) });
+  }
+  return out;
+}
+
 /** Etiquetas escritas en un texto: Map(id → 'on' | 'off'), donde 'off' es la negada con `!`. */
 export function parseEtiquetas(texto) {
   const out = new Map();
@@ -536,11 +679,24 @@ export function verificarEtiquetas(R = state.report.data) {
   let tocados = 0;
   for (const t of R.tests) {
     const info = mdInfoDe(t);
-    if (!info?.data || t.unexecuted) continue;
+    if (!info?.data) continue;
     const doc = info.data;
     const tags = parseEtiquetas(doc.etiquetas);
-    const pendientes = etiquetasDefinidas().filter(d => !tags.has(String(d.id).toLowerCase()));
     let cambio = false;
+    // Migración: "Omitido" dejó de ser una prioridad del campo Etiqueta QA y pasó a ser una etiqueta del sistema
+    if (esEtiquetaOmitida(doc.etiqueta)) {
+      const def = etiquetasDefinidas().find(d => d.omite_test);
+      if (def) {
+        state.md.raw = upsertDocCampoEnMd(state.md.raw, {
+          labelId: info.labelId, titulo: doc.titulo || t.name, testName: t.name,
+          campo: 'etiqueta', valor: '', removeIfEmpty: true
+        });
+        doc.etiqueta = '';
+        if (!tags.has(String(def.id).toLowerCase())) tags.set(String(def.id).toLowerCase(), 'on');
+        cambio = true;
+      }
+    }
+    const pendientes = t.unexecuted ? [] : etiquetasFijas().filter(d => !tags.has(String(d.id).toLowerCase()));
     for (const def of pendientes) {
       if (verificarEtiqueta(def, t, R.cols)) {
         tags.set(String(def.id).toLowerCase(), 'on');
@@ -573,6 +729,136 @@ export function metricasIgnoradasPorEtiquetasDe(t, cols) {
     }
   }
   return out;
+}
+
+/** Etiqueta escrita y afirmada que excluye el test completo de la salud (null si no hay). */
+function exclusionPorEtiquetasDe(t) {
+  const tags = etiquetasDe(t);
+  return etiquetasDefinidas().find(
+    d => d.excluye_test && tags.get(String(d.id).toLowerCase()) === 'on'
+  ) || null;
+}
+
+/**
+ * ¿El test está omitido? Por una etiqueta afirmada con `omite_test`, o por un "Omitido"
+ * heredado en el campo Etiqueta QA que aún no se migró (y cuya etiqueta no está negada).
+ */
+function omisionPorEtiquetasDe(t) {
+  const tags = etiquetasDe(t);
+  const defs = etiquetasDefinidas().filter(d => d.omite_test);
+  if (defs.some(d => tags.get(String(d.id).toLowerCase()) === 'on')) return true;
+  return esEtiquetaOmitida(mdInfoDe(t)?.data?.etiqueta)
+    && defs.every(d => tags.get(String(d.id).toLowerCase()) !== 'off');
+}
+
+/** ¿Alguna etiqueta escrita y afirmada pide la marca @pytest.mark.skip en el código del test? */
+export function marcaSkipPorEtiquetasDe(t) {
+  const tags = etiquetasDe(t);
+  return etiquetasDefinidas().some(d => d.marca_skip && tags.get(String(d.id).toLowerCase()) === 'on');
+}
+
+/**
+ * Color con que una etiqueta pide resaltar la fila del test: 'amarillo', 'gris' o '' (no resalta).
+ * `resalta_fila: true` (configuraciones anteriores) equivale a 'amarillo'.
+ */
+export function colorResaltadoDe(def) {
+  const v = def?.resalta_fila;
+  if (v === true) return 'amarillo';
+  const s = String(v || '').trim().toLowerCase();
+  return s === 'amarillo' || s === 'gris' ? s : '';
+}
+
+/** Color de resaltado de la fila del test: el de la primera etiqueta afirmada que lo pide, en el orden de CFG.ETIQUETAS. */
+function resaltadoPorEtiquetasDe(t) {
+  const tags = etiquetasDe(t);
+  const def = etiquetasDefinidas().find(d => colorResaltadoDe(d) && tags.get(String(d.id).toLowerCase()) === 'on');
+  return def ? colorResaltadoDe(def) : '';
+}
+
+/**
+ * Etiquetas del sistema de un test para la interfaz: primero las definidas en CFG.ETIQUETAS
+ * y después las escritas en el .md que no están definidas (no tienen efecto).
+ * Cada una: { id, estado: 'on' | 'off' | '', motivo, definida }.
+ */
+export function etiquetasSistemaDe(t) {
+  const tags = etiquetasDe(t);
+  const defs = etiquetasFijas();
+  const conAjuste = Boolean(definicionAjusteSalud());
+  const out = defs.map(d => {
+    const id = String(d.id).toLowerCase();
+    return { id, estado: tags.get(id) || '', motivo: String(d.motivo || '').trim(), definida: true, resalta: colorResaltadoDe(d) };
+  });
+  const conocidas = new Set(out.map(e => e.id));
+  for (const [id, estado] of tags) {
+    if (conocidas.has(id) || (conAjuste && parseAjusteSalud(id))) continue;
+    out.push({ id, estado, motivo: 'No definida en config.json; no tiene efecto', definida: false });
+  }
+  return out;
+}
+
+/**
+ * Escribe en el .md el estado de una etiqueta del sistema de un test:
+ * 'on' la afirma, 'off' la niega (`!id`) y '' la quita. Devuelve true si el .md cambió.
+ * Si el campo queda sin etiquetas, se elimina del caso.
+ */
+export function setEtiquetaSistema(t, id, estado) {
+  const info = mdInfoDe(t);
+  if (!info?.data || !state.md.raw) return false;
+  const key = String(id || '').trim().toLowerCase().replace(/^!/, '');
+  if (!key) return false;
+  const doc = info.data;
+  const tags = parseEtiquetas(doc.etiquetas);
+  const prev = tags.get(key) || '';
+  const next = estado === 'on' || estado === 'off' ? estado : '';
+  if (prev === next) return false;
+  if (next) tags.set(key, next);
+  else tags.delete(key);
+  const valor = serializarEtiquetas(tags);
+  state.md.raw = upsertDocCampoEnMd(state.md.raw, {
+    labelId: info.labelId, titulo: doc.titulo || t.name, testName: t.name,
+    campo: 'etiquetas', valor, removeIfEmpty: !valor
+  });
+  doc.etiquetas = valor ? normalizeDocDisplay(valor) : '';
+  return true;
+}
+
+/**
+ * Reemplaza en el .md la etiqueta `prevId` por `nextId` con el estado dado, en el mismo lugar de la lista
+ * (sirve para editar un ajuste de salud). Sin `prevId` la agrega al final; sin `nextId` o con estado ''
+ * la quita. Devuelve true si el .md cambió.
+ */
+export function reemplazarEtiquetaSistema(t, prevId, nextId, estado) {
+  const info = mdInfoDe(t);
+  if (!info?.data || !state.md.raw) return false;
+  const norm = id => String(id || '').trim().toLowerCase().replace(/^!/, '');
+  const prev = norm(prevId);
+  const next = norm(nextId);
+  const st = estado === 'on' || estado === 'off' ? estado : '';
+  const doc = info.data;
+  const tags = parseEtiquetas(doc.etiquetas);
+  const nuevas = new Map();
+  let puesta = false;
+  for (const [id, e] of tags) {
+    if (id === prev) {
+      if (next && st && !puesta) { nuevas.set(next, st); puesta = true; }
+      continue;
+    }
+    if (id === next) {
+      if (next && st && !puesta) { nuevas.set(next, st); puesta = true; }
+      continue;
+    }
+    nuevas.set(id, e);
+  }
+  if (next && st && !puesta) nuevas.set(next, st);
+  const antes = serializarEtiquetas(tags);
+  const valor = serializarEtiquetas(nuevas);
+  if (antes === valor) return false;
+  state.md.raw = upsertDocCampoEnMd(state.md.raw, {
+    labelId: info.labelId, titulo: doc.titulo || t.name, testName: t.name,
+    campo: 'etiquetas', valor, removeIfEmpty: !valor
+  });
+  doc.etiquetas = valor ? normalizeDocDisplay(valor) : '';
+  return true;
 }
 
 /**
@@ -732,23 +1018,26 @@ function aplicarAjusteSobreMetrica(m, col, ov) {
   const hasTarget = ov?.target != null && Number.isFinite(ov.target);
   const hasMax = ov?.max != null && Number.isFinite(ov.max);
   const hasMin = ov?.min != null && Number.isFinite(ov.min);
+  const fl = m.noise ?? piso(col);
 
   const target = hasTarget ? ov.target : base.target;
-  const hMax = hasMax ? ov.max : base.hMax;
   const hMin = hasMin ? ov.min : base.hMin;
   const targetKind = hasTarget ? 'manual' : base.targetKind;
+  // `max` del .md es la línea de 0 puntos. Sin él, el límite se recalcula desde el objetivo vigente.
+  const limite0 = hasMax ? ov.max : (hasTarget ? limiteCeroDe(target, base.hMax, col, fl) : base.limite0);
 
   m.target = target;
-  m.hMax = hMax;
+  m.hMax = base.hMax;
   m.hMin = hMin;
+  m.limite0 = limite0;
   m.targetKind = targetKind;
   m.ref = targetKind || m.refMode;
-  m.band = { min: target ?? 0, max: hMax ?? 0 };
+  m.band = { min: target ?? 0, max: limite0 ?? 0 };
   m.isCustom = hasTarget || hasMax || hasMin;
   m.custom = m.isCustom
     ? {
         ...(hasTarget ? { target } : {}),
-        ...(hasMax ? { max: hMax } : {}),
+        ...(hasMax ? { max: limite0 } : {}),
         ...(hasMin ? { min: hMin } : {})
       }
     : null;
@@ -760,19 +1049,7 @@ function aplicarAjusteSobreMetrica(m, col, ov) {
     return;
   }
 
-  const fl = m.noise ?? piso(col);
-  let score;
-  if (target === null || hMax === null) {
-    score = 0;
-  } else if (m.v <= target + fl) {
-    score = 100;
-  } else if (hMax - target <= fl) {
-    score = 0;
-  } else {
-    score = Math.round(clamp(100 * (hMax - m.v) / (hMax - target), 0, 100));
-  }
-
-  m.score = score;
+  m.score = target === null ? 0 : puntajeEvolutivo(m.v, target, limite0, fl, col);
   m.delta = target == null
     ? null
     : target !== 0
@@ -820,17 +1097,34 @@ export function editarAjusteMetrica(seccion, cols, col, ajuste = null) {
 export function aplicarAlcanceMetricas(R = state.report.data) {
   if (!R) return;
   for (const t of R.tests) {
-    t.skipping = esEtiquetaOmitida(mdInfoDe(t)?.data?.etiqueta);
+    t.skipping = omisionPorEtiquetasDe(t);
+    const excl = exclusionPorEtiquetasDe(t);
+    t.excluded = excl ? String(excl.motivo || 'Excluido').trim() : '';
+    t.excludedTag = excl ? String(excl.id) : '';
+    t.excludedShort = excl ? String(excl.corto || 'EXCL').trim() : '';
+    t.excludedBadge = excl ? String(excl.badge || 'Excluido').trim() : '';
+    t.resaltada = resaltadoPorEtiquetasDe(t);
     const ign = metricasIgnoradasPorEtiquetasDe(t, R.cols);
     const aj = ajustesDe(t, R.cols);
+    const ajSalud = ajustesSaludDe(t, R.cols).filter(a => a.estado === 'on');
     for (const c of R.cols) {
+      const m = t.metrics[c];
+      m.scoreSinAjuste = null;
+      m.ajustesSalud = [];
       if (!t.unexecuted) {
-        aplicarAjusteSobreMetrica(t.metrics[c], c, aj.get(c) || null);
+        aplicarAjusteSobreMetrica(m, c, aj.get(c) || null);
+        // Ajuste de salud (etiqueta dinámica): se aplica sobre el puntaje ya calculado, en el orden del .md
+        const propios = ajSalud.filter(a => a.cols.includes(c));
+        if (propios.length) {
+          m.scoreSinAjuste = m.score;
+          for (const a of propios) m.score = aplicarAjusteSaludAPuntaje(m.score, a.modo, a.pct);
+          m.ajustesSalud = propios.map(a => ({ id: a.id, modo: a.modo, pct: a.pct }));
+        }
       }
-      t.metrics[c].ignored = ign.has(c);
-      t.metrics[c].ignoredReason = ign.get(c)?.motivo || '';
+      m.ignored = ign.has(c);
+      m.ignoredReason = ign.get(c)?.motivo || '';
     }
-    if (t.unexecuted) {
+    if (t.unexecuted || t.excluded) {
       t.score = 0;
       t.dup = 0;
       continue;
@@ -840,10 +1134,10 @@ export function aplicarAlcanceMetricas(R = state.report.data) {
     t.score = score;
     t.dup = (!ign.has(DUP) && t.metrics[DUP]?.v) || 0;
   }
-  const evaluados = R.tests.filter(t => !t.skipping && !t.unexecuted);
+  const evaluados = R.tests.filter(t => !t.skipping && !t.unexecuted && !t.excluded);
   R.global = evaluados.length ? Math.round(evaluados.reduce((s, t) => s + t.score, 0) / evaluados.length) : 0;
   R.globalEvaluable = evaluados.length > 0;
-  R.dupTests = R.tests.filter(t => !t.unexecuted && t.dup > (t.metrics[DUP]?.ok ?? CFG.DUP_OK)).length;
+  R.dupTests = R.tests.filter(t => !t.unexecuted && !t.excluded && t.dup > (t.metrics[DUP]?.ok ?? CFG.DUP_OK)).length;
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -2907,6 +3201,7 @@ export function setTestResolvedPath(t, resolvedPath) {
 
 /** Etiqueta de puntaje unificada para selectores, modales y runner. */
 export function testScoreLabel(t, { withDenominator = false } = {}) {
+  if (t.excluded) return t.excludedShort || 'EXCL';
   if (t.unexecuted) return 'NUEVO';
   if (t.skipping) return 'OMIT';
   return withDenominator ? `${t.score}/100` : String(t.score);

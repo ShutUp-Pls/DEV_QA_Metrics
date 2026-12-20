@@ -2,7 +2,7 @@
 import {
   state, analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
   mdInfoDe, paresValidos, inferUsMarker, resumirHistoriaSinActivar, saludHistoriaSinActivar,
-  upsertDocCampoEnMd, observacionesQaDe, verificarEtiquetas,
+  upsertDocCampoEnMd, observacionesQaDe, verificarEtiquetas, setEtiquetaSistema, reemplazarEtiquetaSistema, marcaSkipPorEtiquetasDe,
   testScoreLabel, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
   unregisterAcFromRegistry, acNumDeTest, acNumDeDoc, aplicarAlcanceMetricas,
@@ -45,8 +45,7 @@ import {
   locatePythonTest,
   verifyTestStepsInPython,
   QA_OBS_COLUMN,
-  prioridadQaInfo,
-  esEtiquetaOmitida
+  prioridadQaInfo
 } from '../features/index.js';
 
 const TEXT_CSV_COLS = new Set([
@@ -75,7 +74,7 @@ function syncRunnerTabIndicator({ phase = 'idle', exitCode = null } = {}) {
   topTabsCtrl?.setTabIndicator('consola', tone, title + detail);
 }
 
-/** Muestra la fila de selección de tests, salud y referencia (dentro de Proyecto y rutas). */
+/** Muestra la fila de selección de tests, salud y referencia (dentro de la pestaña Proyecto, historias y tests). */
 function setTopTestsTabEnabled(enabled) {
   $('panelTestControls')?.classList.toggle('hidden', !enabled);
   for (const id of ['btnPdf', 'btnMd']) {
@@ -631,10 +630,7 @@ function confirmarEliminacionSubcampoAc(acNum, token, R) {
   return confirm(confirmMsg);
 }
 
-/**
- * Guarda la etiqueta y la observación QA del test activo en su caso de prueba del .md.
- * Con etiqueta "Omitido" añade @pytest.mark.skip al código; al cambiarla o borrarla, retira esa marca.
- */
+/** Guarda la prioridad (campo Etiqueta QA) y la observación QA del test activo en su caso de prueba del .md. */
 async function guardarObservacionQa({ priority = '', comment = '' } = {}) {
   const t = state.report.data?.tests?.[state.ui.testIdx];
   const info = t ? mdInfoDe(t) : null;
@@ -651,8 +647,6 @@ async function guardarObservacionQa({ priority = '', comment = '' } = {}) {
     .join('\n');
   const etiqueta = priority ? prioridadQaInfo(priority).value : '';
   const doc = (state.md.docs[info.id] ||= {});
-  const wasSkip = esEtiquetaOmitida(doc.etiqueta);
-  const wantSkip = esEtiquetaOmitida(etiqueta);
   const base = { labelId: info.labelId, titulo: doc.titulo || t.name, testName: t.name };
 
   let raw = upsertDocCampoEnMd(state.md.raw, { ...base, campo: 'etiqueta', valor: etiqueta, removeIfEmpty: !etiqueta });
@@ -669,7 +663,34 @@ async function guardarObservacionQa({ priority = '', comment = '' } = {}) {
   await guardarMdActualizado({ silentToast: true });
   if (state.md.dirty) return false;
 
-  if (wantSkip || wasSkip) {
+  renderCodeReportPanel({ skipMdEditor: true, preserveMdScroll: true, preserveMdFocusRange: true });
+  return true;
+}
+
+/**
+ * Cambia una etiqueta del sistema (sección 8 del caso) del test activo:
+ * 'on' la afirma, 'off' la niega con `!` (la herramienta no la verifica ni la aplica) y '' la quita.
+ */
+async function guardarEtiquetaSistema({ id = '', estado = '' } = {}) {
+  const t = state.report.data?.tests?.[state.ui.testIdx];
+  if (!t || !mdInfoDe(t)?.data) {
+    showToast('El test no tiene caso en el .md: no se pueden escribir sus etiquetas.', 'warn');
+    return false;
+  }
+  const wasSkip = marcaSkipPorEtiquetasDe(t);
+  if (!setEtiquetaSistema(t, id, estado)) return true;
+  const wantSkip = marcaSkipPorEtiquetasDe(t);
+  aplicarAlcanceMetricas();
+  state.md.dirty = true;
+
+  render();
+  refrescarListaTests(true, true);
+  drawGlobalCharts();
+  await guardarMdActualizado({ silentToast: true });
+  if (state.md.dirty) return false;
+
+  // Una etiqueta con `marca_skip` (como omitido) añade o retira @pytest.mark.skip en el código del test
+  if (wantSkip !== wasSkip) {
     const res = await setTestSkipInPy(t, wantSkip);
     if (!res.ok) {
       showToast(`No se pudo ${wantSkip ? 'añadir' : 'quitar'} la marca skip en el .py: ${res.error}`, 'err');
@@ -679,7 +700,31 @@ async function guardarObservacionQa({ priority = '', comment = '' } = {}) {
       showToast(wantSkip ? '⏭ Marca @pytest.mark.skip añadida al código del test.' : 'Marca skip retirada del código del test.', 'ok');
     }
   }
+  syncRunner();
+  renderCodeReportPanel({ skipMdEditor: true, preserveMdScroll: true, preserveMdFocusRange: true });
+  return true;
+}
 
+/**
+ * Agrega, edita o quita un ajuste de salud (`<metrica>:sum_N` / `<metrica>:res_N`) en la sección 8 del caso
+ * del test activo. `prev` es el ajuste que se edita ('' para agregar) y `next` el nuevo ('' o estado '' lo quita).
+ */
+async function guardarAjusteSalud({ prev = '', next = '', estado = '' } = {}) {
+  const t = state.report.data?.tests?.[state.ui.testIdx];
+  if (!t || !mdInfoDe(t)?.data) {
+    showToast('El test no tiene caso en el .md: no se pueden escribir sus ajustes de salud.', 'warn');
+    return false;
+  }
+  if (!reemplazarEtiquetaSistema(t, prev, next, estado)) return true;
+  aplicarAlcanceMetricas();
+  state.md.dirty = true;
+
+  render();
+  refrescarListaTests(true, true);
+  drawGlobalCharts();
+  await guardarMdActualizado({ silentToast: true });
+  if (state.md.dirty) return false;
+  syncRunner();
   renderCodeReportPanel({ skipMdEditor: true, preserveMdScroll: true, preserveMdFocusRange: true });
   return true;
 }
@@ -1419,7 +1464,9 @@ function bindEvents() {
       if (!list[index]) return false;
       if (!confirm(`¿Eliminar la etiqueta y la observación QA?\n\n[${list[index].priority || 'Sin etiqueta'}] ${list[index].comment}`)) return false;
       return guardarObservacionQa({ priority: '', comment: '' });
-    }
+    },
+    onSystemTagChange: ({ id, estado }) => guardarEtiquetaSistema({ id, estado }),
+    onMetricAdjustChange: ({ prev, next, estado }) => guardarAjusteSalud({ prev, next, estado })
   });
 
   // Switch de referencia (Mediana / Promedio) — declarado en HTML
@@ -1494,7 +1541,7 @@ function describirTests(R = state.report.data) {
     return {
       name: item.name,
       score: {
-        value: (item.skipping || item.unexecuted) ? null : item.score,
+        value: (item.skipping || item.unexecuted || item.excluded) ? null : item.score,
         label: testScoreLabel(item, { withDenominator: true }),
         title: 'Salud del test en el último commit'
       },

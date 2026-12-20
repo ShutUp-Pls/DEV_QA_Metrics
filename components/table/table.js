@@ -40,13 +40,19 @@ function renderBadgesHtml(badges = [], theme = 'default') {
   if (!Array.isArray(badges) || !badges.length) return '';
   return badges.map(b => {
     if (!b || !b.text) return '';
+    // Con `action`, la insignia es clicable y emite `row-action` como un botón de acción
+    const dataset = b.action ? { ...(b.dataset || {}), action: b.action } : (b.dataset || {});
     return renderBadge({
       label: b.text,
       tone: b.tone || 'neutral',
       size: 'xs',
       theme,
+      bg: b.bg || '',
+      color: b.color || '',
+      bordered: Boolean(b.bordered),
       title: b.title || '',
-      className: 'tbl-badge'
+      className: ['tbl-badge', b.action ? 'is-action' : '', b.className || ''].filter(Boolean).join(' '),
+      dataset
     });
   }).join('');
 }
@@ -617,7 +623,7 @@ export class QaTable extends HTMLElement {
           const nameContent = row.nameHtml !== undefined
             ? row.nameHtml
             : `${escapeHtml(row.name ?? '')}${renderBadgesHtml(row.badges, theme)}`;
-          const actionBtn = renderActionButtonHtml(row.actionButton, theme);
+          const actionBtn = renderActionButtonHtml(row.actionButton, theme) + renderBadgesHtml(row.actionBadges, theme);
 
           const nameCell =
             `<td class="${row.expandable ? 'row-name toggleable' : 'row-name'}"${isExp ? ' rowspan="2"' : ''} data-row-idx="${idx}" data-row-id="${escapeHtml(rowKey)}" title="${escapeHtml(row.nameTitle || '')}">` +
@@ -642,7 +648,8 @@ export class QaTable extends HTMLElement {
             }).join('');
           }).join('');
 
-          let html = `<tr>${nameCell}${fixedCellsHtml}${groupCellsHtml}</tr>`;
+          const rowCls = [row.highlight ? 'tbl-row-highlight' : '', row.highlight === 'muted' ? 'tbl-row-highlight-muted' : '', row.className || ''].filter(Boolean).join(' ');
+          let html = `<tr${rowCls ? ` class="${escapeHtml(rowCls)}"` : ''}>${nameCell}${fixedCellsHtml}${groupCellsHtml}</tr>`;
 
           if (row.expandable) {
             const tone = row.detailTone || row.detailClass || 'pass';

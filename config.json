@@ -1,6 +1,6 @@
 {
   "RUTAS_DEFECTO": {
-    "proyecto": "/home/shutuppls/Documentos/001 - Desarrollo/oev-sala-grabacion"
+    "proyecto": "/home/shutuppls/Documentos/Desarrollo Github/oev-sala-grabacion"
   },
   "ETIQUETAS": [
     {
@@ -19,6 +19,33 @@
         "consultas_duplicadas"
       ],
       "motivo": "Sin acceso a la BD"
+    },
+    {
+      "id": "sin_implementacion",
+      "excluye_test": true,
+      "resalta_fila": "gris",
+      "corto": "S/IMPL",
+      "badge": "Sin implementación",
+      "motivo": "Funcionalidad no implementada en el proyecto"
+    },
+    {
+      "id": "posible_falso_positivo",
+      "excluye_test": true,
+      "resalta_fila": "amarillo",
+      "corto": "P/FP",
+      "badge": "Posible falso positivo",
+      "motivo": "El análisis QA no pudo descartar que su resultado o su salud sea un falso positivo: el test sale de la salud de la historia y de la global hasta resolverlo. El motivo va en las Notas del caso."
+    },
+    {
+      "id": "omitido",
+      "omite_test": true,
+      "marca_skip": true,
+      "motivo": "Omitido por el QA: sale de la salud y se marca con @pytest.mark.skip"
+    },
+    {
+      "id": "ajuste_salud",
+      "dinamica": "ajuste_salud",
+      "motivo": "Corrige la salud de una métrica penalizada o favorecida injustamente: <metrica>:sum_N la sube un N % de lo que le falta para 100 y <metrica>:res_N la baja un N % de lo que tiene. El motivo va en las Notas del caso."
     }
   ],
   "METRIC_SECTIONS": [
@@ -74,20 +101,38 @@
     "duracion_ejecucion": 0.01,
     "duracion_verificacion": 0.01,
     "duracion_call": 0.01,
-    "tiempo_db_total_s": 0.005,
+    "tiempo_db_total_s": 0.02,
     "tiempo_db_promedio_s": 0.001,
     "consulta_mas_lenta_s": 0.005,
     "memoria_peak_mb": 0.1,
     "memoria_final_mb": 0.1
   },
+  "TOLERANCIA_MIN": {
+    "memoria_peak_mb": 0.008,
+    "memoria_final_mb": 0.008
+  },
+  "ESCALA_SALUD": "relativa",
+  "ESCALA_RELATIVA": {
+    "default": 0.5,
+    "memoria_peak_mb": 0.25,
+    "memoria_final_mb": 0.25,
+    "duracion_ejecucion": 1,
+    "duracion_verificacion": 1,
+    "duracion_call": 1,
+    "tiempo_db_total_s": 1,
+    "tiempo_db_promedio_s": 1,
+    "consulta_mas_lenta_s": 1
+  },
+  "MIN_ESPECIAL_PERSISTENCIA": 2,
   "METODOLOGIA": [
     {
       "title": "1. Datos y alcance",
       "items": [
         "Entrada: CSV de ejecución y .md de la Historia de Usuario (pares x-us-yy), cuya portada y documentación de cada test se anexan al informe.",
-        "Los commits conservan el orden cronológico registrado en el CSV (orden de la rama git). Cada test se analiza por separado: no se promedian métricas entre tests.",
-        "Valor de una métrica en un commit = mínimo de las repeticiones PASSED para métricas de tiempo (filtrando picos externos del sistema) y mediana para métricas de conteo y memoria. Un commit sin ninguna repetición PASSED no aporta a los puntos de referencia de la salud.",
+        "Los commits conservan el orden de la rama git. La fecha de cada commit es la del commit en git (la de su último cambio); la fecha en que se ejecutaron sus tests se muestra aparte, como «Ejecución de sus tests». Cada test se analiza por separado: no se promedian métricas entre tests.",
+        "Valor de una métrica en un commit = mínimo de las repeticiones PASSED para métricas de tiempo (filtrando picos externos del sistema) y mediana para métricas de conteo y memoria. Cuando el runner corre menos repeticiones y copia una fila del commit anterior (mensaje «Muestra copiada de …»), esa fila no se mezcla con las medidas propias en las métricas de conteo y memoria: solo cuenta si el commit no tiene ninguna repetición propia. Un commit sin ninguna repetición PASSED no aporta a los puntos de referencia de la salud.",
         "Métricas no aplicables: se definen con las etiquetas del sistema escritas en la sección \"8. Etiquetas\" de cada caso del .md: con la etiqueta sin_db se marcan como no aplicables las métricas de BD. Al cargar o generar un .csv, la herramienta verifica solo las etiquetas que no están escritas (ni afirmadas ni negadas con \"!\") y añade sin_db si consultas_db y tiempo_db_total_s valen 0 en todas las repeticiones PASSED. La aplicación solo lee la etiqueta, y escribir \"!sin_db\" evita tanto la verificación como la aplicación. Las métricas no aplicables se muestran en gris como \"—\", no generan gráfico y no entran en ningún cálculo de salud, duplicadas ni ranking.",
+        "Memoria: se mide en la fase de Ejecución con el recolector de basura desactivado, para que la medición sea determinista. memoria_peak_mb es el pico de la memoria viva más la basura con ciclos que creó la Ejecución (un costo real, que en producción el recolector tiene que recorrer); memoria_final_mb es lo que queda retenido después de recolectar.",
         "Todas las métricas numéricas del CSV se analizan; menor valor se asume como mejor (tiempos, consultas, memoria)."
       ]
     },
@@ -95,16 +140,19 @@
       "title": "2. Salud de las métricas evaluadas por evolución (0-100)",
       "items": [
         "Los puntos de referencia se calculan únicamente sobre las repeticiones PASSED de cada commit; un commit sin ninguna repetición PASSED no aporta a esos puntos.",
-        "Tres puntos determinan la puntuación: el mínimo histórico exitoso, el máximo histórico exitoso y la referencia seleccionada por el usuario (mediana por defecto, o promedio).",
-        "Objetivo de 100 puntos: por defecto es la referencia (mediana o promedio). Sin embargo, si en algún momento posterior a haber alcanzado o superado esa referencia la métrica logró disminuir por debajo de ella sin fallar (superando el piso de ruido), ese mínimo especial pasa a ser el objetivo de 100 puntos.",
-        "La puntuación se calcula de forma lineal entre el objetivo (100 puntos) y el máximo histórico exitoso (0 puntos): cuanto más cerca del objetivo, más cerca de 100; cuanto más cerca del máximo, más cerca de 0.",
-        "Tolerancia de ruido: se estima por métrica desde su propio historial (2σ, con σ obtenida de la mediana de los saltos entre commits exitosos consecutivos), de modo que las subidas escalonadas y sostenidas sí penalizan. Las variaciones menores a la tolerancia no penalizan respecto al objetivo ni activan un mínimo especial. La constante PISO es solo el tope máximo de esa tolerancia (con menos de 3 commits exitosos se usa el PISO). Las métricas de tiempo, más volátiles, no usan esta estimación: conservan el PISO fijo como tolerancia y su objetivo de 100 puntos es siempre la referencia (mediana o promedio), sin mínimo especial. Las métricas de conteo no tienen tolerancia."
+        "Referencia: la mediana (por defecto) o el promedio de los valores exitosos.",
+        "Objetivo de 100 puntos: por defecto es la referencia. Si después de haber alcanzado la referencia la métrica bajó más que la tolerancia y se mantuvo abajo MIN_ESPECIAL_PERSISTENCIA commits exitosos seguidos (2), el nivel alcanzado (el mayor valor de esa racha) es un mínimo especial y pasa a ser el objetivo. Una bajada de un solo commit, como la de un commit ajeno que se revirtió, no cuenta. Las métricas de tiempo no usan mínimo especial.",
+        "Límite de 0 puntos (escala relativa, ESCALA_SALUD = \"relativa\"): objetivo + tolerancia + r·máx(|objetivo|, unidad), con r de ESCALA_RELATIVA (0,5 por defecto, 0,25 en memoria y 1 en tiempos) y unidad = PISO de la métrica (1 en los conteos). La salud es 100 hasta objetivo + tolerancia y baja de forma lineal hasta 0 en ese límite: mide cuánto empeoró la métrica respecto del objetivo, no si el valor es el máximo de la historia. Con ESCALA_SALUD = \"historica\" el límite de 0 puntos es el máximo histórico exitoso.",
+        "Tolerancia de ruido: se estima por métrica desde su propio historial (2σ, con σ obtenida de la mediana de los saltos entre commits exitosos consecutivos) y queda entre TOLERANCIA_MIN (piso) y PISO (tope). El piso hace falta porque la mayoría de los commits no toca el código de un test, la mediana de sus saltos tiende a 0 y sin él la tolerancia quedaría por debajo del ruido real de la medición (en memoria, 8 KB). Con menos de 3 commits exitosos se usa el PISO. Las métricas de tiempo usan el PISO fijo. Las métricas de conteo no tienen PISO y su tolerancia es su TOLERANCIA_MIN (0 por defecto): son deterministas.",
+        "Escalón: si la métrica subió más que la tolerancia entre dos commits exitosos y ningún commit posterior la devolvió (con al menos MIN_ESPECIAL_PERSISTENCIA commits desde la subida), la herramienta lo marca con ⤴ y lo informa en el gráfico con el commit, aunque la salud sea 100, porque la mediana puede absorberlo.",
+        "Ajuste de salud: la etiqueta del sistema <metrica>:sum_N sube la salud de la métrica un N % de lo que le falta para 100, y <metrica>:res_N la baja un N % de lo que tiene (por ejemplo, sum_50 deja un 78 en 89). Se usa para una métrica penalizada o favorecida injustamente, como un costo que la medición atribuye al test pero no es suyo; el motivo va en las Notas del caso. Escrita con \"!\" delante queda en el .md sin aplicarse. La salud ajustada siempre queda entre 0 y 100, y la métrica se marca con ±.",
+        "Ajustes de gráficos: el objetivo y el límite de 0 puntos de una métrica se pueden fijar a mano por test (sección 5 del .md)."
       ]
     },
     {
       "title": "3. Consultas duplicadas: métrica absoluta",
       "items": [
-        "No se compara contra su evolución, no entra en la salud del test ni en el puntaje global, y se evalúa igual aunque el test esté omitido.",
+        "No se compara contra su evolución, no entra en la salud del test ni en el puntaje global, y se evalúa igual aunque el test esté omitido. Cuenta las sentencias SQL repetidas dentro de una misma petición: una sentencia que se repite en peticiones distintas (la sesión o el usuario, que se leen en cada una) no es un N+1. Ese conteo lo hace el conftest del proyecto medido.",
         "Puntuación sobre el último commit: 100 puntos con DUP_OK (2) o menos, 0 puntos con DUP_RISK (10) o más y lineal entre ambos límites.",
         "En el informe se muestra un top 10 con las mayores cantidades."
       ]
@@ -112,9 +160,9 @@
     {
       "title": "4. Salud del test, global y colores",
       "items": [
-        "Salud del test = promedio de la salud de sus métricas evaluadas por evolución, sin contar las marcadas como no aplicables.",
-        "Salud global = promedio de la salud de todos los tests, excluyendo los tests etiquetados como Omitido por el QA.",
-        "Colores: 100 se marca con un verde especial y 0 con un rojo especial para identificarlos de inmediato; de 99 a 1 la salud se pinta con un degradado continuo de verde a rojo pasando por amarillo en 50, sin etiquetas por intervalos; tests omitidos, sin ejecuciones y métricas no aplicables en gris. La única etiqueta de riesgo es la que el QA asigna a cada test (Crítica, Alta, Media, Baja, Sano u Omitido) en el campo Etiqueta QA del .md, junto con su Observación QA; Sano indica que el test está bien y no requiere acción por ahora (no altera su salud), y Omitido además añade @pytest.mark.skip al código del test."
+        "Salud del test = promedio de la salud de sus métricas evaluadas por evolución, ya con sus ajustes de salud, sin contar las marcadas como no aplicables.",
+        "Salud global = promedio de la salud de todos los tests, excluyendo los tests con la etiqueta del sistema omitido y los excluidos por etiqueta (sin_implementacion y posible_falso_positivo).",
+        "Colores: 100 se marca con un verde especial y 0 con un rojo especial para identificarlos de inmediato; de 99 a 1 la salud se pinta con un degradado continuo de verde a rojo pasando por amarillo en 50, sin etiquetas por intervalos; tests omitidos, sin ejecuciones y métricas no aplicables en gris. En el mapa de calor, la fila de un test con sin_implementacion se pinta de gris y la de uno con posible_falso_positivo, de amarillo. La única etiqueta de riesgo es la prioridad que el QA asigna a cada test (Crítica, Alta, Media, Baja o Sano) en el campo Etiqueta QA del .md, junto con su Observación QA; Sano indica que el test está bien y no requiere acción por ahora (no altera su salud). Sacar un test de la salud se hace con la etiqueta del sistema omitido, que además añade @pytest.mark.skip al código del test."
       ]
     },
     {
@@ -177,10 +225,12 @@
       "info",
       "story",
       "states",
+      "commitHistory",
       "qaObservations",
       "testHeader",
       "testError",
-      "testObservations"
+      "testObservations",
+      "testHistory"
     ],
     "order": [
       "info",

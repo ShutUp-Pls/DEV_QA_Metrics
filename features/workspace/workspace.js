@@ -6,7 +6,7 @@
 //   · Nunca importa de src/, de features/index.js ni de otras features.
 //   · Administra el estado global `workspace` en ../interactions.js y reacciona a `projectRoute`.
 
-import { ensurePermission, normalizeRelPath, QA_PRIORIDADES, prioridadQaInfo } from '../common.js';
+import { ensurePermission, normalizeRelPath, QA_PRIORIDADES } from '../common.js';
 import {
   WORKSPACE_INITIAL_STATE,
   registerFeatureState,
@@ -28,7 +28,6 @@ import {
   createSegmentedSwitch,
   createModal,
   renderBadge,
-  renderButton,
   showToast
 } from '../../components/index.js';
 
@@ -1896,7 +1895,7 @@ export class QaWorkspace extends HTMLElement {
     this._rawSheetData = null;
     this._stepVerification = null;
     this._stepVerifySig = '';
-    this._obs = { visible: false, enabled: false, observations: [], testName: '', reason: '' };
+    this._obs = { visible: false, enabled: false, observations: [], tags: [], adjust: null, testName: '', reason: '' };
 
     // Estado interno del editor de código (.py)
     this._code = {
@@ -1944,7 +1943,9 @@ export class QaWorkspace extends HTMLElement {
       onNoteSave: null,
       onNoteToggle: null,
       onObservationAdd: null,
-      onObservationDelete: null
+      onObservationDelete: null,
+      onSystemTagChange: null,
+      onMetricAdjustChange: null
     };
 
     const root = this.attachShadow({ mode: 'open' });
@@ -2004,11 +2005,17 @@ export class QaWorkspace extends HTMLElement {
     const obsModalEl = document.createElement('qa-modal');
     obsModalEl.setAttribute('part', 'obs-modal');
     obsModalEl.innerHTML = `
-      <div class="ws-obs-target" data-ref="obsTarget"></div>
-      <div class="ws-obs-list" data-ref="obsList"></div>
       <div class="ws-obs-form">
+        <div class="ws-obs-field">
+          <span>Etiquetas del sistema</span>
+          <div class="ws-tags" data-ref="tagsPanel"></div>
+        </div>
+        <div class="ws-obs-field" data-ref="adjustField" hidden>
+          <span>Ajustes de salud por métrica</span>
+          <div class="ws-tags" data-ref="adjustPanel"></div>
+        </div>
         <label class="ws-obs-field">
-          <span>Etiqueta (Omitido añade @pytest.mark.skip al código del test)</span>
+          <span>Prioridad e importancia</span>
           <select data-ref="obsPriority">
             ${QA_PRIORIDADES.map(p => `<option value="${escapeHtml(p.value)}"${p.value === 'Media' ? ' selected' : ''}>${escapeHtml(p.value)}</option>`).join('')}
           </select>
@@ -2020,22 +2027,25 @@ export class QaWorkspace extends HTMLElement {
         <div class="ws-obs-err hidden" data-ref="obsErr" role="alert"></div>
       </div>
       <div class="ws-row" slot="footer">
+        <qa-button variant="danger" size="sm" data-ref="obsDelete" title="Eliminar la prioridad y la observación QA del test" hidden>🗑️ Eliminar observación</qa-button>
         <qa-button variant="ghost" size="sm" data-modal-close>Cerrar</qa-button>
-        <qa-button variant="primary" size="sm" data-ref="obsSave" title="Guardar etiqueta y observación (Ctrl+Enter)">💾 Guardar etiqueta y observación</qa-button>
+        <qa-button variant="primary" size="sm" data-ref="obsSave" title="Guardar prioridad y observación (Ctrl+Enter)">💾 Guardar observación</qa-button>
       </div>
     `;
     root.append(split, obsModalEl);
     this._split = split;
 
     const qm = ref => obsModalEl.querySelector(`[data-ref="${ref}"]`);
-    this._obsTarget = qm('obsTarget');
-    this._obsList = qm('obsList');
     this._obsPriority = qm('obsPriority');
     this._obsComment = qm('obsComment');
     this._obsErr = qm('obsErr');
     this._obsSave = qm('obsSave');
+    this._obsDelete = qm('obsDelete');
+    this._tagsPanel = qm('tagsPanel');
+    this._adjustField = qm('adjustField');
+    this._adjustPanel = qm('adjustPanel');
     this._obsModal = createModal(obsModalEl, {
-      heading: '🗒 Etiqueta y observación QA',
+      heading: '🗒 Observación QA',
       initialFocus: '[data-ref="obsComment"]'
     });
 
@@ -2303,7 +2313,7 @@ export class QaWorkspace extends HTMLElement {
   /* ── Observaciones QA (botón junto al switch Ficha / Editor .md) ── */
 
   /** Actualiza la disponibilidad y la lista de observaciones QA del test activo (datos entregados desde src/). */
-  setObservationState({ visible = false, enabled = true, observations = [], testName = '', reason = '' } = {}) {
+  setObservationState({ visible = false, enabled = true, observations = [], tags = [], metricAdjust = null, testName = '', reason = '' } = {}) {
     this._obs = {
       visible: Boolean(visible),
       enabled: Boolean(enabled),
@@ -2311,6 +2321,30 @@ export class QaWorkspace extends HTMLElement {
         priority: String(o?.priority ?? ''),
         comment: String(o?.comment ?? '')
       })),
+      tags: (Array.isArray(tags) ? tags : []).filter(g => g?.id).map(g => ({
+        id: String(g.id),
+        estado: g.estado === 'on' || g.estado === 'off' ? g.estado : '',
+        motivo: String(g.motivo ?? ''),
+        definida: g.definida !== false
+      })),
+      adjust: metricAdjust
+        ? {
+            motivo: String(metricAdjust.motivo ?? ''),
+            metrics: (Array.isArray(metricAdjust.metrics) ? metricAdjust.metrics : []).filter(m => m?.id).map(m => ({
+              id: String(m.id),
+              label: String(m.label ?? m.id),
+              score: Number.isFinite(m.score) ? m.score : null
+            })),
+            items: (Array.isArray(metricAdjust.items) ? metricAdjust.items : []).filter(a => a?.id).map(a => ({
+              id: String(a.id),
+              estado: a.estado === 'off' ? 'off' : 'on',
+              metrica: String(a.metrica ?? ''),
+              modo: a.modo === 'res' ? 'res' : 'sum',
+              pct: Math.max(0, Math.min(100, Math.round(Number(a.pct) || 0))),
+              valida: a.valida !== false
+            }))
+          }
+        : null,
       testName: String(testName || ''),
       reason: String(reason || '')
     };
@@ -2318,6 +2352,13 @@ export class QaWorkspace extends HTMLElement {
     if (!this._obs.visible || !this._obs.enabled) this._obsModal.close('state');
     else if (this._obsModal.open) this._renderObservationModal();
     return this;
+  }
+
+  /** Abre el editor de la observación QA y las etiquetas del test activo (p. ej. desde el mapa de calor). */
+  openObservationEditor() {
+    if (!this._obs.visible || !this._obs.enabled) return false;
+    this._openObservationModal();
+    return true;
   }
 
   _syncObservationButton() {
@@ -2328,35 +2369,151 @@ export class QaWorkspace extends HTMLElement {
     this._obsBtn.textContent = n ? `🗒 Observación QA (${n})` : '🗒 Observación QA';
     this._obsBtn.disabled = !this._obs.enabled;
     this._obsBtn.title = this._obs.enabled
-      ? 'Asignar o revisar la etiqueta y la observación QA del test (se guardan en el .md)'
+      ? 'Asignar o revisar la prioridad, las etiquetas del sistema y la observación QA del test (se guardan en el .md)'
       : (this._obs.reason || 'Observaciones QA no disponibles');
   }
 
   _renderObservationModal() {
-    const { observations, testName } = this._obs;
+    const cur = this._obs.observations[0] || null;
+    const key = cur ? `${cur.priority}\u0000${cur.comment}` : '';
+    // El formulario muestra el estado guardado; solo se rellena al abrir o cuando ese estado cambia,
+    // para no pisar lo que se está escribiendo cuando otra acción (p. ej. una etiqueta) vuelve a pintar.
+    if (key !== this._obsFormKey) {
+      this._obsFormKey = key;
+      this._obsPriority.value = cur?.priority && QA_PRIORIDADES.some(p => p.value === cur.priority) ? cur.priority : 'Media';
+      this._obsComment.value = cur?.comment || '';
+    }
+    this._obsDelete.setVisible(Boolean(cur));
+    this._renderSystemTags();
+    this._renderMetricAdjust();
+  }
+
+  /**
+   * Ajustes de salud por métrica (etiqueta dinámica `<metrica>:sum_N` / `<metrica>:res_N`): una fila por ajuste,
+   * con el switch de estado y la métrica arriba, y debajo el porcentaje, el switch sum/res y el botón para quitarlo.
+   */
+  _renderMetricAdjust() {
+    const adj = this._obs.adjust;
+    this._adjustField.hidden = !adj;
+    if (!adj) { this._adjustPanel.innerHTML = ''; return; }
+    const theme = escapeHtml(this.theme);
+    const opciones = sel => adj.metrics.map(m =>
+      `<option value="${escapeHtml(m.id)}"${m.id === sel ? ' selected' : ''}>${escapeHtml(m.label)}${m.score != null ? ` (${m.score})` : ''}</option>`).join('');
+    const filas = adj.items.map((a, i) => {
+      const conocida = adj.metrics.some(m => m.id === a.metrica);
+      return `<div class="ws-tag-row ws-adj-row${a.valida ? '' : ' is-undefined'}" data-adj="${i}">
+        <div class="ws-adj-line">
+          <qa-switch class="ws-tag-switch" size="sm" theme="${theme}" data-adj-state value="${a.estado}" aria-label="Estado del ajuste ${escapeHtml(a.id)}">
+            <option value="none" title="Quitar el ajuste del .md">—</option>
+            <option value="on" title="Escrito: la herramienta lo aplica">${escapeHtml(a.id)}</option>
+            <option value="off" title="Negado: queda escrito pero no se aplica">!${escapeHtml(a.id)}</option>
+          </qa-switch>
+          <select class="ws-adj-metric" data-adj-metric aria-label="Métrica del ajuste">
+            ${conocida ? '' : `<option value="${escapeHtml(a.metrica)}" selected>${escapeHtml(a.metrica)} (sin coincidencia)</option>`}
+            ${opciones(a.metrica)}
+          </select>
+        </div>
+        <div class="ws-adj-line">
+          <label class="ws-adj-pct"><input type="number" min="0" max="100" step="1" value="${a.pct}" data-adj-pct aria-label="Porcentaje del ajuste"> %</label>
+          <qa-switch size="sm" theme="${theme}" data-adj-mode value="${a.modo}" aria-label="Sentido del ajuste">
+            <option value="sum" title="Sube la salud un N % de lo que le falta para 100 (métrica penalizada injustamente)">sum</option>
+            <option value="res" title="Baja la salud un N % de lo que tiene (métrica favorecida injustamente)">res</option>
+          </qa-switch>
+          <qa-button size="sm" variant="ghost" data-adj-del title="Quitar este ajuste del .md">🗑️</qa-button>
+        </div>
+      </div>`;
+    }).join('');
+    this._adjustPanel.innerHTML = `${filas || '<div class="ws-obs-empty">Sin ajustes de salud en este caso.</div>'}
+      ${adj.motivo ? `<span class="ws-tag-desc">${escapeHtml(adj.motivo)}</span>` : ''}
+      <div><qa-button size="sm" data-adj-add${adj.metrics.length ? '' : ' disabled'} title="Agregar un ajuste de salud (empieza en sum_0, sin efecto)">➕ Agregar ajuste</qa-button></div>`;
+  }
+
+  /** Id de etiqueta de un ajuste según los controles de su fila. */
+  _adjustIdFromRow(row) {
+    const metrica = String(row.querySelector('[data-adj-metric]')?.value || '').trim().toLowerCase();
+    const modo = row.querySelector('[data-adj-mode]')?.value === 'res' ? 'res' : 'sum';
+    const pct = Math.max(0, Math.min(100, Math.round(Number(row.querySelector('[data-adj-pct]')?.value) || 0)));
+    return metrica ? `${metrica}:${modo}_${pct}` : '';
+  }
+
+  async _emitMetricAdjust(payload, failMsg) {
+    let res = false;
+    try {
+      res = await this._hooks.onMetricAdjustChange?.(payload);
+    } catch (_) {
+      res = false;
+    }
+    if (res === false) {
+      this._obsErr.textContent = failMsg;
+      this._obsErr.classList.remove('hidden');
+    }
+    // Si el .md cambió, la app ya envió el estado nuevo; si no, esto vuelve a habilitar la fila
+    this._renderMetricAdjust();
+  }
+
+  _onMetricAdjustEdit(row, { estado: estadoForzado = null } = {}) {
+    const i = Number(row?.dataset?.adj);
+    const item = this._obs.adjust?.items?.[i];
+    if (!item) return;
+    const sw = row.querySelector('[data-adj-state]');
+    const valor = estadoForzado ?? sw?.value;
+    const estado = valor === 'on' || valor === 'off' ? valor : '';
+    const next = estado ? this._adjustIdFromRow(row) : '';
+    if (next === item.id && estado === item.estado) return;
+    row.querySelectorAll('qa-switch, select, input, qa-button').forEach(el => { el.disabled = true; });
+    this._emitMetricAdjust({ prev: item.id, next, estado }, `No se pudo guardar el ajuste ${next || item.id} en el .md.`);
+  }
+
+  _onMetricAdjustAdd() {
+    const adj = this._obs.adjust;
+    if (!adj?.metrics.length) return;
+    // Por defecto, la métrica con menos salud que todavía no tiene ajuste; sum_0 no cambia nada hasta editarlo
+    const usadas = new Set(adj.items.map(a => a.metrica));
+    const candidatas = adj.metrics.filter(m => !usadas.has(m.id));
+    const base = (candidatas.length ? candidatas : adj.metrics)
+      .slice().sort((a, b) => (a.score ?? 101) - (b.score ?? 101))[0];
+    this._emitMetricAdjust({ prev: '', next: `${base.id}:sum_0`, estado: 'on' }, 'No se pudo agregar el ajuste en el .md.');
+  }
+
+  /** Etiquetas del sistema, siempre visibles: un switch por etiqueta (sin escribir, escrita o negada `!id`) y su descripción. */
+  _renderSystemTags() {
+    const { tags } = this._obs;
     const theme = this.theme;
-    this._obsTarget.textContent = testName ? `Test: ${testName}` : '';
-    this._obsList.innerHTML = observations.length
-      ? observations.map((o, i) => {
-          const info = prioridadQaInfo(o.priority);
-          return `<div class="ws-obs-item">
-            <div class="ws-obs-item-hd">
-              ${renderBadge({ label: info.value, tone: info.tone, size: 'sm', pill: true, bordered: true, theme })}
-              ${renderButton({ label: '🗑️', variant: 'danger', size: 'xs', theme, title: 'Eliminar esta observación', dataset: { obsDel: i } })}
-            </div>
-            <div class="ws-obs-item-body">${escapeHtml(o.comment)}</div>
-          </div>`;
-        }).join('')
-      : '<div class="ws-obs-empty">Este test aún no tiene observaciones QA.</div>';
+    this._tagsPanel.innerHTML = tags.length
+      ? tags.map(g => `<div class="ws-tag-row${g.definida ? '' : ' is-undefined'}">
+          <qa-switch class="ws-tag-switch" size="sm" theme="${escapeHtml(theme)}" data-tag="${escapeHtml(g.id)}" value="${g.estado || 'none'}" aria-label="Estado de la etiqueta ${escapeHtml(g.id)}">
+            <option value="none" title="Sin escribir: la herramienta la verifica sola si sabe hacerlo">—</option>
+            <option value="on" title="Escrita: la herramienta la aplica">${escapeHtml(g.id)}</option>
+            <option value="off" title="Negada: la herramienta no la verifica ni la aplica">!${escapeHtml(g.id)}</option>
+          </qa-switch>
+          ${g.motivo ? `<span class="ws-tag-desc">${escapeHtml(g.motivo)}</span>` : ''}
+        </div>`).join('')
+      : '<div class="ws-obs-empty">No hay etiquetas del sistema definidas en config.json.</div>';
+  }
+
+  async _onSystemTagChange(sw, value, prev) {
+    const id = sw?.dataset?.tag;
+    if (!id) return;
+    const estado = value === 'on' || value === 'off' ? value : '';
+    sw.disabled = true;
+    let res = false;
+    try {
+      res = await this._hooks.onSystemTagChange?.({ id, estado });
+    } finally {
+      if (sw.isConnected) sw.disabled = false;
+    }
+    if (res === false) {
+      if (sw.isConnected) sw.setValue(prev, { silent: true });
+      this._obsErr.textContent = `No se pudo guardar la etiqueta ${id} en el .md.`;
+      this._obsErr.classList.remove('hidden');
+    }
   }
 
   _openObservationModal() {
     if (!this._obs.enabled) return;
     this._obsErr.classList.add('hidden');
+    this._obsFormKey = null;
     this._renderObservationModal();
-    const cur = this._obs.observations[0];
-    if (cur?.priority) this._obsPriority.value = cur.priority;
-    this._obsComment.value = cur?.comment || '';
     this._obsModal.show({ focus: this._obsComment });
   }
 
@@ -2372,7 +2529,7 @@ export class QaWorkspace extends HTMLElement {
     try {
       const res = await this._hooks.onObservationAdd?.({ priority: this._obsPriority.value, comment });
       if (res === false) {
-        this._obsErr.textContent = 'No se pudo guardar la etiqueta y la observación en el .md.';
+        this._obsErr.textContent = 'No se pudo guardar la prioridad y la observación en el .md.';
         this._obsErr.classList.remove('hidden');
         return;
       }
@@ -2384,6 +2541,28 @@ export class QaWorkspace extends HTMLElement {
 
   _bindObservationEvents() {
     this._obsBtn.addEventListener('click', () => this._openObservationModal());
+    this._tagsPanel.addEventListener('change', e => {
+      const sw = e.target.closest?.('qa-switch[data-tag]');
+      if (!sw) return;
+      e.stopPropagation();
+      this._onSystemTagChange(sw, e.detail?.value, e.detail?.prev);
+    });
+    this._adjustPanel.addEventListener('change', e => {
+      const row = e.target.closest?.('[data-adj]');
+      if (!row) return;
+      e.stopPropagation();
+      this._obsErr.classList.add('hidden');
+      this._onMetricAdjustEdit(row);
+    });
+    this._adjustPanel.addEventListener('click', e => {
+      const add = e.target.closest?.('[data-adj-add]');
+      if (add && !add.disabled) { this._obsErr.classList.add('hidden'); this._onMetricAdjustAdd(); return; }
+      const del = e.target.closest?.('[data-adj-del]');
+      if (del && !del.disabled) {
+        this._obsErr.classList.add('hidden');
+        this._onMetricAdjustEdit(del.closest('[data-adj]'), { estado: 'none' });
+      }
+    });
     this._obsSave.addEventListener('click', () => this._submitObservation());
     this._obsComment.addEventListener('input', () => this._obsErr.classList.add('hidden'));
     this._obsComment.addEventListener('keydown', e => {
@@ -2392,14 +2571,13 @@ export class QaWorkspace extends HTMLElement {
         this._submitObservation();
       }
     });
-    this._obsList.addEventListener('click', async e => {
-      const btn = e.target.closest('[data-obs-del]');
-      if (!btn || btn.disabled) return;
-      btn.disabled = true;
+    this._obsDelete.addEventListener('click', async () => {
+      if (this._obsDelete.disabled || !this._obs.observations.length) return;
+      this._obsDelete.disabled = true;
       try {
-        await this._hooks.onObservationDelete?.({ index: Number(btn.dataset.obsDel) });
+        await this._hooks.onObservationDelete?.({ index: 0 });
       } finally {
-        if (btn.isConnected) btn.disabled = false;
+        this._obsDelete.disabled = false;
       }
     });
   }

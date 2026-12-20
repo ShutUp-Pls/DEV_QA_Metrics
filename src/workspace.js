@@ -69,7 +69,9 @@ export function initWorkspace(hooks = {}) {
     onNoteSave: hooks.onNoteSave || null,
     onNoteToggle: hooks.onNoteToggle || null,
     onObservationAdd: hooks.onObservationAdd || null,
-    onObservationDelete: hooks.onObservationDelete || null
+    onObservationDelete: hooks.onObservationDelete || null,
+    onSystemTagChange: hooks.onSystemTagChange || null,
+    onMetricAdjustChange: hooks.onMetricAdjustChange || null
   });
   return workspaceCtrl;
 }
@@ -139,6 +141,11 @@ export function renderMdEditorForCurrentTest({
 
 export async function reloadCleanEditorFiles() {
   await workspaceCtrl?.reloadCleanFiles();
+}
+
+/** Abre el editor de la observación QA del test activo. */
+export function openObservationEditor() {
+  return Boolean(workspaceCtrl?.openObservationEditor());
 }
 
 export async function collectTestsCode(tests = []) {

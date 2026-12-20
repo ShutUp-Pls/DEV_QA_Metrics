@@ -1230,6 +1230,7 @@ export class QaProjectRoute extends HTMLElement {
     this._mdFiles = [];
     this._pyFiles = [];
     this._stories = [];
+    this._storyHealth = {};     // key → salud global (runner:storyHealth->projectRoute)
     this._activeStoryKey = '';
     this._storyOverrides = new Map();
     this._commits = [];
@@ -2253,13 +2254,37 @@ export class QaProjectRoute extends HTMLElement {
     ];
   }
 
+  /**
+   * Salud global de cada historia (key → 0-100, o null si no tiene tests evaluables),
+   * que calcula la consola pytest y llega por la interacción `runner:storyHealth->projectRoute`.
+   */
+  setStoryHealth(map = {}) {
+    this._storyHealth = map && typeof map === 'object' ? map : {};
+    this._syncStorySelector();
+  }
+
+  /** Puntos de salud de una historia para su opción del selector (<qa-score>). */
+  _storyHealthScore(key) {
+    const health = this._storyHealth?.[key];
+    if (health === undefined) {
+      return { value: null, label: '…', title: 'Calculando la salud global de la historia...' };
+    }
+    return {
+      value: health,
+      title: health == null
+        ? 'Salud global: sin tests evaluables'
+        : `Salud global de la historia: ${health}/100 (sin tests omitidos ni excluidos por etiqueta)`
+    };
+  }
+
   _syncStorySelector() {
     if (!this._storySelector) return;
     const options = this._stories.map(s => ({
       value: s.key,
       label: s.label,
       title: s.label,
-      deletable: this.getStoryDeletableFiles(s).toDelete.length > 0
+      deletable: this.getStoryDeletableFiles(s).toDelete.length > 0,
+      score: this._storyHealthScore(s.key)
     }));
     this._storySelector.setState({
       options,

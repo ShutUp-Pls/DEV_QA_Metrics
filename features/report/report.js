@@ -173,11 +173,11 @@ function scopeReport(R, indices = null, mode = 'all') {
   const tests = validIdx.map(i => R.tests[i]);
   if (!tests.length) return null;
 
-  const evaluados = tests.filter(t => !t.skipping && !t.unexecuted);
+  const evaluados = tests.filter(t => !t.skipping && !t.unexecuted && !t.excluded);
   const global = evaluados.length
     ? Math.round(evaluados.reduce((s, t) => s + t.score, 0) / evaluados.length)
     : 0;
-  const dupTests = tests.filter(t => !t.unexecuted && t.dup > (t.metrics[DUP]?.ok ?? CFG.DUP_OK)).length;
+  const dupTests = tests.filter(t => !t.unexecuted && !t.excluded && t.dup > (t.metrics[DUP]?.ok ?? CFG.DUP_OK)).length;
   const perCommit = R.commits.map((_, i) => ({ n: tests.filter(t => t.xs.includes(i)).length }));
 
   const effMode = tests.length === 1
@@ -205,11 +205,11 @@ function scopeReport(R, indices = null, mode = 'all') {
 /** Datos agregados que consumen los informes (PDF y Markdown). */
 function buildReportSummary(R) {
   const peores = [];
-  R.tests.filter(t => !t.skipping && !t.unexecuted).forEach(t =>
+  R.tests.filter(t => !t.skipping && !t.unexecuted && !t.excluded).forEach(t =>
     R.cols.filter(c => !ABSOLUTE.has(c) && !t.metrics[c].ignored).forEach(c => peores.push({ t, c, m: t.metrics[c] }))
   );
   peores.sort((a, b) => a.m.score - b.m.score);
-  const dups = R.tests.filter(t => !t.unexecuted && t.dup > 0).sort((a, b) => b.dup - a.dup);
+  const dups = R.tests.filter(t => !t.unexecuted && !t.excluded && t.dup > 0).sort((a, b) => b.dup - a.dup);
   return { peores, dups };
 }
 
@@ -265,6 +265,9 @@ const targetKindLbl = m =>
 
 /** Aplica a la celda del PDF el color indicado en su propiedad `fill` ([r, g, b]). */
 const colorCell = d => { const c = d.cell.raw?.fill; if (c) d.cell.styles.fillColor = c; };
+
+/** Relleno del nombre del test en el mapa de calor del PDF según el resaltado de su fila (etiquetas con `resalta_fila`). */
+const FILL_RESALTADO = Object.freeze({ amarillo: [254, 243, 199], gris: [229, 231, 235] });
 
 /** Matriz 2x2 del diseño del caso: preparación y limpieza arriba, acción y resultado abajo. */
 const DOC_GRID = Object.freeze([
@@ -515,6 +518,7 @@ function infoRows(R, story, testsTxt) {
     ['Último commit', R.last?.hash ? String(R.last.hash).slice(0, 7) : '-'],
     ['Criterios de aceptación', String((story?.acs || []).length)],
     ['Fecha del último commit', R.last?.fecha ? String(R.last.fecha).slice(0, 19) : '-'],
+    ['Ejecución de sus tests', R.last?.fechaEjecucion ? String(R.last.fechaEjecucion).slice(0, 19) : '-'],
     ['Tests incluidos', testsTxt],
     ['Commits analizados', String(R.commits.length)],
     ['Referencia de puntuación', refLbl(R.refMode)],
@@ -547,8 +551,9 @@ function generalIntroRows(R, withTotal = true) {
   return [
     ['Salud global', { content: R.globalEvaluable ? `${R.global}/100` : '-', fill: colorSalud(R.globalEvaluable ? R.global : null) }],
     ...(withTotal ? [['Tests totales', String(R.tests.length)]] : []),
-    ['Omitidos', cntOf(t => t.skipping && !t.unexecuted)],
-    ['Sin ejecuciones', cntOf(t => t.unexecuted)]
+    ['Omitidos', cntOf(t => t.skipping && !t.unexecuted && !t.excluded)],
+    ['Excluidos por etiqueta', cntOf(t => t.excluded)],
+    ['Sin ejecuciones', cntOf(t => t.unexecuted && !t.excluded)]
   ];
 }
 
@@ -566,7 +571,7 @@ function testIntroRows(R, t, story, dData) {
   const lastC = t.xs.length ? R.commits[t.xs.at(-1)] : null;
   const firstOk = t.ok.indexOf(true);
   const firstPassC = firstOk >= 0 ? R.commits[t.xs[firstOk]] : null;
-  const evaluable = !t.skipping && !t.unexecuted;
+  const evaluable = !t.skipping && !t.unexecuted && !t.excluded;
   const acTxt = ac ? `${ac.label || `AC${acNum}`}${acName ? ': ' + acName : ''}` : (acNum ? `AC${acNum}` : '-');
   return [
     ['Salud', { content: evaluable ? `${t.score}/100` : '-', fill: colorTest(t) }],
@@ -836,14 +841,14 @@ async function buildPdf(R, {
         startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 7, halign: 'center', cellPadding: 1.6 }, headStyles: { fillColor: [55, 65, 81] }, columnStyles: { 0: { halign: 'left', cellWidth: 48 } },
         head: [tableTitle('Mapa de calor: salud por test y métrica', R.cols.length + 2), ['Test', 'Salud', ...R.cols.map(label)]],
         body: R.tests.map(t => [
-          { content: t.name.replace(/^test_/, '') },
-          { content: (t.skipping || t.unexecuted) ? '-' : t.score, fill: colorTest(t) },
+          { content: t.name.replace(/^test_/, ''), fill: FILL_RESALTADO[t.resaltada] || null },
+          { content: (t.skipping || t.unexecuted || t.excluded) ? '-' : t.score, fill: colorTest(t) },
           ...R.cols.map(c => {
             const m = t.metrics[c];
             return { content: metricaOculta(t, m) ? '-' : (m.abs ? fmt(m.v) : m.score), fill: colorMetrica(t, m) };
           })
         ]),
-        didParseCell: d => { if (d.section === 'body' && d.column.index > 0) colorCell(d); }
+        didParseCell: d => { if (d.section === 'body') colorCell(d); }
       });
       y = td.lastAutoTable.finalY + 8;
     }
@@ -1149,7 +1154,8 @@ async function buildMarkdown(R, {
       ['Test', 'Salud', ...R.cols.map(label)],
       R.tests.map(t => [
         t.name.replace(/^test_/, ''),
-        (t.skipping || t.unexecuted) ? '—' : t.score,
+        // Sin colores en Markdown: el excluido por etiqueta muestra su texto corto (S/IMPL, P/FP)
+        t.excluded ? (t.excludedShort || '—') : (t.skipping || t.unexecuted) ? '—' : t.score,
         ...R.cols.map(c => {
           const m = t.metrics[c];
           return metricaOculta(t, m) ? '—' : (m.abs ? fmt(m.v) : m.score);
