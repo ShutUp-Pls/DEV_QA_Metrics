@@ -1,15 +1,4 @@
 // components/common.js — NEXO COMÚN de components/ (0 imports).
-//
-// Coordina a todos los componentes de la carpeta entregando:
-//   1 · Utilidades DOM/texto compartidas ($, escapeHtml, resolveHostElement)
-//   2 · Gestión de estilos y temas (createStyleManager, getThemeAttr, setThemeAttr, setElementVisible, applyStyleAttr, syncStyleAttrs, applyColorMap)
-//   3 · Servicios globales de interfaz (showToast, descargarBlob, copiarAlPortapapeles)
-
-export const THEMES_CSS_URL = new URL('./themes.css', import.meta.url).href;
-
-/* ══════════════════════════════════════════════════════════════════════
- * 1 · Utilidades compartidas entre componentes
- * ══════════════════════════════════════════════════════════════════════ */
 
 export const $ = id => document.getElementById(id);
 
@@ -17,22 +6,14 @@ export const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, m => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 }[m]));
 
-/**
- * Resuelve o monta un Custom Element en una fábrica `create*(target, cfg)`.
- *  - Si `target` ya es el elemento `tagName` (o su ID), lo reutiliza.
- *  - Si `target` es otro contenedor, monta el elemento dentro.
- *  - Si `target` es null/undefined, crea un elemento desacoplado listo para insertar.
- */
 export function resolveHostElement(target, tagName) {
   const host = typeof target === 'string' ? $(target) : target;
   if (typeof target === 'string' && !host) {
     return { host: null, el: null, mountedInside: false, notFound: true };
   }
-
   if (host && host.tagName === tagName.toUpperCase()) {
     return { host, el: host, mountedInside: false, notFound: false };
   }
-
   const el = document.createElement(tagName);
   let mountedInside = false;
   if (host) {
@@ -43,23 +24,40 @@ export function resolveHostElement(target, tagName) {
   return { host, el, mountedInside, notFound: false };
 }
 
-/* ══════════════════════════════════════════════════════════════════════
- * 2 · Gestor de estilos por tema y mapeo de tokens CSS
- * ══════════════════════════════════════════════════════════════════════ */
+/**
+ * Hidrata o monta un Custom Element, enlaza sus listeners y adjunta `el.destroy()`.
+ * Limpia automáticamente listeners previos si el mismo `host` se re-hidrata.
+ */
+export function setupFactory(target, tagName, events = {}, registry = null) {
+  const existingHost = typeof target === 'string' ? $(target) : target;
+  if (existingHost && registry) registry.get(existingHost)?.();
 
-/** Normaliza el nombre del tema (`''` o `'default'` → `'default'`). */
-export function normalizeTheme(raw) {
-  const val = String(raw ?? '').trim();
-  return val || 'default';
+  const { host, el, mountedInside, notFound } = resolveHostElement(target, tagName);
+  if (notFound) return null;
+
+  const bound = Object.entries(events).filter(([, fn]) => typeof fn === 'function');
+  for (const [ev, fn] of bound) el.addEventListener(ev, fn);
+
+  const cleanup = () => {
+    if (mountedInside) el._onDestroy?.();
+    for (const [ev, fn] of bound) el.removeEventListener(ev, fn);
+    if (mountedInside) el.remove();
+    if (host && registry?.get(host) === cleanup) registry.delete(host);
+  };
+  if (host && registry) registry.set(host, cleanup);
+
+  el.destroy = () => {
+    if (!mountedInside) el._onDestroy?.();
+    cleanup();
+  };
+  return el;
 }
 
-export function getThemeAttr(el, fallback = 'default') {
-  return el.getAttribute('theme') || fallback;
-}
+export const normalizeTheme = raw => String(raw ?? '').trim() || 'default';
+export const getThemeAttr = (el, fallback = 'default') => el.getAttribute('theme') || fallback;
 
 export function setThemeAttr(el, val) {
-  if (val && val !== 'default') el.setAttribute('theme', val);
-  else if (val === 'default') el.setAttribute('theme', 'default');
+  if (val) el.setAttribute('theme', val);
   else el.removeAttribute('theme');
 }
 
@@ -68,22 +66,40 @@ export function setElementVisible(el, visible) {
   el.classList.toggle('hidden', !visible);
 }
 
-/**
- * Inyecta el CSS placeholder del componente dentro de su Shadow DOM y,
- * cuando `theme !== 'default'`, añade `components/themes.css` detrás para
- * aplicar el tema unificado correspondiente.
- */
-export function createStyleManager(shadowRoot, defaultCssUrl, { onLoad = null } = {}) {
-  let themeLink = null;
+const styleCache = new Map();
+const supportsAdoptedSheets = typeof CSSStyleSheet !== 'undefined' && 'adoptedStyleSheets' in Document.prototype;
+
+export function createStyleManager(shadowRoot, componentCssUrl, { onLoad = null } = {}) {
   let currentTheme = 'default';
 
-  const baseLink = document.createElement('link');
-  baseLink.rel = 'stylesheet';
-  baseLink.href = defaultCssUrl;
-  if (typeof onLoad === 'function') {
-    baseLink.addEventListener('load', () => onLoad(currentTheme));
+  const cached = styleCache.get(componentCssUrl);
+  if (supportsAdoptedSheets && cached instanceof CSSStyleSheet) {
+    shadowRoot.adoptedStyleSheets = [cached, ...shadowRoot.adoptedStyleSheets];
+    if (typeof onLoad === 'function') queueMicrotask(() => onLoad(currentTheme));
+  } else {
+    const baseLink = document.createElement('link');
+    baseLink.rel = 'stylesheet';
+    baseLink.href = componentCssUrl;
+    if (typeof onLoad === 'function') {
+      baseLink.addEventListener('load', () => onLoad(currentTheme));
+    }
+    shadowRoot.prepend(baseLink);
+
+    if (supportsAdoptedSheets && !cached) {
+      const p = fetch(componentCssUrl)
+        .then(r => (r.ok ? r.text() : Promise.reject()))
+        .then(css => {
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync(css);
+          styleCache.set(componentCssUrl, sheet);
+          return sheet;
+        })
+        .catch(() => {
+          styleCache.delete(componentCssUrl);
+        });
+      styleCache.set(componentCssUrl, p);
+    }
   }
-  shadowRoot.prepend(baseLink);
 
   return {
     getTheme: () => currentTheme,
@@ -91,67 +107,13 @@ export function createStyleManager(shadowRoot, defaultCssUrl, { onLoad = null } 
       const next = normalizeTheme(rawTheme);
       const prev = currentTheme;
       currentTheme = next;
-
-      if (next === 'default') {
-        if (themeLink) {
-          themeLink.remove();
-          themeLink = null;
-        }
-        if (prev !== 'default' && typeof onLoad === 'function') {
-          onLoad(currentTheme);
-        }
-        return;
-      }
-
-      if (!themeLink) {
-        themeLink = document.createElement('link');
-        themeLink.rel = 'stylesheet';
-        themeLink.href = THEMES_CSS_URL;
-        if (typeof onLoad === 'function') {
-          themeLink.addEventListener('load', () => onLoad(currentTheme));
-        }
-        baseLink.after(themeLink);
-      } else if (prev !== next && typeof onLoad === 'function') {
-        onLoad(currentTheme);
-      }
+      if (prev !== next && typeof onLoad === 'function') onLoad(currentTheme);
     }
   };
 }
 
-/** Aplica un atributo HTML mapeado a una custom property CSS en el host. */
-export function applyStyleAttr(el, attrMap, attr, val) {
-  const cssVar = attrMap[attr];
-  if (!cssVar) return;
-  if (val == null || val === '') el.style.removeProperty(cssVar);
-  else el.style.setProperty(cssVar, String(val));
-}
-
-/** Sincroniza todos los atributos de estilo declarados en un host al conectarse. */
-export function syncStyleAttrs(el, attrMap) {
-  for (const attr of Object.keys(attrMap)) {
-    if (el.hasAttribute(attr)) {
-      applyStyleAttr(el, attrMap, attr, el.getAttribute(attr));
-    }
-  }
-}
-
-/** Aplica un diccionario de colores/tokens (`setColors()`) a un host. */
-export function applyColorMap(el, propMap, colors = {}) {
-  for (const [k, v] of Object.entries(colors || {})) {
-    const cssVar = k.startsWith('--') ? k : propMap[k];
-    if (!cssVar) continue;
-    if (v == null || v === '') el.style.removeProperty(cssVar);
-    else el.style.setProperty(cssVar, String(v));
-  }
-}
-
-/* ══════════════════════════════════════════════════════════════════════
- * 3 · Servicios globales de interfaz
- * ══════════════════════════════════════════════════════════════════════ */
-
 let toastTimer = null;
 
-/** Aviso efímero en la esquina inferior. `kind`: 'ok' | 'warn' | 'err'. */
 export function showToast(msg, kind = 'ok') {
   const el = $('toast');
   if (!el) return;
@@ -161,7 +123,6 @@ export function showToast(msg, kind = 'ok') {
   toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
 }
 
-/** Descarga un blob con el nombre indicado. */
 export function descargarBlob(blob, nombre) {
   const url = URL.createObjectURL(blob);
   const a = Object.assign(document.createElement('a'), { href: url, download: nombre });
@@ -171,7 +132,6 @@ export function descargarBlob(blob, nombre) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** Copia texto al portapapeles (con respaldo para navegadores sin API asíncrona). */
 export async function copiarAlPortapapeles(texto, mensaje = 'Copiado al portapapeles') {
   const s = texto == null ? '' : String(texto);
   if (!s) return showToast('Nada que copiar', 'warn');
@@ -192,3 +152,73 @@ export async function copiarAlPortapapeles(texto, mensaje = 'Copiado al portapap
     showToast('No se pudo copiar al portapapeles', 'err');
   }
 }
+
+/* ══════════════════════════════════════════════════════════════════════
+ * Utilidades puras genéricas (matemática, formato, cadenas y color CSS)
+ * ══════════════════════════════════════════════════════════════════════ */
+
+export const median = a => {
+  if (!a?.length) return 0;
+  const s = [...a].sort((x, y) => x - y);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+
+export const mean = a => (a?.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
+export const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+export const approxEq = (a, b) => a != null && b != null && Math.abs(a - b) <= Math.max(1e-9, Math.abs(b) * 1e-6);
+export const rgb = c => `rgb(${(c || [229, 231, 235]).join(',')})`;
+
+const SCORE_PALETTES = Object.freeze({
+  soft: Object.freeze({
+    empty: [229, 231, 235],
+    min: [252, 165, 165],
+    low: [254, 202, 202],
+    mid: [254, 240, 138],
+    high: [187, 247, 208],
+    max: [134, 239, 172]
+  }),
+  solid: Object.freeze({
+    empty: [156, 163, 175],
+    min: [185, 28, 28],
+    low: [239, 68, 68],
+    mid: [234, 179, 8],
+    high: [34, 197, 94],
+    max: [22, 163, 74]
+  })
+});
+
+/**
+ * Color [r, g, b] de un valor dentro de [min, max]: color especial exactamente en `max` y en `min`,
+ * y entre ambos un degradado continuo de rojo a verde pasando por amarillo en el punto medio.
+ * Sin valor numérico devuelve un gris neutro.
+ */
+export function scoreColor(value, { min = 0, max = 100, solid = false } = {}) {
+  const pal = solid ? SCORE_PALETTES.solid : SCORE_PALETTES.soft;
+  const n = value == null || (typeof value === 'string' && value.trim() === '') ? NaN : Number(value);
+  if (!Number.isFinite(n) || !(max > min)) return [...pal.empty];
+  if (n >= max) return [...pal.max];
+  if (n <= min) return [...pal.min];
+  const span = max - min;
+  const lo = span > 2 ? min + 1 : min;
+  const hi = span > 2 ? max - 1 : max;
+  const f = clamp((n - lo) / (hi - lo), 0, 1);
+  const [a, b, t] = f <= 0.5 ? [pal.low, pal.mid, f * 2] : [pal.mid, pal.high, (f - 0.5) * 2];
+  return a.map((c, i) => Math.round(c + (b[i] - c) * t));
+}
+
+/** Color de texto legible (oscuro o blanco) sobre un fondo [r, g, b]. */
+export function readableTextColor(c) {
+  const [r, g, b] = Array.isArray(c) ? c : [229, 231, 235];
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.55 ? '#111827' : '#ffffff';
+}
+export const escapeRegExp = s => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export const fmt = v => (
+  v == null || !Number.isFinite(v)
+    ? '-'
+    : v === 0
+      ? '0'
+      : Math.abs(v) < 0.0001
+        ? v.toExponential(1)
+        : String(Number(v.toPrecision(3)))
+);

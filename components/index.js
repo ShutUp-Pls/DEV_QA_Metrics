@@ -1,29 +1,45 @@
-// components/index.js — ÚNICO punto de salida de components/ hacia src/.
-//
-// Re-exporta los servicios comunes, todos los componentes (por niveles internos)
-// y conecta el módulo autónomo runner/console.js con los servicios de common.js.
+// components/index.js — ÚNICO punto de salida de components/ hacia features/ y src/.
 
-import {
+export {
+  $,
+  escapeHtml,
+  resolveHostElement,
+  setupFactory,
+  normalizeTheme,
+  getThemeAttr,
+  setThemeAttr,
+  setElementVisible,
+  createStyleManager,
   showToast,
   copiarAlPortapapeles,
-  descargarBlob
+  descargarBlob,
+  median,
+  mean,
+  clamp,
+  approxEq,
+  rgb,
+  escapeRegExp,
+  fmt,
+  scoreColor,
+  readableTextColor
 } from './common.js';
-import {
-  createButton,
-  renderButton
-} from './button/button.js';
-import {
-  createSegmentedSwitch
-} from './switch/switch.js';
-import {
+export { renderButton } from './button/button.js';
+export { createSegmentedSwitch } from './switch/switch.js';
+export { renderBadge } from './badge/badge.js';
+export { renderScore } from './score/score.js';
+export { createTabs } from './tabs/tabs.js';
+export { createSelector } from './selector/selector.js';
+export { createModal } from './modal/modal.js';
+export { createContextMenu } from './context-menu/context-menu.js';
+export { createChecklist } from './checklist/checklist.js';
+export {
   createTable,
   createSectionedTable,
   createGroupedColumnsTable
 } from './table/table.js';
-import {
-  createEditor
-} from './editor/editor.js';
-import {
+export { createEditor } from './editor/editor.js';
+export { createSheet } from './sheet/sheet.js';
+export {
   absoluteBands,
   evolutionBands,
   createChart,
@@ -32,40 +48,3 @@ import {
   createEditableLineChart,
   chartToPng
 } from './chart/chart.js';
-import {
-  initRunner as initRawRunner,
-  updateContext
-} from '../runner/console.js';
-
-/** Consola de pytest conectada con los servicios de interfaz de `components/common.js`. */
-export function initRunner(cfg = {}) {
-  return initRawRunner({
-    ...cfg,
-    ui: {
-      showToast,
-      copiarAlPortapapeles,
-      ...(cfg.ui || {})
-    }
-  });
-}
-
-export {
-  showToast,
-  copiarAlPortapapeles,
-  descargarBlob,
-  createButton,
-  renderButton,
-  createSegmentedSwitch,
-  createTable,
-  createSectionedTable,
-  createGroupedColumnsTable,
-  createEditor,
-  absoluteBands,
-  evolutionBands,
-  createChart,
-  createLineChart,
-  createBarChart,
-  createEditableLineChart,
-  chartToPng,
-  updateContext
-};

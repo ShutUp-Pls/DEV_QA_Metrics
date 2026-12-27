@@ -27,20 +27,6 @@ from urllib.parse import parse_qs, urlparse
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
-def _extract_script_default_repo(script_path):
-    if not script_path or not os.path.isfile(script_path):
-        return ""
-    try:
-        with open(script_path, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                m = re.match(r'^\s*REPO="\$\{REPO:-([^}]+)\}"', line)
-                if m:
-                    return m.group(1).strip()
-    except Exception:
-        pass
-    return ""
-
-
 def _strip_outer_quotes(raw):
     s = str(raw or "").strip()
     if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
@@ -48,7 +34,7 @@ def _strip_outer_quotes(raw):
     return s
 
 
-def resolve_dir_path(raw_path, default_repo="", script_path=""):
+def resolve_dir_path(raw_path):
     cleaned = _strip_outer_quotes(raw_path)
     if not cleaned:
         return ""
@@ -59,22 +45,180 @@ def resolve_dir_path(raw_path, default_repo="", script_path=""):
     candidates = [
         os.path.abspath(os.path.join(APP_DIR, expanded)),
         os.path.abspath(os.path.join(APP_DIR, "..", expanded)),
+        os.path.abspath(expanded),
     ]
-    if default_repo:
-        norm_def = os.path.abspath(os.path.expanduser(default_repo))
-        if os.path.basename(os.path.normpath(norm_def)) == expanded:
-            candidates.append(norm_def)
-    script_repo = _extract_script_default_repo(script_path)
-    if script_repo:
-        norm_sr = os.path.abspath(os.path.expanduser(script_repo))
-        if os.path.basename(os.path.normpath(norm_sr)) == expanded:
-            candidates.append(norm_sr)
-    candidates.append(os.path.abspath(expanded))
 
     for cand in candidates:
         if os.path.isdir(cand):
             return cand
     return candidates[-1]
+
+
+def _normalize_rel_path(raw):
+    s = _strip_outer_quotes(raw).replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s.lstrip("/")
+
+
+def read_git_commits(raw_path, branch=""):
+    """Obtiene rama y lista cronológica (--reverse --first-parent) de commits desde .git."""
+    resolved = resolve_dir_path(raw_path)
+    if not resolved or not os.path.isdir(resolved):
+        return {
+            "ok": False,
+            "isGitRepo": False,
+            "error": f"La carpeta no existe: {raw_path}",
+            "commits": [],
+            "branch": "",
+            "currentBranch": "",
+            "branches": [],
+        }
+
+    if not shutil.which("git"):
+        return {
+            "ok": True,
+            "isGitRepo": False,
+            "error": "git no está instalado.",
+            "commits": [],
+            "branch": "",
+            "currentBranch": "",
+            "branches": [],
+        }
+
+    try:
+        top_proc = subprocess.run(
+            ["git", "-C", resolved, "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+        if top_proc.returncode != 0:
+            return {
+                "ok": True,
+                "isGitRepo": False,
+                "repoRoot": "",
+                "branch": "",
+                "currentBranch": "",
+                "branches": [],
+                "commits": [],
+            }
+        repo_root = top_proc.stdout.strip()
+
+        cur_proc = subprocess.run(
+            ["git", "-C", repo_root, "symbolic-ref", "-q", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+        current_branch = cur_proc.stdout.strip() if cur_proc.returncode == 0 else ""
+
+        br_proc = subprocess.run(
+            ["git", "-C", repo_root, "for-each-ref", "--format=%(refname:short)", "refs/heads"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+        branches = [b.strip() for b in br_proc.stdout.splitlines() if b.strip()] if br_proc.returncode == 0 else []
+
+        req_branch = _strip_outer_quotes(branch)
+        candidates = []
+        if req_branch:
+            candidates.append(req_branch)
+        for preferred in ("main", "master"):
+            if preferred in branches:
+                candidates.append(preferred)
+        if current_branch:
+            candidates.append(current_branch)
+        candidates.extend(branches)
+        candidates.append("HEAD")
+
+        target_ref = ""
+        seen = set()
+        for cand in candidates:
+            if not cand or cand in seen:
+                continue
+            seen.add(cand)
+            chk = subprocess.run(
+                ["git", "-C", repo_root, "rev-parse", "--verify", "-q", f"{cand}^{{commit}}"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if chk.returncode == 0:
+                target_ref = cand
+                break
+
+        if not target_ref:
+            return {
+                "ok": True,
+                "isGitRepo": True,
+                "repoRoot": repo_root,
+                "branch": current_branch or req_branch,
+                "currentBranch": current_branch,
+                "branches": branches,
+                "commits": [],
+            }
+
+        log_proc = subprocess.run(
+            [
+                "git", "-C", repo_root, "log",
+                "--reverse", "--first-parent",
+                "--format=%H%x1f%cI%x1f%an%x1f%s",
+                target_ref,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        commits = []
+        if log_proc.returncode == 0:
+            for line in log_proc.stdout.splitlines():
+                if not line.strip():
+                    continue
+                parts = line.split("\x1f", 3)
+                if not parts[0].strip():
+                    continue
+                sha = parts[0].strip()
+                fecha_iso = parts[1].strip() if len(parts) > 1 else ""
+                autor = parts[2].strip() if len(parts) > 2 else ""
+                asunto = parts[3].strip() if len(parts) > 3 else ""
+                commits.append({
+                    "hash": sha,
+                    "shortHash": sha[:7],
+                    "fecha": fecha_iso[:19].replace("T", " ") if fecha_iso else "",
+                    "autor": autor,
+                    "asunto": asunto,
+                })
+
+        return {
+            "ok": True,
+            "isGitRepo": True,
+            "repoRoot": repo_root,
+            "branch": target_ref,
+            "currentBranch": current_branch,
+            "branches": branches,
+            "commits": commits,
+        }
+    except Exception as e:
+        return {
+            "ok": True,
+            "isGitRepo": False,
+            "error": str(e),
+            "repoRoot": "",
+            "branch": "",
+            "currentBranch": "",
+            "branches": [],
+            "commits": [],
+        }
 
 
 def pick_directory_native(initial_dir=""):
@@ -157,11 +301,12 @@ def pick_directory_native(initial_dir=""):
     return False, "", False
 
 
+PROGRESS_RE = re.compile(r"^>> Progreso: (\d+)/(\d+)\s*$")
+
+
 class RunnerManager:
-    def __init__(self, script_path, recover_script_path="", default_repo=""):
+    def __init__(self, script_path):
         self.script_path = script_path
-        self.recover_script_path = recover_script_path
-        self.default_repo = default_repo
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self.proc = None
@@ -170,6 +315,16 @@ class RunnerManager:
         self.command_str = ""
         self.logs = []
         self.exit_code = None
+        # Corridas anteriores recientes: run_id → {logs, exit_code, meta, command}, para que la
+        # consola termine de leer (o reproduzca) una corrida aunque la cola ya haya lanzado la siguiente.
+        self.history = {}
+        # Cola de corridas: al terminar una, se lanza la siguiente salvo que el usuario la detuviera.
+        self.current_meta = {}
+        self.progress = None   # {"done": n, "total": m} según ">> Progreso: n/m" del script
+        self.queue = []
+        self.queue_seq = 0
+        self.queue_paused = False
+        self.stop_requested = False
 
     def status(self):
         with self.lock:
@@ -179,82 +334,199 @@ class RunnerManager:
                 "runId": self.run_id,
                 "exitCode": self.exit_code,
                 "command": self.command_str,
+                "current": dict(self.current_meta) if self.running else None,
+                "progress": dict(self.progress) if self.running and self.progress else None,
+                "runs": self._recent_runs_locked(),
+                "queue": [self._queue_view(item) for item in self.queue],
+                "queuePaused": self.queue_paused,
                 "scriptFound": os.path.isfile(self.script_path),
                 "scriptPath": self.script_path,
-                "recoverScriptFound": bool(self.recover_script_path and os.path.isfile(self.recover_script_path)),
-                "recoverScriptPath": self.recover_script_path,
-                "defaultRepo": self.default_repo,
                 "logCount": len(self.logs),
             }
 
-    def start_recover(self, payload):
-        if not self.recover_script_path or not os.path.isfile(self.recover_script_path):
-            return False, f"No se encontró el script de recuperación en: {self.recover_script_path}"
-
-        argv = ["bash", self.recover_script_path]
-        env = os.environ.copy()
-        env["PYTHONUNBUFFERED"] = "1"
-
-        repo = str(payload.get("repo") or self.default_repo or "").strip()
-        branch = str(payload.get("branch") or "").strip()
-        if repo:
-            env["REPO"] = repo
-        if branch:
-            env["RAMA"] = branch
-        if payload.get("force"):
-            argv.append("--forzar")
-        if payload.get("restoreCsv"):
-            argv.append("--restaurar-csv")
-
+    def start(self, payload):
+        built = self._build_run(payload)
+        if not built[0]:
+            return built
+        _, argv, env = built
         with self.lock:
             if self.running:
                 return False, "Ya hay una ejecución en curso."
+            return self._launch_locked(argv, env, self._meta_of(payload), "No se pudo iniciar el proceso")
 
+    def enqueue(self, payload):
+        """Añade una corrida a la cola; si no hay nada en curso ni la cola está en pausa, la lanza."""
+        built = self._build_run(payload)
+        if not built[0]:
+            return built
+        _, argv, _env = built
+        with self.lock:
+            self.queue_seq += 1
+            item = {
+                "id": self.queue_seq,
+                "payload": payload,
+                "meta": self._meta_of(payload),
+                "command": " ".join(shlex.quote(a) for a in argv),
+            }
+            self.queue.append(item)
+            started = None
+            if not self.running and not self.queue_paused:
+                started = self._start_next_locked()
+            return True, {"queued": self._queue_view(item), "started": started}
+
+    def dequeue(self, item_id):
+        with self.lock:
+            before = len(self.queue)
+            self.queue = [i for i in self.queue if i["id"] != item_id]
+            if not self.queue:
+                self.queue_paused = False
+            return before != len(self.queue)
+
+    def clear_queue(self):
+        with self.lock:
+            n = len(self.queue)
+            self.queue = []
+            self.queue_paused = False
+            return n
+
+    def resume_queue(self):
+        """Quita la pausa de la cola y, si no hay nada en curso, lanza la siguiente corrida."""
+        with self.lock:
+            self.queue_paused = False
+            if self.running:
+                return True, {"started": None}
+            if not self.queue:
+                return False, "La cola está vacía."
+            started = self._start_next_locked()
+            if not started:
+                return False, "No se pudo iniciar ninguna corrida de la cola."
+            return True, {"started": started}
+
+    @staticmethod
+    def _meta_of(payload):
+        meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+        return {
+            "storyKey": str(meta.get("storyKey") or ""),
+            "label": str(meta.get("label") or ""),
+            "detail": str(meta.get("detail") or ""),
+        }
+
+    @staticmethod
+    def _queue_view(item):
+        return {"id": item["id"], "command": item["command"], **item["meta"]}
+
+    def _start_next_locked(self):
+        """Lanza la primera corrida válida de la cola (requiere el lock). Devuelve su info o None."""
+        while self.queue:
+            item = self.queue.pop(0)
+            built = self._build_run(item["payload"])
+            if built[0]:
+                ok, info = self._launch_locked(built[1], built[2], item["meta"], "No se pudo iniciar el proceso")
+                if ok:
+                    return info
+                err = info
+            else:
+                err = built[1]
+            # La corrida no pudo arrancar: queda registrada como fallida y se sigue con la próxima
+            self._archive_locked()
             self.run_id += 1
-            self.running = True
-            self.exit_code = None
-            self.logs = []
-            self.command_str = " ".join(shlex.quote(a) for a in argv)
+            self.logs = [f"[COLA] No se pudo iniciar «{item['meta'].get('label') or item['id']}»: {err}"]
+            self.exit_code = 1
+            self.current_meta = dict(item["meta"])
+            self.command_str = item["command"]
+        return None
 
-            try:
-                self.proc = subprocess.Popen(
-                    argv,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    bufsize=1,
-                    env=env,
-                    start_new_session=True,
-                )
-            except Exception as e:
-                self.running = False
-                self.proc = None
-                return False, f"No se pudo iniciar el proceso de recuperación: {e}"
+    def _archive_locked(self):
+        if self.run_id:
+            self.history[self.run_id] = {
+                "logs": self.logs,
+                "exit_code": self.exit_code,
+                "meta": dict(self.current_meta),
+                "command": self.command_str,
+            }
+            for old in sorted(self.history)[:-10]:
+                del self.history[old]
 
-            t = threading.Thread(target=self._reader_loop, args=(self.proc, self.run_id), daemon=True)
-            t.start()
+    def _recent_runs_locked(self):
+        runs = [
+            {"runId": rid, "running": False, "exitCode": h["exit_code"], "command": h["command"], "meta": h["meta"]}
+            for rid, h in sorted(self.history.items())
+        ]
+        if self.run_id:
+            runs.append({
+                "runId": self.run_id, "running": self.running, "exitCode": self.exit_code,
+                "command": self.command_str, "meta": dict(self.current_meta),
+            })
+        return runs
+
+    def _launch_locked(self, argv, env, meta, error_prefix):
+        """Lanza el proceso (requiere el lock y que no haya otro en curso)."""
+        self._archive_locked()
+        self.run_id += 1
+        self.running = True
+        self.stop_requested = False
+        self.exit_code = None
+        self.logs = []
+        self.progress = None
+        self.current_meta = dict(meta or {})
+        self.command_str = " ".join(shlex.quote(a) for a in argv)
+
+        try:
+            self.proc = subprocess.Popen(
+                argv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                env=env,
+                start_new_session=True,
+            )
+        except Exception as e:
+            self.running = False
+            self.proc = None
+            self.exit_code = 1
             self.cond.notify_all()
-            return True, {"runId": self.run_id, "command": self.command_str}
+            return False, f"{error_prefix}: {e}"
 
-    def start(self, payload):
+        t = threading.Thread(target=self._reader_loop, args=(self.proc, self.run_id), daemon=True)
+        t.start()
+        self.cond.notify_all()
+        return True, {"runId": self.run_id, "command": self.command_str}
+
+    def run_view(self, run_id):
+        """(logs, running, exit_code) de una corrida, aunque ya no sea la actual."""
+        if run_id == self.run_id:
+            return self.logs, self.running, self.exit_code
+        h = self.history.get(run_id) or {}
+        return h.get("logs", []), False, h.get("exit_code")
+
+    def _build_run(self, payload):
+        """Valida el payload y arma (True, argv, env) o (False, mensaje)."""
         if not os.path.isfile(self.script_path):
             return False, f"No se encontró el script en: {self.script_path}"
+
+        repo = str(payload.get("repo") or "").strip()
+        if not repo:
+            return False, "Falta la ruta del proyecto (repo). Conecta un proyecto primero."
+        if not os.path.isdir(repo):
+            return False, f"La ruta del proyecto no existe: {repo}"
 
         argv = ["bash", self.script_path]
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
+        env["REPO"] = repo
 
         us = str(payload.get("us") or "").strip()
-        csv_name = str(payload.get("csv") or "").strip()
+        csv_rel = _normalize_rel_path(payload.get("csv") or "")
+        py_rel = _normalize_rel_path(payload.get("py") or "")
         tests = str(payload.get("tests") or "").strip()
         commits = str(payload.get("commits") or "").strip()
         replace = bool(payload.get("replace", False))
         extra = str(payload.get("extra") or "").strip()
         strict_test = str(payload.get("strictTest") or "").strip()
 
-        repo = str(payload.get("repo") or self.default_repo or "").strip()
         branch = str(payload.get("branch") or "").strip()
         fuente = str(payload.get("fuente") or "").strip()
         venv = str(payload.get("venv") or "").strip()
@@ -262,14 +534,16 @@ class RunnerManager:
         timeout = payload.get("timeout")
 
         if strict_test:
-            if not csv_name:
+            if not csv_rel:
                 return False, "Modo detallado estricto requiere un CSV objetivo (--csv)."
             tests = strict_test
 
         if us:
             argv += ["--us", us]
-        if csv_name:
-            argv += ["--csv", os.path.basename(csv_name)]
+        if csv_rel:
+            argv += ["--csv", csv_rel]
+        if py_rel:
+            argv += ["--py", py_rel]
         if tests:
             argv += ["--test", tests]
         if strict_test:
@@ -280,8 +554,6 @@ class RunnerManager:
         if replace:
             argv.append("--reemplazar")
 
-        if repo:
-            env["REPO"] = repo
         if branch:
             env["RAMA"] = branch
         if fuente in ("worktree", "rama"):
@@ -302,37 +574,7 @@ class RunnerManager:
                 argv.append("--")
                 argv += extra_parts
 
-        with self.lock:
-            if self.running:
-                return False, "Ya hay una ejecución en curso."
-
-            self.run_id += 1
-            self.running = True
-            self.exit_code = None
-            self.logs = []
-            self.command_str = " ".join(shlex.quote(a) for a in argv)
-
-            try:
-                self.proc = subprocess.Popen(
-                    argv,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    bufsize=1,
-                    env=env,
-                    start_new_session=True,
-                )
-            except Exception as e:
-                self.running = False
-                self.proc = None
-                return False, f"No se pudo iniciar el proceso: {e}"
-
-            t = threading.Thread(target=self._reader_loop, args=(self.proc, self.run_id), daemon=True)
-            t.start()
-            self.cond.notify_all()
-            return True, {"runId": self.run_id, "command": self.command_str}
+        return True, argv, env
 
     def _reader_loop(self, proc, run_id):
         try:
@@ -341,7 +583,11 @@ class RunnerManager:
                 with self.lock:
                     if run_id != self.run_id:
                         break
-                    self.logs.append(line.rstrip("\r\n"))
+                    text = line.rstrip("\r\n")
+                    self.logs.append(text)
+                    m = PROGRESS_RE.match(text)
+                    if m:
+                        self.progress = {"done": int(m.group(1)), "total": int(m.group(2))}
                     self.cond.notify_all()
         finally:
             rc = proc.wait()
@@ -350,12 +596,19 @@ class RunnerManager:
                     self.exit_code = rc
                     self.running = False
                     self.proc = None
+                    if self.queue:
+                        # Detener con ⏹ pausa la cola; cualquier otro final da paso a la siguiente
+                        if self.stop_requested:
+                            self.queue_paused = True
+                        elif not self.queue_paused:
+                            self._start_next_locked()
                     self.cond.notify_all()
 
     def stop(self):
         with self.lock:
             if not self.running or not self.proc:
                 return False, "No hay ninguna ejecución activa."
+            self.stop_requested = True
             pid = self.proc.pid
         try:
             os.killpg(pid, signal.SIGINT)
@@ -396,9 +649,16 @@ def make_handler(runner: RunnerManager):
             if parsed.path == "/api/runner/status":
                 return self._send_json(runner.status())
 
+            if parsed.path == "/api/git/commits":
+                raw = (qs.get("path") or [""])[0]
+                branch = (qs.get("branch") or [""])[0].strip()
+                res = read_git_commits(raw, branch)
+                status = HTTPStatus.OK if res.get("ok") else HTTPStatus.NOT_FOUND
+                return self._send_json(res, status)
+
             if parsed.path == "/api/fs/info":
                 raw = (qs.get("path") or [""])[0]
-                resolved = resolve_dir_path(raw, runner.default_repo, runner.script_path)
+                resolved = resolve_dir_path(raw)
                 if not resolved or not os.path.isdir(resolved):
                     return self._send_json(
                         {"ok": False, "error": f"La carpeta no existe: {raw}"},
@@ -478,16 +738,18 @@ def make_handler(runner: RunnerManager):
                 try:
                     with runner.lock:
                         cur_run = runner.run_id
+                    try:
+                        cur_run = int(qs.get("run", [cur_run])[0])
+                    except (TypeError, ValueError):
+                        pass
                     while True:
                         with runner.cond:
-                            while idx >= len(runner.logs) and runner.running and runner.run_id == cur_run:
+                            logs, still_running, rc = runner.run_view(cur_run)
+                            if idx >= len(logs) and still_running:
                                 runner.cond.wait(timeout=1.0)
-                                if idx >= len(runner.logs) and runner.running:
-                                    break
-                            batch = runner.logs[idx:]
+                                logs, still_running, rc = runner.run_view(cur_run)
+                            batch = logs[idx:]
                             idx += len(batch)
-                            still_running = runner.running and runner.run_id == cur_run
-                            rc = runner.exit_code
 
                         for line in batch:
                             msg = f"event: log\ndata: {json.dumps(line, ensure_ascii=False)}\n\n"
@@ -546,6 +808,25 @@ def make_handler(runner: RunnerManager):
                     return self._send_json({"ok": False, "error": str(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
                 return self._send_json({"ok": True, "path": resolved})
 
+            if parsed.path == "/api/fs/delete":
+                try:
+                    payload = self._read_json_body()
+                except json.JSONDecodeError:
+                    return self._send_json({"ok": False, "error": "JSON inválido"}, HTTPStatus.BAD_REQUEST)
+                raw_path = _strip_outer_quotes(payload.get("path", ""))
+                if not raw_path:
+                    return self._send_json({"ok": False, "error": "Falta la ruta del archivo"}, HTTPStatus.BAD_REQUEST)
+                resolved = os.path.abspath(os.path.expanduser(raw_path))
+                if not os.path.exists(resolved):
+                    return self._send_json({"ok": True, "deleted": False, "path": resolved})
+                if not os.path.isfile(resolved):
+                    return self._send_json({"ok": False, "error": "Solo se permite eliminar archivos"}, HTTPStatus.BAD_REQUEST)
+                try:
+                    os.unlink(resolved)
+                except Exception as e:
+                    return self._send_json({"ok": False, "error": str(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                return self._send_json({"ok": True, "deleted": True, "path": resolved})
+
             if parsed.path == "/api/config":
                 try:
                     cfg_data = self._read_json_body()
@@ -578,17 +859,28 @@ def make_handler(runner: RunnerManager):
                     return self._send_json({"ok": False, "error": info}, status)
                 return self._send_json({"ok": True, **info})
 
-            if parsed.path == "/api/runner/recover":
+            if parsed.path == "/api/runner/queue":
                 try:
                     payload = self._read_json_body()
                 except json.JSONDecodeError:
-                    payload = {}
-
-                ok, info = runner.start_recover(payload)
-                if not ok:
-                    status = HTTPStatus.CONFLICT if "en curso" in str(info) else HTTPStatus.BAD_REQUEST
-                    return self._send_json({"ok": False, "error": info}, status)
-                return self._send_json({"ok": True, **info})
+                    return self._send_json({"ok": False, "error": "JSON inválido"}, HTTPStatus.BAD_REQUEST)
+                action = str(payload.get("action") or "add")
+                if action == "add":
+                    ok, info = runner.enqueue(payload.get("payload") or {})
+                    if not ok:
+                        return self._send_json({"ok": False, "error": info}, HTTPStatus.BAD_REQUEST)
+                    return self._send_json({"ok": True, **info})
+                if action == "remove":
+                    removed = runner.dequeue(int(payload.get("id") or 0))
+                    return self._send_json({"ok": True, "removed": removed})
+                if action == "clear":
+                    return self._send_json({"ok": True, "removed": runner.clear_queue()})
+                if action == "resume":
+                    ok, info = runner.resume_queue()
+                    if not ok:
+                        return self._send_json({"ok": False, "error": info}, HTTPStatus.BAD_REQUEST)
+                    return self._send_json({"ok": True, **info})
+                return self._send_json({"ok": False, "error": f"Acción desconocida: {action}"}, HTTPStatus.BAD_REQUEST)
 
             if parsed.path == "/api/runner/stop":
                 ok, msg = runner.stop()
@@ -598,58 +890,36 @@ def make_handler(runner: RunnerManager):
 
     return Handler
 
-
 def load_runner_cfg():
-    """Configuración del componente runner: runner/config.json.
-
-    Es la configuración propia del componente; la de la aplicación vive en
-    config.json (raíz) y no tiene bloque RUNNER.
-    """
-    for rel in (os.path.join("runner", "config.json"), "config.json"):
-        cfg_path = os.path.join(APP_DIR, rel)
-        if not os.path.isfile(cfg_path):
-            continue
-        try:
-            with open(cfg_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if rel.endswith(os.path.join("runner", "config.json")):
-                return data or {}
-            return data.get("RUNNER", {}) or {}
-        except Exception:
-            pass
-    return {}
+    """Configuración de la feature runner: features/runner/config.json."""
+    cfg_path = os.path.join(APP_DIR, "features", "runner", "config.json")
+    if not os.path.isfile(cfg_path):
+        return {}
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            return json.load(f) or {}
+    except Exception:
+        return {}
 
 
 def main():
     rcfg = load_runner_cfg()
-    default_script = rcfg.get("script") or "runner/pytest_history_oev.sh"
+    default_script = rcfg.get("script") or os.path.join("features", "runner", "pytest_history_oev.sh")
     if not os.path.isabs(default_script):
         default_script = os.path.join(APP_DIR, default_script)
-
-    default_recover = rcfg.get("recoverScript") or "runner/recover_pytest_history.sh"
-    if not os.path.isabs(default_recover):
-        default_recover = os.path.join(APP_DIR, default_recover)
 
     parser = argparse.ArgumentParser(description="Servidor local QA Métricas + Runner")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
-    parser.add_argument("--script", default=default_script, help="Ruta a pytest_history_oev.sh (en runner/)")
-    parser.add_argument("--recover-script", default=default_recover, help="Ruta a recover_pytest_history.sh (en runner/)")
-    parser.add_argument("--repo", default=rcfg.get("repo", ""), help="Ruta al repo git (vacío = default del .sh)")
+    parser.add_argument("--script", default=default_script, help="Ruta a pytest_history_oev.sh (en features/runner/)")
     args = parser.parse_args()
 
     script_path = os.path.abspath(args.script)
-    recover_script_path = os.path.abspath(args.recover_script)
-    runner = RunnerManager(
-        script_path=script_path,
-        recover_script_path=recover_script_path,
-        default_repo=args.repo,
-    )
+    runner = RunnerManager(script_path=script_path)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(runner))
 
     print(f"QA Métricas disponible en: http://{args.host}:{args.port}/index.html")
     print(f"Script runner configurado: {script_path} ({'OK' if os.path.isfile(script_path) else 'NO ENCONTRADO'})")
-    print(f"Script recuperación:       {recover_script_path} ({'OK' if os.path.isfile(recover_script_path) else 'NO ENCONTRADO'})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

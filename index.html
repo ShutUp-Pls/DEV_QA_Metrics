@@ -8,315 +8,143 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
-<link rel="stylesheet" href="components/themes.css">
+<link rel="stylesheet" href="src/styles.css">
 </head>
 <body>
 <div class="c">
   <h1>Informe de Salud de Métricas por Commit</h1>
 
-  <!-- Banner de reconexión rápida (respaldo si se usa sin server.py) -->
-  <div id="defaultsBanner" class="banner hidden">
-    <span id="defaultsBannerTxt"></span>
-    <div class="row ml-auto">
-      <qa-button id="btnResumeDefaults" theme="light" variant="primary" size="sm">🔗 Reanudar ruta por defecto</qa-button>
-      <qa-button id="btnBannerClear" theme="light" variant="ghost" size="sm">🗑️ Quitar por defecto</qa-button>
-    </div>
-  </div>
-
-  <!-- Panel único de ruta del proyecto -->
-  <section class="routes-panel card">
-    <div class="route-box" id="boxProj">
-      <div class="route-bar-row">
-        <div class="path-bar" id="projPathBar">
-          <input
-            type="text"
-            id="projPathInput"
-            class="path-input"
-            placeholder="Ingresa, pega o selecciona la ruta de la carpeta del proyecto..."
-            aria-label="Ruta del proyecto"
-            autocomplete="off"
-            spellcheck="false"
-          >
-          <qa-button id="btnRouteProj" class="path-select-btn" theme="light" size="sm" title="Seleccionar carpeta del proyecto">📂 Seleccionar</qa-button>
+  <!-- Contenedor de pestañas superior (altura constante): proyecto, rutas y tests + consola pytest -->
+  <qa-tabs
+    id="topTabs"
+    class="top-tabs"
+    theme="light"
+    value="rutas"
+    stable-size
+    aria-label="Configuración de proyecto, selección de tests y consola de ejecución"
+  >
+    <!-- Feature: ruta del proyecto (features/project-route/); la fila de tests se proyecta en su slot -->
+    <qa-project-route
+      id="projectRoute"
+      data-tab="rutas"
+      data-label="📁 Proyecto, historias y tests"
+      theme="light"
+      flat
+      show-refresh
+      placeholder="Ingresa, pega o selecciona la ruta de la carpeta del proyecto..."
+    >
+      <!-- Selección de vista/test a la izquierda; salud global y referencia a la derecha -->
+      <div id="panelTestControls" class="topbar-row topbar-tests hidden">
+        <qa-selector
+          id="testSelector"
+          theme="light"
+          size="sm"
+          add-label="➕ Añadir test..."
+          delete-label="🗑️ Eliminar test"
+          prev-title="Anterior (Todos los tests / test anterior)"
+          next-title="Siguiente test"
+          delete-title="Eliminar el test seleccionado del .md, .csv y .py"
+          aria-label="Seleccionar vista o test"
+        ></qa-selector>
+        <div class="topbar-health">
+          <qa-score id="codeTestScore" class="code-score-pill hidden" theme="light" pill title="Salud global o puntuación del test en el último commit"></qa-score>
+          <div id="barRefMode" class="ref-mode-wrap" title="Referencia base para calcular la salud (0–100)">
+            <span class="ref-mode-lbl">Referencia:</span>
+            <qa-switch id="segRefMode" theme="light" value="mediana" aria-label="Referencia de puntuación">
+              <option value="mediana">Mediana</option>
+              <option value="promedio">Promedio</option>
+            </qa-switch>
+          </div>
         </div>
-        <qa-button id="btnRefreshData" theme="light" size="sm" disabled title="Recargar CSV, MD y código desde disco sin reiniciar la vista">🔄 Actualizar datos</qa-button>
-        <qa-button id="btnToggleRouteLock" theme="light" variant="primary" size="sm" disabled title="Establecer ruta por defecto y bloquear edición">🔒 Establecer Ruta</qa-button>
       </div>
-      <div id="pairSelectorWrap" class="route-sub hidden">
-        <label for="pairSelect"><b>Historia (par):</b></label>
-        <select id="pairSelect"></select>
-        <span id="pairStatus" class="pill pill-ok"></span>
-      </div>
+    </qa-project-route>
+
+    <!-- Feature: consola de ejecución de pytest (features/runner/); trabaja sobre la historia activa -->
+    <qa-runner
+      id="runnerConsole"
+      data-tab="consola"
+      data-tab-collapse
+      data-label="⚡ Consola pytest"
+      data-title="Consola de ejecución de pytest_history_oev.sh"
+      theme="light"
+      open
+    ></qa-runner>
+
+    <!-- Feature: panel de administración (features/admin/): parámetros propios de la herramienta -->
+    <qa-admin
+      id="adminPanel"
+      data-tab="admin"
+      data-tab-collapse
+      data-label="🛠 Panel de administración"
+      theme="light"
+    ></qa-admin>
+    <div id="barDownloads" class="row" slot="header-end">
+      <qa-button id="btnPdf" theme="light" variant="primary" size="sm" disabled>Descargar informe PDF</qa-button>
+      <qa-button id="btnMd" theme="light" size="sm" disabled>Descargar informe MD</qa-button>
     </div>
-  </section>
+  </qa-tabs>
 
   <p id="err" class="err-msg"></p>
 
   <div id="res" class="hidden">
-    <div class="kpis" id="kpis"></div>
-
-    <!-- Barra unificada: selección de vista/test + descargas arriba; salud, referencia y consola abajo -->
-    <div class="code-topbar card">
-      <div class="topbar-row">
-        <qa-button id="btnPrevTest" theme="light" size="sm" title="Anterior (Todos los tests / test anterior)">◀</qa-button>
-        <select id="codeTestSel" aria-label="Seleccionar vista o test"></select>
-        <qa-button id="btnNextTest" theme="light" size="sm" title="Siguiente test">▶</qa-button>
-        <qa-button id="btnAddTest" theme="light" variant="primary" size="sm" disabled title="Añadir un nuevo test (crea plantilla en .md y .py)">➕ Añadir test</qa-button>
-        <qa-button id="btnDeleteTest" theme="light" variant="danger" size="sm" disabled title="Eliminar el test seleccionado del .md, .csv y .py">🗑️ Eliminar test</qa-button>
-
-        <div id="barDownloads" class="row ml-auto">
-          <qa-button id="btnPdf" theme="light" variant="primary" size="sm">Descargar informe PDF</qa-button>
-          <qa-button id="btnMd" theme="light" size="sm">Descargar informe MD</qa-button>
-        </div>
-      </div>
-
-      <div class="topbar-row topbar-actions">
-        <span id="codeTestScore" class="pill code-score-pill hidden" title="Salud global o puntuación del test en el último commit"></span>
-        <div id="barRefMode" class="ref-mode-wrap" title="Referencia base para calcular la salud (0–100)">
-          <span class="ref-mode-lbl">Referencia:</span>
-          <qa-switch id="segRefMode" theme="light" value="mediana" aria-label="Referencia de puntuación">
-            <option value="mediana">Mediana</option>
-            <option value="promedio">Promedio</option>
-          </qa-switch>
-        </div>
-
-        <qa-button id="btnToggleRunner" class="ml-auto" theme="light" size="sm" aria-expanded="false" aria-controls="runnerPanel" title="Mostrar u ocultar consola de ejecución de pytest_history_oev.sh">⚡ Consola pytest ▾</qa-button>
-      </div>
-    </div>
-
-    <!-- Ancla única de la consola pytest -->
-    <div id="runnerSlot">
-      <!-- ══ COMPONENTE CONSOLA DE PYTEST (runner/console.js) ══
-           Marcado del panel. El comportamiento vive en runner/console.js,
-           que se consume desde src/app.js con initRunner() / updateContext(). -->
-      <section id="runnerPanel" class="runner-panel card hidden">
-        <div class="runner-head">
-          <div class="runner-title-wrap">
-            <span id="runnerServerDot" class="runner-dot warn"></span>
-            <b>Ejecutar pytest_history_oev.sh</b>
-            <span id="runnerModeBadge" class="runner-mode-badge general">Modo general (Resumen)</span>
-            <span id="runnerServerBadge" class="runner-badge">Comprobando servidor...</span>
-          </div>
-          <div class="row">
-            <qa-button id="btnRecoverRepo" theme="light" size="xs" disabled title="Restaurar rama original y stash si una ejecución previa se interrumpió bruscamente">🛠️ Recuperar repo</qa-button>
-            <qa-button id="btnCloseRunner" theme="light" variant="ghost" size="xs" title="Ocultar consola">✕ Cerrar</qa-button>
-          </div>
-        </div>
-
-        <div class="runner-steps">
-          <!-- Bloque 1: Selección de tests (solo visible en Resumen; en Detallado se asume desde la barra superior) -->
-          <div id="runStepTests" class="runner-step">
-            <div id="runStepTestsLbl" class="runner-step-lbl">1 · ¿Qué tests ejecutar?</div>
-            <div class="runner-picker">
-              <div class="runner-picker-toolbar">
-                <input
-                  type="text"
-                  id="runTestSearch"
-                  class="runner-picker-search"
-                  placeholder="Buscar por nombre o AC (ej. ac1_001)..."
-                  autocomplete="off"
-                >
-                <div class="row">
-                  <qa-button id="btnTestsAll" theme="light" variant="primary" size="xs" aria-pressed="true" title="Ejecutar toda la historia (sin filtro --test)">Todos</qa-button>
-                  <qa-button id="btnTestsNone" theme="light" size="xs" title="Deseleccionar todos">Ninguno</qa-button>
-                  <qa-button id="btnTestsFail" theme="light" size="xs" title="Seleccionar solo tests fallando">Fallando</qa-button>
-                  <qa-button id="btnTestsAttention" theme="light" size="xs" title="Seleccionar tests con fallo, salud < 80 o duplicadas">Atención</qa-button>
-                </div>
-              </div>
-              <div id="runTestList" class="runner-picker-list"></div>
-              <div id="runTestSummary" class="runner-picker-summary">Sin tests cargados</div>
-            </div>
-          </div>
-
-          <!-- Bloque 2: Selección de commits -->
-          <div id="runStepCommits" class="runner-step">
-            <div id="runStepCommitsLbl" class="runner-step-lbl">2 · ¿En qué commits?</div>
-            <div class="runner-picker">
-              <div class="runner-picker-toolbar">
-                <input
-                  type="text"
-                  id="runCommitSearch"
-                  class="runner-picker-search"
-                  placeholder="Buscar por hash, fecha o estado (ej. último, fix)..."
-                  autocomplete="off"
-                >
-                <div class="row">
-                  <qa-button id="btnCommitsAll" theme="light" size="xs" aria-pressed="false" title="Seleccionar todos los commits de la rama (--reemplazar)">Todos</qa-button>
-                  <qa-button id="btnCommitsMissing" theme="light" size="xs" aria-pressed="false" title="Detectar y ejecutar solo commits faltantes en el CSV">Solo faltantes</qa-button>
-                </div>
-              </div>
-              <div id="runCommitList" class="runner-picker-list"></div>
-              <div id="runCommitSummary" class="runner-picker-summary">Sin commits cargados</div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Barra rápida de parámetros frecuentes + opciones avanzadas plegables -->
-        <div class="runner-quick">
-          <label class="runner-inline-field">
-            <span>Ejecuciones</span>
-            <input type="number" id="runExecs" min="1" max="50" value="5">
-          </label>
-          <label class="chk-label">
-            <input type="checkbox" id="runAutoRefresh" checked> Actualizar datos al terminar
-          </label>
-          <qa-button id="btnToggleAdv" class="ml-auto" theme="light" variant="ghost" size="xs" aria-expanded="false">⚙ Opciones avanzadas ▾</qa-button>
-        </div>
-
-        <div id="runnerAdvBox" class="runner-adv hidden">
-          <div class="runner-adv-grid">
-            <div id="runAdvUsWrap" class="runner-adv-item">
-              <label class="chk-label"><input type="checkbox" id="runUseUs" checked> Marker historia (<code>--us</code>)</label>
-              <input type="text" id="runUsInput" placeholder="ej: us01">
-            </div>
-            <div id="runAdvCsvWrap" class="runner-adv-item">
-              <label class="chk-label"><input type="checkbox" id="runUseCsv" checked> CSV objetivo (<code>--csv</code>)</label>
-              <input type="text" id="runCsvInput" placeholder="ej: 1-us-01.csv">
-            </div>
-            <div class="runner-adv-item">
-              <label for="runBranch">Rama git</label>
-              <input type="text" id="runBranch" value="main">
-            </div>
-            <div class="runner-adv-item">
-              <label for="runFuente">Fuente de archivos de test</label>
-              <select id="runFuente">
-                <option value="worktree">worktree (carpeta actual)</option>
-                <option value="rama">rama (último commit)</option>
-              </select>
-            </div>
-            <div class="runner-adv-item">
-              <label for="runTimeout">Timeout por ejecución (s)</label>
-              <input type="number" id="runTimeout" min="0" value="0" title="0 = sin límite">
-            </div>
-            <div class="runner-adv-item">
-              <label for="runVenv">Entorno virtual (VENV)</label>
-              <input type="text" id="runVenv" placeholder="Vacío = python3 del sistema">
-            </div>
-            <div class="runner-adv-item runner-adv-wide">
-              <label for="runExtra">Argumentos extra para pytest (tras <code>--</code>)</label>
-              <input type="text" id="runExtra" placeholder="ej: -v --maxfail=1">
-            </div>
-          </div>
-        </div>
-
-        <!-- Bloque unificado de comando + terminal -->
-        <div class="runner-term">
-          <div class="runner-term-bar">
-            <span class="runner-prompt">$</span>
-            <code id="runCmdPreview">./pytest_history_oev.sh</code>
-            <div class="row">
-              <qa-button id="btnCopyCmd" theme="dark" size="xs" title="Copiar comando">📋 Copiar</qa-button>
-              <qa-button id="btnRunScript" theme="dark" variant="primary" size="xs">▶ Ejecutar</qa-button>
-              <qa-button id="btnStopScript" class="hidden" theme="dark" size="xs">⏹ Detener</qa-button>
-              <qa-button id="btnClearConsole" theme="dark" size="xs" title="Limpiar salida">🧹</qa-button>
-            </div>
-          </div>
-          <pre id="runConsoleOutput" class="runner-console">Listo. Elige el alcance arriba y presiona Ejecutar.</pre>
-          <div class="runner-term-foot">
-            <span id="runnerStatusTxt">En espera</span>
-            <qa-button id="btnPinConsole" class="hidden" theme="dark" size="xs" title="Volver al final y reactivar seguimiento automático">↓ Seguir últimos mensajes</qa-button>
-          </div>
-        </div>
-      </section>
-    </div>
-
     <!-- === ANÁLISIS RESUMIDO (Todos los tests) === -->
     <div id="tabResumen">
-      <div class="legend card">
-        <div class="legend-title">Cómo leer el mapa de calor</div>
-        <div class="legend-grid">
-          <div class="legend-item">
-            <div class="legend-value">0 – 100</div>
-            <div class="legend-label">Salud de cada métrica en el último commit</div>
-          </div>
-          <div class="legend-item">
-            <div class="row">
-              <span class="chip chip-green">0–2 ideal</span>
-              <span class="chip chip-orange">3–10 riesgo</span>
-              <span class="chip chip-red">11+ no aceptable</span>
-            </div>
-            <div class="legend-label">Duplicadas (absolutas, fuera de la salud)</div>
-          </div>
-          <div class="legend-item legend-row">
-            <span class="badge">Docs</span>
-            <div class="legend-label">Documentación .md encontrada para el test</div>
-          </div>
-          <div class="legend-item legend-row">
-            <span class="badge badge-note">📝</span>
-            <div class="legend-label">Descripción en el .md (clic en el nombre del test para expandir)</div>
-          </div>
-          <div class="legend-item legend-row">
-            <span class="legend-dash">—</span>
-            <div class="legend-label">Métrica no ejecutada (test omitido)</div>
-          </div>
-        </div>
-      </div>
       <qa-table id="heat" class="card" theme="light" variant="grouped-columns"></qa-table>
     </div>
 
     <!-- === ANÁLISIS DETALLADO (Test individual) === -->
     <div id="tabDetalle" class="hidden">
-      <div class="split-wrap" id="splitWrap">
-        <div class="detail-split-head card" id="detailSplitHead">
-          <div class="pane-left-title-wrap">
-            <div class="rep-title-line">
-              <span class="rep-title">📋 Documentación:</span>
-              <span class="rep-subtitle empty" id="repSubtitle">Sin caso vinculado en .md</span>
+      <qa-tabs
+        id="detailTabs"
+        class="detail-tabs"
+        theme="light"
+        value="workspace"
+        aria-label="Vistas de análisis detallado"
+      >
+        <!-- Feature: espacio de trabajo del test (ficha + editor .md + editor .py) -->
+        <qa-workspace
+          id="testWorkspace"
+          data-tab="workspace"
+          data-label="💻 Workspace"
+          theme="light"
+        ></qa-workspace>
+
+        <div
+          class="detail-block"
+          id="secGraficosTest"
+          data-tab="graficos"
+          data-label="📈 Métricas y gráficos"
+        >
+          <h2 class="detail-block-title">📈 Métricas y evolución del test: <code id="grafTestName">—</code></h2>
+          <div class="gm" id="gridM">
+            <div class="card metrics-table-card hidden" id="metricsTableCard">
+              <div class="metrics-table-head">📊 Métricas del último commit</div>
+              <div class="metrics-table-notices" id="metricsTableNotices"></div>
+              <div class="metrics-table-body">
+                <qa-table id="testMetricsTable" theme="light" variant="sectioned" density="compact" sticky-header></qa-table>
+              </div>
             </div>
-            <div class="rep-tertiary hidden" id="repTertiary"></div>
           </div>
         </div>
 
-        <div class="pane-left card" id="paneLeft">
-          <div class="pane-report" id="paneReport"></div>
-
-          <qa-editor
-            id="paneMdEditor"
-            class="pane-md-editor hidden"
-            theme="dark"
-            flat
-            search-placeholder="Buscar en el .md..."
-            empty-text="Carga un proyecto con un par x-us-yy para editar su documentación .md."
-            empty-status="Sin archivo .md"
-            aria-label="Editor de documentación Markdown"
-          ></qa-editor>
-
-          <div class="doc-view-float">
-            <qa-switch id="segDocViewMode" theme="light" value="vista" aria-label="Vista de documentación del test">
-              <option value="vista">Ficha</option>
-              <option value="md">Editor .md</option>
-            </qa-switch>
+        <div
+          class="detail-block"
+          id="secGraficosGlobal"
+          data-tab="global"
+          data-label="🌐 Visión gráfica global"
+        >
+          <h2 class="detail-block-title">🌐 Visión gráfica global</h2>
+          <div class="gg">
+            <qa-chart id="gSalud" theme="light" type="bar" height="340px"></qa-chart>
+            <qa-chart id="gFallos" theme="light" type="line" height="340px"></qa-chart>
           </div>
         </div>
-
-        <div class="split-handle" id="splitHandle" title="Arrastra para ajustar el ancho"></div>
-
-        <qa-editor
-          id="codeEditor"
-          class="code-editor"
-          theme="dark"
-          search-placeholder="Buscar en el código..."
-          empty-text="Selecciona la carpeta raíz del proyecto en el panel superior para ubicar automáticamente la función de cada test."
-          empty-status="Sin archivo"
-          aria-label="Editor de código del test"
-        ></qa-editor>
-      </div>
-
-      <div class="detail-block" id="secGraficosTest">
-        <h2 class="detail-block-title">📈 Evolución por métrica del test: <code id="grafTestName">—</code></h2>
-        <div class="gm" id="gridM"></div>
-      </div>
-
-      <div class="detail-block" id="secGraficosGlobal">
-        <h2 class="detail-block-title">🌐 Visión gráfica global</h2>
-        <div class="gg">
-          <qa-chart id="gSalud" theme="light" type="bar" height="340px"></qa-chart>
-          <qa-chart id="gFallos" theme="light" type="line" height="340px"></qa-chart>
-        </div>
-      </div>
+      </qa-tabs>
     </div>
   </div>
 </div>
+<!-- Feature: alcance, formato y descarga de informes (features/report/); disparada por #btnPdf y #btnMd -->
+<qa-report id="reportExport" theme="light"></qa-report>
 <div id="toast" class="toast"></div>
 <script type="module" src="src/app.js"></script>
 </body>

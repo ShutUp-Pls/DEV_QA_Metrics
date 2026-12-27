@@ -1,0 +1,192 @@
+/* components/sheet/sheet.css — <qa-sheet> (default / light / dark) */
+
+:host {
+  display: flex; flex-direction: column; flex: 1 1 0; height: 100%; min-height: 0; overflow: hidden;
+  --_mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --_sh-bg: #fff; --_sh-txt: #111; --_sh-sec: #444; --_sh-mut: #666; --_sh-pri: #555; --_sh-pri-d: #333;
+  --_sh-bd: #ccc; --_sh-n300: #999; --_sh-rad: 4px; --_sh-item-r: 3px;
+  --_sh-sec-bg: #fff; --_sh-sec-hd-bg: #f5f5f5; --_sh-item-bg: #fafafa;
+  --_sh-in-bg: #fff; --_sh-in-bd: #999; --_sh-in-focus: #555;
+  --_sh-pass-bg: #f5f5f5; --_sh-pass-col: #111; --_sh-pass-bar: #555;
+  --_sh-fail-bg: #f5f5f5; --_sh-fail-col: #111; --_sh-fail-bar: #333; --_sh-fail-bd: #999; --_sh-fail-pre: #fff;
+  --_sh-skip-bg: #f5f5f5; --_sh-skip-col: #111; --_sh-skip-bar: #777;
+  --_sh-empty-bg: #fafafa; --_sh-empty-bd: #bbb;
+  --_sh-ok-bg: #eee; --_sh-ok-col: #111; --_sh-ok-bd: #999;
+  --_sh-warn-bg: #eee; --_sh-warn-col: #111; --_sh-warn-bd: #999;
+  --_sh-danger-bg: #eee; --_sh-danger-col: #111; --_sh-danger-bd: #999;
+  --_sh-info-bg: #eee; --_sh-info-col: #111; --_sh-info-bd: #999;
+  background: var(--sh-bg, var(--_sh-bg)); color: var(--sh-color, var(--_sh-txt));
+}
+:host([hidden]), :host(.hidden) { display: none !important; }
+
+:host([theme]:not([theme="default"])) {
+  --_sh-rad: 0.45rem; --_sh-item-r: 0.35rem;
+}
+:host([theme="light"]) {
+  --_sh-bg: var(--card, #fff); --_sh-txt: var(--txt, #1f2937); --_sh-sec: var(--sec, #4b5563); --_sh-mut: var(--mut, #6b7280);
+  --_sh-pri: var(--pri, #2563eb); --_sh-pri-d: var(--pri-d, #1d4ed8);
+  --_sh-bd: var(--bd, #e5e7eb); --_sh-n300: var(--n-300, #d1d5db);
+  --_sh-sec-bg: #fff; --_sh-sec-hd-bg: #f9fafb; --_sh-item-bg: #f9fafb;
+  --_sh-in-bg: #fff; --_sh-in-bd: var(--n-300, #d1d5db); --_sh-in-focus: var(--pri, #2563eb);
+  --_sh-pass-bg: #eff6ff; --_sh-pass-col: #1e3a8a; --_sh-pass-bar: #3b82f6;
+  --_sh-fail-bg: #fef2f2; --_sh-fail-col: #7f1d1d; --_sh-fail-bar: var(--crit, #dc2626); --_sh-fail-bd: #fecaca; --_sh-fail-pre: #fff5f5;
+  --_sh-skip-bg: #fffbeb; --_sh-skip-col: #78350f; --_sh-skip-bar: var(--risk, #f59e0b);
+  --_sh-empty-bg: #f9fafb; --_sh-empty-bd: #cbd5e1;
+  --_sh-ok-bg: #dcfce7; --_sh-ok-col: #15803d; --_sh-ok-bd: #86efac;
+  --_sh-warn-bg: #fef3c7; --_sh-warn-col: #b45309; --_sh-warn-bd: #fcd34d;
+  --_sh-danger-bg: #fee2e2; --_sh-danger-col: #b91c1c; --_sh-danger-bd: #fca5a5;
+  --_sh-info-bg: #eff6ff; --_sh-info-col: #1d4ed8; --_sh-info-bd: #bfdbfe;
+}
+:host([theme="dark"]) {
+  --_sh-bg: #1e1e1e; --_sh-txt: #e5e7eb; --_sh-sec: #cbd5e1; --_sh-mut: #9ca3af;
+  --_sh-pri: #60a5fa; --_sh-pri-d: #93c5fd;
+  --_sh-bd: #334155; --_sh-n300: #475569;
+  --_sh-sec-bg: #252526; --_sh-sec-hd-bg: #2d2d30; --_sh-item-bg: #252526;
+  --_sh-in-bg: #18181b; --_sh-in-bd: #4b5563; --_sh-in-focus: #60a5fa;
+  --_sh-pass-bg: rgba(37, 99, 235, .18); --_sh-pass-col: #dbeafe; --_sh-pass-bar: #3b82f6;
+  --_sh-fail-bg: rgba(220, 38, 38, .18); --_sh-fail-col: #fecaca; --_sh-fail-bar: #ef4444; --_sh-fail-bd: #7f1d1d; --_sh-fail-pre: #18181b;
+  --_sh-skip-bg: rgba(245, 158, 11, .16); --_sh-skip-col: #fde68a; --_sh-skip-bar: #f59e0b;
+  --_sh-empty-bg: #202024; --_sh-empty-bd: #475569;
+  --_sh-ok-bg: rgba(22, 163, 74, .22); --_sh-ok-col: #4ade80; --_sh-ok-bd: #22c55e;
+  --_sh-warn-bg: rgba(245, 158, 11, .22); --_sh-warn-col: #fbbf24; --_sh-warn-bd: #f59e0b;
+  --_sh-danger-bg: rgba(220, 38, 38, .22); --_sh-danger-col: #f87171; --_sh-danger-bd: #ef4444;
+  --_sh-info-bg: rgba(37, 99, 235, .22); --_sh-info-col: #93c5fd; --_sh-info-bd: #3b82f6;
+}
+
+* { box-sizing: border-box; }
+.hidden { display: none !important; }
+.sh-row { display: flex; gap: 0.45rem; align-items: center; flex-wrap: wrap; }
+
+.sh-scroll {
+  padding: var(--sh-pad, 1rem 1rem 3.8rem);
+  overflow-y: auto; overflow-x: hidden;
+  flex: 1 1 0; min-height: 0;
+  display: flex; flex-direction: column; gap: 0.85rem;
+  overscroll-behavior: contain; scrollbar-gutter: stable;
+}
+.sh-scroll > * { flex: 0 0 auto; }
+
+.sh-empty { color: var(--_sh-mut); font-size: 0.85rem; margin: 0.45rem 0; }
+.sh-hint { color: var(--_sh-mut); font-size: 0.8rem; font-weight: 400; }
+
+/* Bloques de campos editables */
+.sh-grid { display: grid; gap: 0.55rem; }
+.sh-item { background: var(--_sh-item-bg); border: 1px solid var(--_sh-bd); border-radius: var(--_sh-item-r); padding: 0.5rem 0.65rem; }
+.sh-item-hd { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.3rem; }
+.sh-item-title { display: flex; align-items: baseline; gap: 0.35rem; flex-wrap: wrap; min-width: 0; }
+.sh-item-hd b { font-size: 0.75rem; color: var(--_sh-pri); word-break: break-word; }
+.sh-item-meta { font-size: 0.71rem; font-weight: 500; color: var(--_sh-mut); white-space: nowrap; }
+.sh-item-body { white-space: pre-wrap; font-size: 0.78rem; color: var(--_sh-txt); word-break: break-word; line-height: 1.45; }
+.sh-item-body.empty { color: var(--_sh-mut); font-style: italic; }
+.sh-lines { display: flex; flex-direction: column; gap: 0.28rem; }
+.sh-line { display: flex; align-items: flex-start; gap: 0.42rem; font-size: 0.78rem; color: var(--_sh-txt); line-height: 1.45; word-break: break-word; }
+.sh-line-plain { white-space: pre-wrap; }
+.sh-line-text { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; }
+.sh-line-ind {
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.15rem; height: 1.15rem; margin-top: 0.08rem;
+  border-radius: 999px; border: 1px solid var(--_sh-bd);
+  font-family: inherit; font-size: 0.68rem; font-weight: 800; line-height: 1;
+  padding: 0; user-select: none;
+  background: var(--_sh-item-bg); color: var(--_sh-mut);
+}
+.sh-line-ind.tone-ok { background: var(--_sh-ok-bg); color: var(--_sh-ok-col); border-color: var(--_sh-ok-bd); }
+.sh-line-ind.tone-warn { background: var(--_sh-warn-bg); color: var(--_sh-warn-col); border-color: var(--_sh-warn-bd); }
+.sh-line-ind.tone-danger { background: var(--_sh-danger-bg); color: var(--_sh-danger-col); border-color: var(--_sh-danger-bd); }
+.sh-line-ind.tone-info { background: var(--_sh-info-bg); color: var(--_sh-info-col); border-color: var(--_sh-info-bd); }
+button.sh-line-ind.is-clickable { cursor: pointer; transition: transform 0.1s, filter 0.1s; }
+button.sh-line-ind.is-clickable:hover { transform: scale(1.1); filter: brightness(0.95); }
+button.sh-line-ind.is-clickable:focus-visible { outline: 2px solid var(--_sh-pri); outline-offset: 1px; }
+.sh-item-add { border-style: dashed; border-color: var(--_sh-pri); }
+.sh-add-wrap { display: flex; justify-content: flex-start; margin-top: 0.15rem; }
+.sh-edit-btn { --btn-border-width: 0; --btn-border: transparent; }
+.sh-group-sep {
+  margin-top: 0.3rem;
+  padding-top: 0.55rem;
+  border-top: 1px dashed var(--_sh-n300);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--_sh-sec);
+}
+
+/* Subcampos anidados dentro de un campo */
+.sh-sublist {
+  margin-top: 0.5rem;
+  padding-top: 0.45rem;
+  padding-left: 0.65rem;
+  border-top: 1px dashed var(--_sh-bd);
+  border-left: 2px solid var(--_sh-n300);
+  display: grid;
+  gap: 0.4rem;
+}
+.sh-subitem {
+  background: var(--_sh-sec-bg);
+  border: 1px solid var(--_sh-bd);
+  border-radius: var(--_sh-item-r);
+  padding: 0.4rem 0.55rem;
+}
+.sh-subitem.sh-item-add {
+  border-style: dashed;
+  border-color: var(--_sh-pri);
+}
+.sh-subitem .sh-item-hd { margin-bottom: 0.2rem; }
+.sh-subitem-tag {
+  font-family: var(--sh-mono, var(--_mono));
+  font-size: 0.74rem;
+  color: var(--_sh-pri);
+}
+.sh-subitem .sh-editor textarea { min-height: 54px; }
+.sh-sub-add-wrap { display: flex; justify-content: flex-start; }
+
+/* Secciones con tarjeta */
+.sh-sec { border: 1px solid var(--_sh-bd); border-radius: var(--_sh-rad); background: var(--_sh-sec-bg); }
+.sh-sec-hd {
+  background: var(--_sh-sec-hd-bg); padding: 0.5rem 0.75rem;
+  font-weight: 700; font-size: 0.82rem;
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  border-bottom: 1px solid var(--_sh-bd); border-radius: var(--_sh-rad) var(--_sh-rad) 0 0;
+}
+.sh-sec-bd { padding: 0.65rem 0.75rem; font-size: 0.8rem; line-height: 1.45; }
+.sh-sec-bd.compact { padding: 0.45rem; }
+
+/* Avisos, notas y bloques de error */
+.sh-box { border-radius: var(--_sh-item-r); padding: 0.65rem 0.75rem; white-space: pre-wrap; font-size: 0.79rem; line-height: 1.45; word-break: break-word; }
+.sh-box.pass, .sh-box.info { background: var(--_sh-pass-bg); color: var(--_sh-pass-col); border-left: 4px solid var(--_sh-pass-bar); }
+.sh-box.fail, .sh-box.danger { background: var(--_sh-fail-bg); color: var(--_sh-fail-col); border-left: 4px solid var(--_sh-fail-bar); }
+.sh-box.skip, .sh-box.warn { background: var(--_sh-skip-bg); color: var(--_sh-skip-col); border-left: 4px solid var(--_sh-skip-bar); }
+.sh-box.ok { background: var(--_sh-ok-bg); color: var(--_sh-ok-col); border-left: 4px solid var(--_sh-ok-bd); }
+.sh-box.empty { background: var(--_sh-empty-bg); color: var(--_sh-mut); border: 1px dashed var(--_sh-empty-bd); font-style: italic; }
+
+.sh-err {
+  background: var(--_sh-fail-bg); color: var(--_sh-fail-col);
+  border: 1px solid var(--_sh-fail-bd); border-left: 4px solid var(--_sh-fail-bar);
+  border-radius: var(--_sh-item-r); padding: 0.65rem 0.75rem; font-size: 0.8rem; line-height: 1.4;
+}
+.sh-err pre {
+  margin: 0.45rem 0 0; padding: 0.5rem 0.6rem;
+  background: var(--_sh-fail-pre); border: 1px solid var(--_sh-fail-bd); border-radius: 0.3rem;
+  font-family: var(--sh-mono, var(--_mono)); font-size: 0.75rem;
+  white-space: pre-wrap; word-break: break-word; overflow-x: auto; max-height: 220px;
+}
+
+/* Editores inline (campos y nota) */
+.sh-editor { display: flex; flex-direction: column; gap: 0.4rem; }
+.sh-editor .sh-input {
+  width: 100%; padding: 0.42rem 0.55rem;
+  font-family: inherit; font-size: 0.8rem; font-weight: 600; line-height: 1.35;
+  color: var(--_sh-txt); background: var(--_sh-in-bg);
+  border: 1px solid var(--_sh-in-bd); border-radius: var(--_sh-item-r);
+}
+.sh-editor .sh-input:focus { outline: 0; border-color: var(--_sh-in-focus); }
+.sh-editor textarea {
+  width: 100%; min-height: 115px; padding: 0.55rem;
+  font-family: inherit; font-size: 0.8rem; line-height: 1.45;
+  color: var(--_sh-txt); background: var(--_sh-in-bg);
+  border: 1px solid var(--_sh-in-bd); border-radius: var(--_sh-item-r); resize: vertical;
+}
+.sh-item .sh-editor textarea { min-height: 85px; }
+.sh-editor textarea:focus { outline: 0; border-color: var(--_sh-in-focus); }
+.sh-editor-actions { margin-top: 0.05rem; }

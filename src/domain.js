@@ -1,42 +1,216 @@
-// src/domain.js — modelo de dominio, sin DOM: motor de salud de métricas y
-// documentación .md.
+// src/domain.js — base de src/: estado compartido, motor de salud de métricas
+// y modelo de documentación .md (sin DOM).
 //
-// CAPA: aplicación (src/). No toca el DOM ni conoce los componentes.
+// CAPA: aplicación (src/). No toca el DOM ni conoce los componentes visuales.
+// Es la base del grafo interno de src/:
 //
-// Todo lo que "calcula" la aplicación vive aquí; las pantallas y los
-// controladores solo consumen estos resultados. Mantiene el grafo de
-// dependencias en una sola dirección.
-//
-// Dos bloques independientes:
-//
-//   1 · Motor de salud  — cómo se puntúa cada métrica y cada test.
-//   2 · Modelo del .md  — cómo se lee y se reescribe la documentación.
-//
-//   src/domain.js ──► src/core.js
+//   src/domain.js    ──► components/index.js (utilidades puras), features/index.js (config/constantes QA)
+//   src/workspace.js ──► src/domain.js
+//   src/views.js     ──► src/{domain,workspace}.js
+//   src/app.js       ──► src/{domain,workspace,views}.js
 
 import {
-  CFG, state, median, mean, clamp, estadoDe, piso, label, DUP, ABSOLUTE,
-  isFail, isSkip, escapeRegExp, approxEq, fmt, normalizeRelPath, stripParamSuffix
-} from './core.js';
+  median, mean, clamp, approxEq, escapeRegExp, fmt
+} from '../components/index.js';
+import {
+  CFG, label, piso, DUP, ABSOLUTE, isFail, isPass, esEtiquetaOmitida, normalizeRelPath,
+  MD_FORMAT, PY_FORMAT,
+  getProjectRouteActiveStory, getProjectRouteActivePy, getProjectRoutePyFiles,
+  getProjectRouteCommits
+} from '../features/index.js';
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 0 · Estado compartido de la aplicación en src/
+ * ══════════════════════════════════════════════════════════════════════ */
+
+export const state = {
+  // Pares x-us-yy detectados y par activo.
+  pairs: {
+    map: new Map(),
+    activeKey: ''
+  },
+  // Resultado del análisis del CSV (el "informe" en memoria).
+  report: {
+    data: null
+  },
+  // Documentación .md del par activo.
+  md: {
+    docs: {},
+    acs: [],
+    usTitle: '',
+    usStory: '',
+    storyFields: { como: '', quiero: '', para: '', structured: false },
+    raw: '',
+    savedRaw: '',
+    fileName: '',
+    dirty: false,
+    ruta: ''
+  },
+  // Registro canónico de tests y ACs del par activo (metadatos protegidos al guardar).
+  registry: {
+    usTitle: '',
+    usStory: '',
+    storyFields: { como: '', quiero: '', para: '', structured: false },
+    ruta: '',
+    acs: new Map(),
+    tests: new Map()
+  },
+  // Estado global de navegación/análisis de la aplicación.
+  ui: {
+    tab: 'resumen',
+    refMode: 'mediana',
+    testIdx: 0
+  }
+};
 
 /* ══════════════════════════════════════════════════════════════════════
  * 1 · Motor de salud de métricas
  * ══════════════════════════════════════════════════════════════════════ */
 
-const minMax = a => a.length ? { min: Math.min(...a), max: Math.max(...a) } : { min: null, max: null };
+const minVal = a => (a?.length ? Math.min(...a) : 0);
+const isTimeMetric = c => /^(?:duracion|tiempo)_|_s$/i.test(String(c || ''));
 const normRefMode = m => (m === 'promedio' ? 'promedio' : 'mediana');
+
+const NOISE_K = 2;
+
+/** ¿Es la fila que el runner copia del commit anterior cuando el código del test no cambió? */
+const esFilaCopiada = r => /^muestra copiada de /i.test(String(r?.mensaje_error || '').trim());
+
+/** Tolerancia mínima de una métrica (TOLERANCIA_MIN de config.json; 0 si no tiene). */
+const toleranciaMinima = c => Math.max(0, Number(CFG.TOLERANCIA_MIN?.[c]) || 0);
+
+/**
+ * Tolerancia de ruido estimada desde la propia serie: k·σ, con σ obtenida de la mediana de los
+ * saltos absolutos entre commits exitosos consecutivos (robusta frente a escalones sostenidos,
+ * que son pocos saltos grandes). Queda entre TOLERANCIA_MIN (piso) y PISO (tope): como la mayoría
+ * de los commits no toca el código de un test, la mediana de sus saltos tiende a 0 y sin piso la
+ * tolerancia quedaría por debajo del ruido real de la medición.
+ * Las métricas sin PISO (conteos) usan solo su TOLERANCIA_MIN, que por defecto es 0: son deterministas.
+ */
+function toleranciaRuido(passVals, col) {
+  const cap = piso(col);
+  const floor = toleranciaMinima(col);
+  if (!(cap > 0)) return floor;
+  if (isTimeMetric(col) || passVals.length < 3) return Math.max(cap, floor);
+  const diffs = passVals.slice(1).map((y, k) => Math.abs(y - passVals[k]));
+  const sigma = median(diffs) / (0.6745 * Math.SQRT2);
+  return Math.min(cap, Math.max(floor, NOISE_K * sigma));
+}
+
+/** Fracción del objetivo que lleva una métrica de 100 a 0 puntos (ESCALA_RELATIVA); null = escala histórica. */
+function escalaRelativaDe(col) {
+  if (CFG.ESCALA_SALUD === 'historica') return null;
+  const e = CFG.ESCALA_RELATIVA || {};
+  const r = Number(e[col] ?? e.default);
+  return Number.isFinite(r) && r > 0 ? r : null;
+}
+
+/**
+ * Límite de 0 puntos de una métrica evolutiva.
+ *  - Escala relativa (por defecto): objetivo + tolerancia + r·máx(|objetivo|, unidad), con r de
+ *    ESCALA_RELATIVA y unidad = PISO de la métrica (1 en los conteos). El puntaje dice cuánto empeoró
+ *    respecto del objetivo, no si el valor es el máximo de la historia.
+ *  - Escala histórica (ESCALA_SALUD = "historica"): el máximo histórico exitoso, como antes.
+ */
+function limiteCeroDe(target, hMax, col, fl) {
+  if (target == null) return null;
+  const r = escalaRelativaDe(col);
+  if (r == null) return hMax;
+  const unidad = piso(col) > 0 ? piso(col) : 1;
+  return target + fl + r * Math.max(Math.abs(target), unidad);
+}
+
+/** Puntaje lineal de una métrica evolutiva: 100 hasta objetivo + tolerancia, 0 en el límite de 0 puntos. */
+function puntajeEvolutivo(v, target, lim0, fl, col) {
+  if (v == null || target == null || lim0 == null) return 0;
+  if (v <= target + fl) return 100;
+  const relativa = escalaRelativaDe(col) != null;
+  const desde = relativa ? target + fl : target;
+  if (lim0 - desde <= (relativa ? 0 : fl)) return 0;
+  return Math.round(clamp(100 * (lim0 - v) / (lim0 - desde), 0, 100));
+}
+
+/** Commits exitosos seguidos que exige una bajada (mínimo especial) o una subida (escalón) para contar. */
+const persistenciaMinima = () => Math.max(1, Math.round(Number(CFG.MIN_ESPECIAL_PERSISTENCIA) || 1));
+
+/**
+ * ¿Dejó de ser el nivel de la métrica? Un nivel caduca cuando la serie lo abandonó (quedó sobre él más
+ * la tolerancia) y lleva fuera, sin volver, al menos tantos commits exitosos como los que estuvo en él
+ * (y nunca menos que la persistencia). Así una regresión sobre una mejora asentada sigue restando el
+ * mismo tiempo que duró la mejora, y una bajada antigua que otro commit revirtió deja de penalizar.
+ */
+function nivelCaducado(passVals, nivel, fl, persist) {
+  const dentro = y => y <= nivel + fl;
+  const fuera = passVals.length - 1 - passVals.findLastIndex(dentro);
+  return fuera >= Math.max(persist, passVals.filter(dentro).length);
+}
+
+/**
+ * Mínimo especial: tras alcanzar la referencia, una bajada que supera la tolerancia y se mantiene
+ * MIN_ESPECIAL_PERSISTENCIA commits exitosos seguidos fija el nivel alcanzado (el mayor valor de esa
+ * racha) como objetivo. Una bajada de un solo commit (ruido, o un commit ajeno que se revirtió) no
+ * cuenta, y un nivel caducado (`nivelCaducado`) tampoco.
+ */
+function minimoEspecialDe(passVals, refVal, fl) {
+  const persist = persistenciaMinima();
+  let reached = false;
+  let out = null;
+  for (let k = 0; k < passVals.length; k++) {
+    const y = passVals[k];
+    if (y >= refVal) { reached = true; continue; }
+    if (!reached) continue;
+    const racha = passVals.slice(k, k + persist);
+    if (racha.length < persist) break;
+    if (racha.every(z => refVal - z > fl)) {
+      const nivel = Math.max(...racha);
+      if ((out === null || nivel < out) && !nivelCaducado(passVals, nivel, fl, persist)) out = nivel;
+    }
+  }
+  return out;
+}
+
+/**
+ * Escalón persistente: la subida que más se conserva hasta hoy. Su tamaño es lo que persiste, no el salto
+ * del commit: el mínimo de los valores posteriores menos el nivel de antes, que es el mayor de los
+ * MIN_ESPECIAL_PERSISTENCIA commits exitosos anteriores (así ni un pico que se revirtió ni una bajada de
+ * un solo commit cuentan como escalón). Exige superar la tolerancia y al menos esa misma cantidad de
+ * commits desde la subida. Si más de la mitad del salto se revirtió, ese commit fue sobre todo un pico y
+ * se informa el primero en que la serie ya bajó de él. Se informa aunque el puntaje sea 100, porque la
+ * mediana puede absorberlo.
+ * Devuelve { i (índice en `vals`), desde, hasta, delta } o null.
+ */
+function escalonPersistenteDe(vals, ok, fl) {
+  const persist = persistenciaMinima();
+  const idx = vals.flatMap((_, k) => (!ok || ok[k] ? [k] : []));
+  let best = null;
+  for (let p = 1; p + persist <= idx.length; p++) {
+    const desde = Math.max(...idx.slice(Math.max(0, p - persist), p).map(k => vals[k]));
+    const hasta = Math.min(...idx.slice(p).map(k => vals[k]));
+    const delta = hasta - desde;
+    if (!(delta > fl) || (best && delta <= best.delta)) continue;
+    best = { i: idx.slice(p).find(k => vals[k] - desde <= 2 * delta), desde, hasta, delta };
+  }
+  return best;
+}
+
+/** Puntaje lineal de una métrica absoluta: 100 con `okLim` o menos, 0 con `riskLim` o más. */
+const absScore = (v, okLim, riskLim) => {
+  if (v == null || !Number.isFinite(v)) return 0;
+  if (v <= okLim) return 100;
+  if (v >= riskLim) return 0;
+  return Math.round(clamp(100 * (riskLim - v) / (riskLim - okLim), 0, 100));
+};
 
 /**
  * Métrica absoluta (no evoluciona): sólo cuenta y umbrales fijos.
  * Se usa para las consultas duplicadas, que no entran en la salud del test.
  */
-function absMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMode) {
+function absMetric(vals, col, ok, refMode = state.ui.refMode) {
   const n = vals.length, v = vals[n - 1];
   const passVals = ok ? vals.filter((_, k) => ok[k]) : vals;
   const okLim = CFG.DUP_OK;
   const riskLim = CFG.DUP_RISK;
-  const score = v <= okLim ? 100 : v <= riskLim ? 50 : 0;
-  const estado = v <= okLim ? 'Ideal' : v <= riskLim ? 'En riesgo' : 'No aceptable';
+  const score = absScore(v, okLim, riskLim);
   return {
     v,
     hMin: passVals.length ? Math.min(...passVals) : null,
@@ -50,20 +224,16 @@ function absMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMode)
     targetKind: null,
     ok: okLim,
     risk: riskLim,
-    pre: minMax(preVals),
-    post: minMax(postVals),
     delta: null,
     score,
-    estado,
     ref: 'absoluta',
     vals,
-    hasPost: false,
     band: { min: 0, max: 0 },
     abs: true,
     custom: null,
     isCustom: false,
     customReason: '',
-    auto: { ok: okLim, risk: riskLim, score, estado }
+    auto: { ok: okLim, risk: riskLim, score }
   };
 }
 
@@ -73,13 +243,15 @@ function absMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMode)
  *  - Referencia elegida (mediana por defecto, o promedio) sobre esos commits.
  *  - Mínimo especial: si tras haber alcanzado/superado la referencia la métrica
  *    logró bajar por debajo de ella sin fallar, ese mínimo se vuelve el objetivo
- *    de 100 puntos; en caso contrario el objetivo es la referencia.
+ *    de 100 puntos mientras no caduque; en caso contrario el objetivo es la referencia.
+ * Si el último commit no pasó, `aplicarAlcanceMetricas` deja la salud en 0: sus valores son
+ * los de una corrida fallida y no se comparan con el objetivo.
  */
-function scoreMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMode) {
+function scoreMetric(vals, col, ok, refMode = state.ui.refMode) {
   const mode = normRefMode(refMode);
   const v = vals.at(-1);
   const passVals = ok ? vals.filter((_, k) => ok[k]) : vals;
-  const fl = piso(col);
+  const fl = toleranciaRuido(passVals, col);
 
   if (!passVals.length) {
     return {
@@ -93,22 +265,21 @@ function scoreMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMod
       minEspecial: null,
       target: null,
       targetKind: null,
-      pre: minMax(preVals),
-      post: minMax(postVals),
+      limite0: null,
+      escalon: null,
       delta: null,
       score: 0,
-      estado: estadoDe(0),
       ref: mode,
       vals,
-      hasPost: false,
       band: { min: 0, max: 0 },
+      noise: null,
       abs: false,
       custom: null,
       isCustom: false,
       customReason: '',
       auto: {
-        hMin: null, hMax: null, target: null, targetKind: null,
-        score: 0, estado: estadoDe(0), delta: null, band: { min: 0, max: 0 }
+        hMin: null, hMax: null, target: null, targetKind: null, limite0: null,
+        score: 0, delta: null, band: { min: 0, max: 0 }
       }
     };
   }
@@ -119,28 +290,14 @@ function scoreMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMod
   const passAvg = mean(passVals);
   const refVal = mode === 'promedio' ? passAvg : passMed;
 
-  // Detectar si hubo disminución real por debajo de la referencia tras haberla alcanzado
-  let reachedRef = false;
-  let minEspecial = null;
-  for (const y of passVals) {
-    if (y >= refVal) {
-      reachedRef = true;
-    } else if (reachedRef && (refVal - y) > fl) {
-      if (minEspecial === null || y < minEspecial) minEspecial = y;
-    }
-  }
+  // Las métricas de tiempo son volátiles: su objetivo es siempre la referencia, sin mínimo especial
+  const minEspecial = isTimeMetric(col) ? null : minimoEspecialDe(passVals, refVal, fl);
 
   const target = minEspecial !== null ? minEspecial : refVal;
   const targetKind = minEspecial !== null ? 'min_especial' : mode;
-
-  let score;
-  if (v <= target + fl) {
-    score = 100;
-  } else if (hMax - target <= fl) {
-    score = 0;
-  } else {
-    score = Math.round(clamp(100 * (hMax - v) / (hMax - target), 0, 100));
-  }
+  const limite0 = limiteCeroDe(target, hMax, col, fl);
+  const score = puntajeEvolutivo(v, target, limite0, fl, col);
+  const escalon = escalonPersistenteDe(vals, ok, fl);
 
   const delta = target !== 0
     ? ((v - target) / Math.abs(target)) * 100
@@ -157,22 +314,21 @@ function scoreMetric(vals, preVals, postVals, col, ok, refMode = state.ui.refMod
     minEspecial,
     target,
     targetKind,
-    pre: minMax(preVals),
-    post: minMax(postVals),
+    limite0,
+    escalon,
     delta,
     score,
-    estado: estadoDe(score),
     ref: targetKind,
     vals,
-    hasPost: false,
-    band: { min: target, max: hMax },
+    band: { min: target, max: limite0 },
+    noise: fl,
     abs: false,
     custom: null,
     isCustom: false,
     customReason: '',
     auto: {
-      hMin, hMax, target, targetKind,
-      score, estado: estadoDe(score), delta, band: { min: target, max: hMax }
+      hMin, hMax, target, targetKind, limite0,
+      score, delta, band: { min: target, max: limite0 }
     }
   };
 }
@@ -194,26 +350,24 @@ function unexecutedMetric(col, refMode = state.ui.refMode) {
     minEspecial: null,
     target: null,
     targetKind: null,
+    limite0: null,
+    escalon: null,
     ok: okLim,
     risk: riskLim,
-    pre: { min: null, max: null },
-    post: { min: null, max: null },
     delta: null,
     score: 0,
-    estado: 'Sin ejecuciones',
     ref: abs ? 'absoluta' : mode,
     vals: [],
-    hasPost: false,
     band: { min: 0, max: 0 },
     abs,
     custom: null,
     isCustom: false,
     customReason: '',
     auto: abs
-      ? { ok: okLim, risk: riskLim, score: 0, estado: 'Sin ejecuciones' }
+      ? { ok: okLim, risk: riskLim, score: 0 }
       : {
-          hMin: null, hMax: null, target: null, targetKind: null,
-          score: 0, estado: 'Sin ejecuciones', delta: null, band: { min: 0, max: 0 }
+          hMin: null, hMax: null, target: null, targetKind: null, limite0: null,
+          score: 0, delta: null, band: { min: 0, max: 0 }
         }
   };
 }
@@ -231,19 +385,18 @@ export function recalcularPuntuaciones(R = state.report.data, refMode = state.ui
       for (const c of R.cols) t.metrics[c].refMode = mode;
       continue;
     }
-    const okMask = t.states.map(s => s === 'pass');
+    const okMask = t.ok;
     for (const c of R.cols) {
       if (ABSOLUTE.has(c)) {
         t.metrics[c].refMode = mode;
         continue;
       }
       const prev = t.metrics[c];
-      const next = scoreMetric(prev.vals, [], [], c, okMask, mode);
-      next.pre = prev.pre;
-      next.post = prev.post;
+      const next = scoreMetric(prev.vals, c, okMask, mode);
       t.metrics[c] = next;
     }
   }
+  contarEscalonesComunes(R);
   aplicarAlcanceMetricas(R);
 }
 
@@ -253,29 +406,60 @@ export function recalcularPuntuaciones(R = state.report.data, refMode = state.ui
  * registros en el CSV (marcados con `unexecuted: true`).
  * @param {object[]} rows filas ya parseadas con `dynamicTyping`.
  */
+function findBranchCommitIndex(rawHash, branchCommits) {
+  const h = String(rawHash || '').trim().toLowerCase();
+  if (!h || !branchCommits?.length) return -1;
+  const exact = branchCommits.findIndex(c => String(c.hash || '').toLowerCase() === h);
+  if (exact >= 0) return exact;
+  return branchCommits.findIndex(c => {
+    const ch = String(c.hash || '').toLowerCase();
+    return ch && (ch.startsWith(h) || h.startsWith(ch));
+  });
+}
+
 export function analyze(rows, refMode = state.ui.refMode) {
   const mode = normRefMode(refMode);
-  const excluded = new Set(CFG.EXCLUDED_COLS || []);
-  const validRows = (rows || []).filter(r => r.git_version != null && String(r.git_version).trim() !== '');
+  const branchCommits = getProjectRouteCommits();
+  const filterByBranch = branchCommits.length > 0;
+  let validRows = (rows || []).filter(r => r.git_version != null && String(r.git_version).trim() !== '');
+  let excludedNonMainCommits = 0;
+
+  if (filterByBranch && validRows.length) {
+    const ignoredHashes = new Set();
+    validRows = validRows.filter(r => {
+      if (findBranchCommitIndex(r.git_version, branchCommits) >= 0) return true;
+      ignoredHashes.add(String(r.git_version).trim().toLowerCase());
+      return false;
+    });
+    excludedNonMainCommits = ignoredHashes.size;
+  }
+
   const sampleRow = validRows[0] || {};
   let cols = Object.keys(sampleRow).filter(
     k => k !== 'git_version'
-      && !excluded.has(k)
       && !/(^|_)id$/i.test(k)
       && validRows.some(r => typeof r[k] === 'number' && Number.isFinite(r[k]))
   );
   if (!cols.length) {
-    cols = [...new Set((CFG.METRIC_SECTIONS || []).flatMap(s => s.metricas || []))]
-      .filter(c => !excluded.has(c));
+    cols = [...new Set((CFG.METRIC_SECTIONS || []).flatMap(s => s.metricas || []))];
   }
 
+  // Fecha de un commit: la del commit en git (lista de la rama), no la de la ejecución de sus tests.
+  // La fecha de ejecución (la más temprana de sus filas) queda aparte, y es la única cuando no hay rama.
   const cm = new Map();
   validRows.forEach(r => {
     const hash = String(r.git_version).trim();
     const f = String(r.fecha_ejecucion), c = cm.get(hash);
-    if (!c || f < c.fecha) cm.set(hash, { hash, fecha: f });
+    if (!c || f < c.fechaEjecucion) cm.set(hash, { hash, fecha: f, fechaEjecucion: f });
   });
   const commits = [...cm.values()];
+  if (filterByBranch) {
+    for (const c of commits) {
+      const fechaCommit = branchCommits[findBranchCommitIndex(c.hash, branchCommits)]?.fecha;
+      if (fechaCommit) c.fecha = String(fechaCommit);
+    }
+    commits.sort((a, b) => findBranchCommitIndex(a.hash, branchCommits) - findBranchCommitIndex(b.hash, branchCommits));
+  }
   const idx = new Map(commits.map((c, i) => [c.hash, i]));
   const bt = new Map();
   validRows.forEach(r => {
@@ -291,38 +475,44 @@ export function analyze(rows, refMode = state.ui.refMode) {
   const last = commits.length - 1, tests = [];
   for (const name of [...bt.keys()].sort()) {
     const ent = [...bt.get(name).values()].sort((a, b) => a.i - b.i).map(e => {
-      const failCount = e.reps.filter(isFail).length, skipCount = e.reps.filter(isSkip).length;
-      const vals = Object.fromEntries(cols.map(c => [c, median(e.reps.map(r => +r[c] || 0))]));
+      const passReps = e.reps.filter(isPass);
+      const ok = passReps.length > 0;
+      const sampleReps = ok ? passReps : e.reps;
+      const vals = Object.fromEntries(cols.map(c => {
+        // Una celda vacía significa "no medido en esta repetición", no cero
+        const conValor = rs => rs.filter(r => String(r[c] ?? '').trim() !== '');
+        let medidas = conValor(sampleReps);
+        // La fila copiada del commit anterior (runner con REDUCIR_SIN_CAMBIOS / REDUCIR_POR_TEST) solo
+        // completa el tiempo. En las demás métricas, si el commit tiene medición propia, se usa solo esa:
+        // si no, la mediana promediaría el valor propio con el copiado y suavizaría la serie.
+        if (!isTimeMetric(c)) {
+          const propias = medidas.filter(r => !esFilaCopiada(r));
+          if (propias.length) medidas = propias;
+        }
+        const nums = (medidas.length ? medidas : conValor(e.reps)).map(r => +r[c] || 0);
+        return [c, isTimeMetric(c) ? minVal(nums) : median(nums)];
+      }));
       const em = {};
       e.reps.filter(isFail).forEach(r => { const m = String(r.mensaje_error || '').trim(); if (m) em[m] = (em[m] || 0) + 1; });
       const ems = Object.entries(em).sort((a, b) => b[1] - a[1]);
       const sample = e.reps.at(-1) || {};
       return {
         i: e.i,
-        failed: failCount / e.reps.length > 0.5,
-        skipped: skipCount / e.reps.length > 0.5,
-        vals, nf: failCount, ns: skipCount, nr: e.reps.length,
-        err: ems[0]?.[0] || '', errN: ems.length,
+        ok,
+        vals, np: passReps.length, nr: e.reps.length,
+        err: ems[0]?.[0] || '',
         rutaCompleta: String(sample.ruta_completa || '').trim(),
         moduloArchivo: String(sample.modulo_archivo || '').trim(),
         marcadores: String(sample.marcadores || '').trim()
       };
     });
 
-    let seen = false, fixPos = -1;
-    ent.forEach((e, k) => { if (e.failed) seen = true; else if (!e.skipped && seen && fixPos < 0) fixPos = k; });
-    const util = e => !e.failed && !e.skipped;
-    const pre = (fixPos >= 0 ? ent.slice(0, fixPos) : (seen ? ent : [])).filter(util);
-    const post = (fixPos >= 0 ? ent.slice(fixPos) : (seen ? [] : ent)).filter(util);
-    const lastE = ent.at(-1), failing = lastE.failed, skipping = lastE.skipped;
-    const fase = skipping ? 'Omitido' : !seen ? 'Nunca falló' : fixPos < 0 ? 'Sin resolver' : failing ? 'Regresión (volvió a fallar)' : 'Resuelto';
-    const okMask = ent.map(util);
+    const lastE = ent.at(-1);
+    const okMask = ent.map(e => e.ok);
     const metrics = Object.fromEntries(cols.map(c => [
       c,
       (ABSOLUTE.has(c) ? absMetric : scoreMetric)(
         ent.map(e => e.vals[c]),
-        pre.map(e => e.vals[c]),
-        post.map(e => e.vals[c]),
         c,
         okMask,
         mode
@@ -333,13 +523,14 @@ export function analyze(rows, refMode = state.ui.refMode) {
     const nodeFunc = String((rutaParts.length > 1 ? rutaParts.at(-1) : name) || name).replace(/\[.*\]$/, '').trim();
 
     tests.push({
-      name, fase, failing, skipping, unexecuted: false,
-      errMsg: failing ? lastE.err : '', errRatio: `${lastE.nf}/${lastE.nr}`, errDistinct: lastE.errN,
-      absent: last >= 0 ? lastE.i !== last : false, score: 100, estado: 'Saludable',
-      fixCommit: fixPos >= 0 ? commits[ent[fixPos].i] : null, nCommits: ent.length, metrics,
+      name, skipping: false, unexecuted: false,
+      errMsg: lastE.ok ? '' : lastE.err,
+      absent: last >= 0 ? lastE.i !== last : false, score: 100,
+      nCommits: ent.length, metrics,
       dup: 0, xs: ent.map(e => e.i),
-      states: ent.map(e => e.failed ? 'fail' : e.skipped ? 'skip' : 'pass'),
-      fixK: fixPos >= 0 ? fixPos : null, rutaCompleta: lastE.rutaCompleta, filePath, nodeFunc,
+      ok: okMask,
+      passRatios: ent.map(e => `${e.np}/${e.nr}`),
+      rutaCompleta: lastE.rutaCompleta, filePath, nodeFunc,
       moduloArchivo: lastE.moduloArchivo, marcadores: lastE.marcadores
     });
   }
@@ -359,23 +550,17 @@ export function analyze(rows, refMode = state.ui.refMode) {
     const metrics = Object.fromEntries(cols.map(c => [c, unexecutedMetric(c, mode)]));
     tests.push({
       name: firma,
-      fase: 'Sin ejecuciones',
-      failing: false,
       skipping: false,
       unexecuted: true,
       errMsg: '',
-      errRatio: '0/0',
-      errDistinct: 0,
       absent: commits.length > 0,
       score: 0,
-      estado: 'Sin ejecuciones',
-      fixCommit: null,
       nCommits: 0,
       metrics,
       dup: 0,
       xs: [],
-      states: [],
-      fixK: null,
+      ok: [],
+      passRatios: [],
       rutaCompleta: filePath ? `${filePath}::${firma}` : firma,
       filePath,
       nodeFunc: firma,
@@ -387,53 +572,111 @@ export function analyze(rows, refMode = state.ui.refMode) {
   tests.sort((a, b) => a.name.localeCompare(b.name));
 
   const R = {
-    cols, commits, last: last >= 0 ? commits[last] : null, tests, global: 0, estadoGlobal: '',
+    cols, commits, last: last >= 0 ? commits[last] : null, tests, global: 0, globalEvaluable: false,
     refMode: mode,
-    failing: tests.filter(t => t.failing).length,
-    skipping: tests.filter(t => t.skipping && !t.unexecuted).length,
+    excludedNonMainCommits,
     dupTests: 0,
-    perCommit: commits.map((_, i) => {
-      let n = 0, f = 0, s = 0;
-      tests.forEach(t => {
-        const k = t.xs.indexOf(i);
-        if (k >= 0) { n++; if (t.states[k] === 'fail') f++; else if (t.states[k] === 'skip') s++; }
-      });
-      return { n, f, s };
-    })
+    perCommit: commits.map((_, i) => ({ n: tests.filter(t => t.xs.includes(i)).length }))
   };
+  contarEscalonesComunes(R);
   aplicarAlcanceMetricas(R);
   return R;
 }
 
+/**
+ * Avisos de la medición de un test: lo que el puntaje no dice y conviene comprobar. No cambian la salud,
+ * salvo `no_pasa`, que explica por qué es 0. Cada uno es { id, corto, texto }.
+ *  - no_pasa: pasó en algún commit, pero no en el último.
+ *  - sin_asentar: con menos de OBJETIVO_MIN_COMMITS commits exitosos el objetivo sale de esos mismos
+ *    valores, así que un 100 no dice nada todavía. Si el test no pasa, basta con `no_pasa`.
+ *  - salto_consultas: las consultas se multiplicaron o dividieron por AVISO_SALTO_CONSULTAS o más entre dos
+ *    commits exitosos seguidos; el test puede haber pasado sin llegar al código que prueba.
+ */
+function avisosDe(t, R) {
+  if (t.unexecuted || t.skipping || t.excluded) return [];
+  const hash = k => String(R.commits[t.xs[k]]?.hash || '').slice(0, 7);
+  const idx = t.ok.flatMap((ok, k) => (ok ? [k] : []));
+  if (!idx.length) return [];
+  const out = [];
+
+  if (t.failing) {
+    const ult = idx.at(-1);
+    out.push({
+      id: 'no_pasa',
+      corto: 'No pasa',
+      texto: `No pasa en el último commit: falla desde ${hash(ult + 1)} (la última vez que pasó fue en ${hash(ult)}). Su salud es 0 y las medidas mostradas son de una corrida fallida.`
+    });
+  }
+
+  const minCommits = Math.round(Number(CFG.OBJETIVO_MIN_COMMITS) || 0);
+  if (!t.failing && idx.length < minCommits) {
+    out.push({
+      id: 'sin_asentar',
+      corto: 'Sin asentar',
+      texto: `Objetivo sin asentar: pasa en ${idx.length} ${idx.length === 1 ? 'commit' : 'commits'} (se piden ${minCommits}). El objetivo sale de esos mismos valores, así que la salud todavía no dice si el costo es alto.`
+    });
+  }
+
+  const factor = Number(CFG.AVISO_SALTO_CONSULTAS) || 0;
+  const consultas = t.metrics.consultas_db;
+  if (factor > 1 && consultas && !consultas.ignored) {
+    let salto = null;
+    for (let p = 1; p < idx.length; p++) {
+      const a = consultas.vals[idx[p - 1]];
+      const b = consultas.vals[idx[p]];
+      const veces = Math.max(a, b) / Math.max(1, Math.min(a, b));
+      if (veces >= factor && (!salto || veces > salto.veces)) salto = { a, b, veces, k: idx[p] };
+    }
+    if (salto) {
+      out.push({
+        id: 'salto_consultas',
+        corto: 'Salto de consultas',
+        texto: `Las consultas pasan de ${fmt(salto.a)} a ${fmt(salto.b)} en ${hash(salto.k)} sin que cambie el resultado: comprobar que el test llega al código que prueba en los dos tramos (por ejemplo, que no lo redirigen al ingreso).`
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Completa cada escalón con cuántos tests de la historia suben en esa métrica en el mismo commit
+ * (`suben` de `medidos`, los que pasan en ese commit y en su commit exitoso anterior). Si suben casi
+ * todos, la causa es común (una dependencia, el middleware, una vista compartida) y no propia del test.
+ */
+function contarEscalonesComunes(R) {
+  for (const c of R.cols) {
+    if (ABSOLUTE.has(c)) continue;
+    const porCommit = new Map();
+    for (const t of R.tests) {
+      const m = t.metrics[c];
+      if (t.unexecuted || m.noise == null) continue;
+      let prev = null;
+      t.ok.forEach((ok, k) => {
+        if (!ok) return;
+        if (prev !== null) {
+          const n = porCommit.get(t.xs[k]) || { suben: 0, medidos: 0 };
+          n.medidos++;
+          if (m.vals[k] - m.vals[prev] > m.noise) n.suben++;
+          porCommit.set(t.xs[k], n);
+        }
+        prev = k;
+      });
+    }
+    for (const t of R.tests) {
+      const e = t.metrics[c].escalon;
+      if (e) Object.assign(e, porCommit.get(t.xs[e.i]));
+    }
+  }
+}
+
 /* ══════════════════════════════════════════════════════════════════════
- * 1b · Alcance de métricas por test (sección "Métricas (No aplicables)" del .md)
+ * 1b · Alcance de métricas por test (etiquetas del sistema del .md)
  * ══════════════════════════════════════════════════════════════════════ */
 
 /** Normaliza un nombre de métrica para comparar: minúsculas, sin tildes ni separadores. */
 const normMetrica = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9*]+/g, '');
 
 const SEP_RE = /^(.*?)\s*(?::|—|–|\s-\s)\s*([\s\S]*)$/;
-
-/**
- * Formato común de las secciones por métrica ("Métricas (No aplicables)" y "Diagnóstico"):
- * una línea por entrada, `[!]identificador[: texto]`. El prefijo `!` (solo en sección 5)
- * fuerza que la métrica aplique aunque coincida con una regla automática.
- * El identificador es la columna del CSV, su nombre corto o un patrón con `*`.
- */
-export function parseEntradasMetrica(texto) {
-  return String(texto || '')
-    .split('\n')
-    .map(l => l.replace(/^\s*(?:[-*•]\s+)/, '').trim())
-    .filter(Boolean)
-    .map(l => {
-      const m = l.match(SEP_RE);
-      const rawPatron = (m ? m[1] : l).replace(/`/g, '').trim();
-      const forceApply = rawPatron.startsWith('!');
-      const patron = forceApply ? rawPatron.slice(1).trim() : rawPatron;
-      return { patron, motivo: (m ? m[2] : '').trim(), forceApply };
-    })
-    .filter(x => x.patron && !/^(ninguna?|n\/a|-)\.?$/i.test(x.patron));
-}
 
 /** Columnas del CSV a las que apunta un patrón (columna exacta, nombre corto o comodín `*`). */
 function columnasDePatron(patron, cols) {
@@ -446,75 +689,285 @@ function columnasDePatron(patron, cols) {
   });
 }
 
-/** Map(columna → texto) de una sección (ignora overrides `!`). Una entrada exacta gana sobre un comodín. */
-function resolverEntradas(texto, cols) {
-  const out = new Map(), rank = new Map();
-  for (const { patron, motivo, forceApply } of parseEntradasMetrica(texto)) {
-    if (forceApply) continue;
-    const r = patron.includes('*') ? 1 : 2;
-    for (const c of columnasDePatron(patron, cols)) {
-      if (!out.has(c) || r > rank.get(c) || (r === rank.get(c) && motivo)) { out.set(c, motivo); rank.set(c, r); }
-    }
-  }
-  return out;
+/* ── Etiquetas del sistema (sección 8 del caso en el .md) ──
+ * Cada etiqueta puede estar ausente, afirmada (`sin_db`) o negada (`!sin_db`).
+ * Verificación y aplicación son procesos independientes y válidos para cualquier etiqueta:
+ *   · verificarEtiquetas: evalúa SOLO las etiquetas que no están escritas y escribe las que correspondan.
+ *   · metricasIgnoradasPorEtiquetasDe: solo lee las etiquetas escritas; una etiqueta negada no se aplica.
+ * Las definiciones (qué se verifica y qué se aplica) viven en CFG.ETIQUETAS.
+ */
+
+const etiquetasDefinidas = () =>
+  (Array.isArray(CFG.ETIQUETAS) ? CFG.ETIQUETAS : []).filter(d => d?.id);
+
+/** Etiquetas fijas (un id, un switch). Las dinámicas, como el ajuste de salud, se escriben con otro formato. */
+const etiquetasFijas = () => etiquetasDefinidas().filter(d => !d.dinamica);
+
+/* ── Ajuste de salud por métrica (etiqueta dinámica `ajuste_salud`) ──
+ * Formato en la sección 8: `<metrica>:sum_<N>` o `<metrica>:res_<N>`, con N entre 0 y 100, y `!` delante
+ * para dejarla escrita sin aplicarla. La métrica es una columna del CSV, su nombre corto o un patrón con `*`.
+ *   sum_N: la salud de la métrica sube un N % de lo que le falta para 100 (sum_100 la deja en 100).
+ *   res_N: la salud de la métrica baja un N % de lo que tiene (res_100 la deja en 0).
+ * N = 0 no cambia nada. El resultado siempre queda entre 0 y 100.
+ */
+const AJUSTE_SALUD_RE = /^(.+?):(sum|res)_(\d{1,3})$/;
+
+/** Definición de la etiqueta dinámica de ajuste de salud en CFG.ETIQUETAS (null si no está). */
+export const definicionAjusteSalud = () => etiquetasDefinidas().find(d => d.dinamica === 'ajuste_salud') || null;
+
+/** `{ metrica, modo: 'sum' | 'res', pct }` de un id de etiqueta, o null si no es un ajuste de salud. */
+export function parseAjusteSalud(id) {
+  const m = String(id || '').trim().toLowerCase().replace(/^!/, '').match(AJUSTE_SALUD_RE);
+  if (!m) return null;
+  const metrica = m[1].trim();
+  const pct = Number(m[3]);
+  if (!metrica || pct > 100) return null;
+  return { metrica, modo: m[2], pct };
 }
 
-/** Resuelve la sección 5 separando exclusiones manuales y overrides positivos (`!`). */
-function resolverAlcanceManual(texto, cols) {
-  const ignored = new Map();
-  const forced = new Set();
-  const rank = new Map();
+/** Id de etiqueta de un ajuste de salud. */
+export function formatAjusteSalud({ metrica = '', modo = 'sum', pct = 0 } = {}) {
+  const n = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  return `${String(metrica).trim().toLowerCase()}:${modo === 'res' ? 'res' : 'sum'}_${n}`;
+}
 
-  for (const { patron, motivo, forceApply } of parseEntradasMetrica(texto)) {
-    const r = patron.includes('*') ? 1 : 2;
-    for (const c of columnasDePatron(patron, cols)) {
-      const prevRank = rank.get(c) ?? 0;
-      if (r < prevRank) continue;
-      if (r === prevRank && !forceApply && ignored.has(c) && !motivo) continue;
-      rank.set(c, r);
-      if (forceApply) {
-        ignored.delete(c);
-        forced.add(c);
-      } else {
-        forced.delete(c);
-        ignored.set(c, motivo);
-      }
-    }
-  }
-  return { ignored, forced };
+/** Salud de una métrica tras un ajuste: sum sube hacia 100 y res baja hacia 0, en un `pct` % del tramo. */
+export function aplicarAjusteSaludAPuntaje(score, modo, pct) {
+  const s = clamp(Number(score) || 0, 0, 100);
+  const f = clamp(Number(pct) || 0, 0, 100) / 100;
+  return Math.round(clamp(modo === 'res' ? s - s * f : s + (100 - s) * f, 0, 100));
 }
 
 /**
- * Detecta métricas no aplicables automáticamente a partir de CFG.AUTO_NO_APLICA.
- * Exige al menos un commit exitoso (PASSED) y que las columnas clave sean 0 en todos ellos.
+ * Ajustes de salud escritos en un test, en el orden del .md:
+ * [{ id, estado: 'on' | 'off', metrica, modo, pct, cols }]. `cols` son las columnas a las que apunta.
  */
-export function metricasAutoNoAplicablesDe(t, cols) {
+export function ajustesSaludDe(t, cols = state.report.data?.cols || []) {
+  if (!definicionAjusteSalud()) return [];
+  const out = [];
+  for (const [id, estado] of etiquetasDe(t)) {
+    const a = parseAjusteSalud(id);
+    if (a) out.push({ id, estado, ...a, cols: columnasDePatron(a.metrica, cols) });
+  }
+  return out;
+}
+
+/** Etiquetas escritas en un texto: Map(id → 'on' | 'off'), donde 'off' es la negada con `!`. */
+export function parseEtiquetas(texto) {
   const out = new Map();
-  const reglas = Array.isArray(CFG.AUTO_NO_APLICA) ? CFG.AUTO_NO_APLICA : [];
-  if (!t || !reglas.length) return out;
+  for (const raw of String(texto || '').split(/[\n,;]+/)) {
+    const tok = raw.replace(/^\s*(?:[-*•]\s+)/, '').replace(/`/g, '').trim().toLowerCase();
+    if (!tok || /^(ninguna?|n\/a|-)\.?$/.test(tok)) continue;
+    const off = tok.startsWith('!');
+    const id = (off ? tok.slice(1) : tok).trim();
+    if (id) out.set(id, off ? 'off' : 'on');
+  }
+  return out;
+}
 
-  const passIdx = [];
-  (t.states || []).forEach((s, k) => { if (s === 'pass') passIdx.push(k); });
-  if (!passIdx.length) return out;
+/** Etiquetas del sistema escritas en la documentación de un test. */
+export const etiquetasDe = t => parseEtiquetas(mdInfoDe(t)?.data?.etiquetas);
 
-  for (const regla of reglas) {
-    const checkCols = (regla?.cuando_cero || []).filter(c => cols.includes(c) && t.metrics?.[c]);
-    if (!checkCols.length) continue;
+const serializarEtiquetas = m => [...m].map(([id, st]) => (st === 'off' ? `!${id}` : id)).join('\n');
 
-    const todasCero = checkCols.every(c => {
-      const vals = t.metrics[c].vals || [];
-      return passIdx.every(k => Number(vals[k]) === 0);
+/** Verificación de una etiqueta: ¿corresponde al test? Solo evalúa; no escribe nada. */
+function verificarEtiqueta(def, t, cols) {
+  const passIdx = (t.ok || []).flatMap((flag, k) => (flag ? [k] : []));
+  const claves = (def.cuando_cero || []).filter(c => cols.includes(c) && t.metrics?.[c]);
+  if (!claves.length || !passIdx.length) return false;
+  return claves.every(c => passIdx.every(k => Number(t.metrics[c].vals[k]) === 0));
+}
+
+/**
+ * Verificación de etiquetas: para cada test con caso en el .md evalúa solo las etiquetas que no están
+ * escritas (ni afirmadas ni negadas) y escribe en el .md las que correspondan.
+ * Devuelve la cantidad de tests cuyo caso recibió etiquetas nuevas.
+ */
+export function verificarEtiquetas(R = state.report.data) {
+  if (!R || !state.md.raw) return 0;
+  let tocados = 0;
+  for (const t of R.tests) {
+    const info = mdInfoDe(t);
+    if (!info?.data) continue;
+    const doc = info.data;
+    const tags = parseEtiquetas(doc.etiquetas);
+    let cambio = false;
+    // Migración: "Omitido" dejó de ser una prioridad del campo Etiqueta QA y pasó a ser una etiqueta del sistema
+    if (esEtiquetaOmitida(doc.etiqueta)) {
+      const def = etiquetasDefinidas().find(d => d.omite_test);
+      if (def) {
+        state.md.raw = upsertDocCampoEnMd(state.md.raw, {
+          labelId: info.labelId, titulo: doc.titulo || t.name, testName: t.name,
+          campo: 'etiqueta', valor: '', removeIfEmpty: true
+        });
+        doc.etiqueta = '';
+        if (!tags.has(String(def.id).toLowerCase())) tags.set(String(def.id).toLowerCase(), 'on');
+        cambio = true;
+      }
+    }
+    const pendientes = t.unexecuted ? [] : etiquetasFijas().filter(d => !tags.has(String(d.id).toLowerCase()));
+    for (const def of pendientes) {
+      if (verificarEtiqueta(def, t, R.cols)) {
+        tags.set(String(def.id).toLowerCase(), 'on');
+        cambio = true;
+      }
+    }
+    if (!cambio) continue;
+    const valor = serializarEtiquetas(tags);
+    state.md.raw = upsertDocCampoEnMd(state.md.raw, {
+      labelId: info.labelId, titulo: doc.titulo || t.name, testName: t.name, campo: 'etiquetas', valor
     });
-    if (!todasCero) continue;
+    doc.etiquetas = normalizeDocDisplay(valor);
+    tocados++;
+  }
+  return tocados;
+}
 
-    const motivo = String(regla.motivo || 'No aplica').trim();
-    for (const pat of (regla.metricas || [])) {
+/** Aplicación de etiquetas: solo lee las del test. Map(columna → { tag, motivo }) de las métricas sin uso. */
+export function metricasIgnoradasPorEtiquetasDe(t, cols) {
+  const out = new Map();
+  if (!t) return out;
+  const tags = etiquetasDe(t);
+  for (const def of etiquetasDefinidas()) {
+    if (tags.get(String(def.id).toLowerCase()) !== 'on') continue;
+    const motivo = String(def.motivo || 'No aplica').trim();
+    for (const pat of (def.metricas || [])) {
       for (const c of columnasDePatron(pat, cols)) {
-        if (!out.has(c)) out.set(c, motivo);
+        if (!out.has(c)) out.set(c, { tag: def.id, motivo });
       }
     }
   }
   return out;
+}
+
+/** Etiqueta escrita y afirmada que excluye el test completo de la salud (null si no hay). */
+function exclusionPorEtiquetasDe(t) {
+  const tags = etiquetasDe(t);
+  return etiquetasDefinidas().find(
+    d => d.excluye_test && tags.get(String(d.id).toLowerCase()) === 'on'
+  ) || null;
+}
+
+/**
+ * ¿El test está omitido? Por una etiqueta afirmada con `omite_test`, o por un "Omitido"
+ * heredado en el campo Etiqueta QA que aún no se migró (y cuya etiqueta no está negada).
+ */
+function omisionPorEtiquetasDe(t) {
+  const tags = etiquetasDe(t);
+  const defs = etiquetasDefinidas().filter(d => d.omite_test);
+  if (defs.some(d => tags.get(String(d.id).toLowerCase()) === 'on')) return true;
+  return esEtiquetaOmitida(mdInfoDe(t)?.data?.etiqueta)
+    && defs.every(d => tags.get(String(d.id).toLowerCase()) !== 'off');
+}
+
+/** ¿Alguna etiqueta escrita y afirmada pide la marca @pytest.mark.skip en el código del test? */
+export function marcaSkipPorEtiquetasDe(t) {
+  const tags = etiquetasDe(t);
+  return etiquetasDefinidas().some(d => d.marca_skip && tags.get(String(d.id).toLowerCase()) === 'on');
+}
+
+/**
+ * Color con que una etiqueta pide resaltar la fila del test: 'amarillo', 'gris' o '' (no resalta).
+ * `resalta_fila: true` (configuraciones anteriores) equivale a 'amarillo'.
+ */
+export function colorResaltadoDe(def) {
+  const v = def?.resalta_fila;
+  if (v === true) return 'amarillo';
+  const s = String(v || '').trim().toLowerCase();
+  return s === 'amarillo' || s === 'gris' ? s : '';
+}
+
+/** Color de resaltado de la fila del test: el de la primera etiqueta afirmada que lo pide, en el orden de CFG.ETIQUETAS. */
+function resaltadoPorEtiquetasDe(t) {
+  const tags = etiquetasDe(t);
+  const def = etiquetasDefinidas().find(d => colorResaltadoDe(d) && tags.get(String(d.id).toLowerCase()) === 'on');
+  return def ? colorResaltadoDe(def) : '';
+}
+
+/**
+ * Etiquetas del sistema de un test para la interfaz: primero las definidas en CFG.ETIQUETAS
+ * y después las escritas en el .md que no están definidas (no tienen efecto).
+ * Cada una: { id, estado: 'on' | 'off' | '', motivo, definida }.
+ */
+export function etiquetasSistemaDe(t) {
+  const tags = etiquetasDe(t);
+  const defs = etiquetasFijas();
+  const conAjuste = Boolean(definicionAjusteSalud());
+  const out = defs.map(d => {
+    const id = String(d.id).toLowerCase();
+    return { id, estado: tags.get(id) || '', motivo: String(d.motivo || '').trim(), definida: true, resalta: colorResaltadoDe(d) };
+  });
+  const conocidas = new Set(out.map(e => e.id));
+  for (const [id, estado] of tags) {
+    if (conocidas.has(id) || (conAjuste && parseAjusteSalud(id))) continue;
+    out.push({ id, estado, motivo: 'No definida en config.json; no tiene efecto', definida: false });
+  }
+  return out;
+}
+
+/**
+ * Escribe en el .md el estado de una etiqueta del sistema de un test:
+ * 'on' la afirma, 'off' la niega (`!id`) y '' la quita. Devuelve true si el .md cambió.
+ * Si el campo queda sin etiquetas, se elimina del caso.
+ */
+export function setEtiquetaSistema(t, id, estado) {
+  const info = mdInfoDe(t);
+  if (!info?.data || !state.md.raw) return false;
+  const key = String(id || '').trim().toLowerCase().replace(/^!/, '');
+  if (!key) return false;
+  const doc = info.data;
+  const tags = parseEtiquetas(doc.etiquetas);
+  const prev = tags.get(key) || '';
+  const next = estado === 'on' || estado === 'off' ? estado : '';
+  if (prev === next) return false;
+  if (next) tags.set(key, next);
+  else tags.delete(key);
+  const valor = serializarEtiquetas(tags);
+  state.md.raw = upsertDocCampoEnMd(state.md.raw, {
+    labelId: info.labelId, titulo: doc.titulo || t.name, testName: t.name,
+    campo: 'etiquetas', valor, removeIfEmpty: !valor
+  });
+  doc.etiquetas = valor ? normalizeDocDisplay(valor) : '';
+  return true;
+}
+
+/**
+ * Reemplaza en el .md la etiqueta `prevId` por `nextId` con el estado dado, en el mismo lugar de la lista
+ * (sirve para editar un ajuste de salud). Sin `prevId` la agrega al final; sin `nextId` o con estado ''
+ * la quita. Devuelve true si el .md cambió.
+ */
+export function reemplazarEtiquetaSistema(t, prevId, nextId, estado) {
+  const info = mdInfoDe(t);
+  if (!info?.data || !state.md.raw) return false;
+  const norm = id => String(id || '').trim().toLowerCase().replace(/^!/, '');
+  const prev = norm(prevId);
+  const next = norm(nextId);
+  const st = estado === 'on' || estado === 'off' ? estado : '';
+  const doc = info.data;
+  const tags = parseEtiquetas(doc.etiquetas);
+  const nuevas = new Map();
+  let puesta = false;
+  for (const [id, e] of tags) {
+    if (id === prev) {
+      if (next && st && !puesta) { nuevas.set(next, st); puesta = true; }
+      continue;
+    }
+    if (id === next) {
+      if (next && st && !puesta) { nuevas.set(next, st); puesta = true; }
+      continue;
+    }
+    nuevas.set(id, e);
+  }
+  if (next && st && !puesta) nuevas.set(next, st);
+  const antes = serializarEtiquetas(tags);
+  const valor = serializarEtiquetas(nuevas);
+  if (antes === valor) return false;
+  state.md.raw = upsertDocCampoEnMd(state.md.raw, {
+    labelId: info.labelId, titulo: doc.titulo || t.name, testName: t.name,
+    campo: 'etiquetas', valor, removeIfEmpty: !valor
+  });
+  doc.etiquetas = valor ? normalizeDocDisplay(valor) : '';
+  return true;
 }
 
 /**
@@ -558,43 +1011,12 @@ export function agruparColumnasPorSeccion(cols = []) {
     .map(({ id, title, cols: cList }) => ({ id, title, cols: cList }));
 }
 
-/** Métricas declaradas manualmente como no aplicables en el .md: Map(columna → motivo). */
-export const metricasIgnoradasManualDe = (t, cols) =>
-  resolverAlcanceManual(mdInfoDe(t)?.data?.metricas, cols).ignored;
-
-/** Métricas forzadas manualmente a aplicar (`!`) en el .md: Set(columna). */
-export const metricasForzadasDe = (t, cols) =>
-  resolverAlcanceManual(mdInfoDe(t)?.data?.metricas, cols).forced;
-
-/** Métricas efectivas no aplicables al test (manuales + automáticas no forzadas): Map(columna → motivo). */
-export function metricasIgnoradasDe(t, cols) {
-  const { ignored: manualIgn, forced } = resolverAlcanceManual(mdInfoDe(t)?.data?.metricas, cols);
-  const autoIgn = metricasAutoNoAplicablesDe(t, cols);
-  const out = new Map();
-  for (const c of cols) {
-    if (manualIgn.has(c)) out.set(c, manualIgn.get(c));
-    else if (autoIgn.has(c) && !forced.has(c)) out.set(c, autoIgn.get(c));
-  }
-  return out;
-}
-
-/** Diagnóstico escrito en el .md para cada métrica del test: Map(columna → detalle). */
-export const diagnosticosDe = (t, cols) => resolverEntradas(mdInfoDe(t)?.data?.diagnostico, cols);
-
-const serializarEntradas = es => es.map(e => {
-  const p = e.forceApply ? `!${e.patron}` : e.patron;
-  return e.motivo ? `${p}: ${e.motivo}` : p;
-}).join('\n');
-
-/** Texto de una sección normalizado (una entrada por línea, sin "Ninguna."). */
-export const normalizarEntradas = texto => serializarEntradas(parseEntradasMetrica(texto));
-
-const AJUSTE_KEY_ALIASES = {
-  obj: 'target', objetivo: 'target', target: 'target',
-  max: 'max', maximo: 'max', hmax: 'max',
-  min: 'min', minimo: 'min', hmin: 'min',
-  ok: 'ok', ideal: 'ok',
-  risk: 'risk', riesgo: 'risk'
+const AJUSTE_KEYS = {
+  obj: 'target',
+  max: 'max',
+  min: 'min',
+  ok: 'ok',
+  risk: 'risk'
 };
 
 const AJUSTE_SERIAL_ORDER = [
@@ -609,7 +1031,7 @@ const fmtParamMd = n => (n === 0 ? '0' : String(Number(n)));
 const cleanReasonMd = s => String(s ?? '').replace(/\s*\n\s*/g, ' ').replace(/\|/g, '/').trim();
 
 /**
- * Parsea la sección "7. Ajustes de gráficos (Parámetros manuales)".
+ * Parsea la sección "5. Ajustes de gráficos (Parámetros manuales)".
  * Formato por línea:
  *   metrica: obj=0.25, max=0.8 | descripción opcional
  */
@@ -630,9 +1052,9 @@ export function parseAjustesMetrica(texto) {
 
     const params = {};
     for (const token of paramsPart.split(/[,;]+/)) {
-      const kv = token.trim().match(/^([a-zA-ZáéíóúÁÉÍÓÚ_]+)\s*=\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)$/);
+      const kv = token.trim().match(/^([a-zA-Z]+)\s*=\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)$/);
       if (!kv) continue;
-      const key = AJUSTE_KEY_ALIASES[normMetrica(kv[1])];
+      const key = AJUSTE_KEYS[kv[1].toLowerCase()];
       const val = Number(kv[2]);
       if (key && Number.isFinite(val)) params[key] = val;
     }
@@ -658,7 +1080,7 @@ function formatAjusteEntry({ patron, params, reason }) {
 
 const serializarAjustes = es => es.map(formatAjusteEntry).filter(Boolean).join('\n');
 
-/** Texto normalizado de la sección 7 (vacío si no hay ajustes). */
+/** Texto normalizado de la sección 5 (vacío si no hay ajustes). */
 export const normalizarAjustes = texto => serializarAjustes(parseAjustesMetrica(texto));
 
 /** Ajustes manuales vigentes para un test: Map(columna → { target?, max?, min?, ok?, risk?, reason }). */
@@ -677,11 +1099,6 @@ export function ajustesDe(t, cols) {
         }
       }
     }
-  } else if (!info && t?.name) {
-    for (const c of cols) {
-      const sess = state.ui.sessionAjustes.get(`${t.name}::${c}`);
-      if (sess) out.set(c, { ...sess });
-    }
   }
   return out;
 }
@@ -689,7 +1106,7 @@ export function ajustesDe(t, cols) {
 /** Aplica (de forma idempotente) ajustes manuales sobre una métrica a partir de `m.auto`. */
 function aplicarAjusteSobreMetrica(m, col, ov) {
   if (m.abs) {
-    const base = m.auto || { ok: CFG.DUP_OK, risk: CFG.DUP_RISK, score: m.score, estado: m.estado };
+    const base = m.auto || { ok: CFG.DUP_OK, risk: CFG.DUP_RISK, score: m.score };
     const hasOk = ov?.ok != null && Number.isFinite(ov.ok);
     const hasRisk = ov?.risk != null && Number.isFinite(ov.risk);
     const okLim = hasOk ? ov.ok : base.ok;
@@ -697,8 +1114,7 @@ function aplicarAjusteSobreMetrica(m, col, ov) {
 
     m.ok = okLim;
     m.risk = riskLim;
-    m.score = m.v <= okLim ? 100 : m.v <= riskLim ? 50 : 0;
-    m.estado = m.v <= okLim ? 'Ideal' : m.v <= riskLim ? 'En riesgo' : 'No aceptable';
+    m.score = absScore(m.v, okLim, riskLim);
     m.isCustom = hasOk || hasRisk;
     m.custom = m.isCustom ? { ...(hasOk ? { ok: okLim } : {}), ...(hasRisk ? { risk: riskLim } : {}) } : null;
     m.customReason = m.isCustom ? (ov?.reason || '') : '';
@@ -711,23 +1127,26 @@ function aplicarAjusteSobreMetrica(m, col, ov) {
   const hasTarget = ov?.target != null && Number.isFinite(ov.target);
   const hasMax = ov?.max != null && Number.isFinite(ov.max);
   const hasMin = ov?.min != null && Number.isFinite(ov.min);
+  const fl = m.noise ?? piso(col);
 
   const target = hasTarget ? ov.target : base.target;
-  const hMax = hasMax ? ov.max : base.hMax;
   const hMin = hasMin ? ov.min : base.hMin;
   const targetKind = hasTarget ? 'manual' : base.targetKind;
+  // `max` del .md es la línea de 0 puntos. Sin él, el límite se recalcula desde el objetivo vigente.
+  const limite0 = hasMax ? ov.max : (hasTarget ? limiteCeroDe(target, base.hMax, col, fl) : base.limite0);
 
   m.target = target;
-  m.hMax = hMax;
+  m.hMax = base.hMax;
   m.hMin = hMin;
+  m.limite0 = limite0;
   m.targetKind = targetKind;
   m.ref = targetKind || m.refMode;
-  m.band = { min: target ?? 0, max: hMax ?? 0 };
+  m.band = { min: target ?? 0, max: limite0 ?? 0 };
   m.isCustom = hasTarget || hasMax || hasMin;
   m.custom = m.isCustom
     ? {
         ...(hasTarget ? { target } : {}),
-        ...(hasMax ? { max: hMax } : {}),
+        ...(hasMax ? { max: limite0 } : {}),
         ...(hasMin ? { min: hMin } : {})
       }
     : null;
@@ -735,25 +1154,11 @@ function aplicarAjusteSobreMetrica(m, col, ov) {
 
   if (!m.isCustom) {
     m.score = base.score;
-    m.estado = base.estado;
     m.delta = base.delta;
     return;
   }
 
-  const fl = piso(col);
-  let score;
-  if (target === null || hMax === null) {
-    score = 0;
-  } else if (m.v <= target + fl) {
-    score = 100;
-  } else if (hMax - target <= fl) {
-    score = 0;
-  } else {
-    score = Math.round(clamp(100 * (hMax - m.v) / (hMax - target), 0, 100));
-  }
-
-  m.score = score;
-  m.estado = estadoDe(score);
+  m.score = target === null ? 0 : puntajeEvolutivo(m.v, target, limite0, fl, col);
   m.delta = target == null
     ? null
     : target !== 0
@@ -762,7 +1167,7 @@ function aplicarAjusteSobreMetrica(m, col, ov) {
 }
 
 /**
- * Devuelve el texto de la sección 7 tras fijar (`ajuste` = { params, reason })
+ * Devuelve el texto de la sección 5 tras fijar (`ajuste` = { params, reason })
  * o eliminar (`ajuste` = null) el ajuste de una métrica.
  */
 export function editarAjusteMetrica(seccion, cols, col, ajuste = null) {
@@ -795,224 +1200,117 @@ export function editarAjusteMetrica(seccion, cols, col, ajuste = null) {
 }
 
 /**
- * Devuelve el texto de la sección tras fijar (`texto` = string) o quitar (`texto` = null) la
- * entrada de una métrica. Con `{ forceApply: true }` escribe `!columna` para anular una regla
- * automática. Si la métrica estaba cubierta por un comodín, se despliega en una línea por columna.
- */
-export function editarEntradaMetrica(seccion, cols, col, texto = null, { forceApply = false } = {}) {
-  const nuevas = [];
-  let colocada = false;
-  for (const e of parseEntradasMetrica(seccion)) {
-    const cubiertas = columnasDePatron(e.patron, cols);
-    if (!cubiertas.includes(col)) { nuevas.push(e); continue; }
-    if (cubiertas.length === 1 && texto !== null && !colocada) {
-      nuevas.push({ patron: e.patron, motivo: texto, forceApply });
-      colocada = true;
-      continue;
-    }
-    for (const c of cubiertas) {
-      if (c !== col) nuevas.push({ patron: c, motivo: e.motivo, forceApply: e.forceApply });
-    }
-  }
-  if (texto !== null && !colocada) {
-    nuevas.push({ patron: col, motivo: texto, forceApply });
-  }
-  return serializarEntradas(nuevas);
-}
-
-/**
- * (Re)calcula lo que depende de qué métricas aplican a cada test: combina reglas automáticas
- * (CFG.AUTO_NO_APLICA) con exclusiones/overrides del .md, actualiza salud, estado y duplicadas.
+ * (Re)calcula lo que depende de qué métricas aplican a cada test según sus etiquetas
+ * del sistema y sus ajustes manuales: actualiza salud, estado y duplicadas.
  */
 export function aplicarAlcanceMetricas(R = state.report.data) {
   if (!R) return;
   for (const t of R.tests) {
-    const { ignored: manualIgn, forced } = resolverAlcanceManual(mdInfoDe(t)?.data?.metricas, R.cols);
-    const autoIgn = metricasAutoNoAplicablesDe(t, R.cols);
-    const ign = new Map();
-    for (const c of R.cols) {
-      if (manualIgn.has(c)) ign.set(c, manualIgn.get(c));
-      else if (autoIgn.has(c) && !forced.has(c)) ign.set(c, autoIgn.get(c));
-    }
-    const dg = diagnosticosDe(t, R.cols);
+    t.skipping = omisionPorEtiquetasDe(t);
+    const excl = exclusionPorEtiquetasDe(t);
+    t.excluded = excl ? String(excl.motivo || 'Excluido').trim() : '';
+    t.excludedTag = excl ? String(excl.id) : '';
+    t.excludedShort = excl ? String(excl.corto || 'EXCL').trim() : '';
+    t.excludedBadge = excl ? String(excl.badge || 'Excluido').trim() : '';
+    t.resaltada = resaltadoPorEtiquetasDe(t);
+    // Un test que no pasa en su último commit vale 0, sin ajustes: sus medidas son de una corrida fallida
+    t.failing = !t.unexecuted && !t.ok.at(-1);
+    const ign = metricasIgnoradasPorEtiquetasDe(t, R.cols);
     const aj = ajustesDe(t, R.cols);
-    t.ignored = ign;
+    const ajSalud = ajustesSaludDe(t, R.cols).filter(a => a.estado === 'on');
     for (const c of R.cols) {
+      const m = t.metrics[c];
+      m.scoreSinAjuste = null;
+      m.ajustesSalud = [];
       if (!t.unexecuted) {
-        aplicarAjusteSobreMetrica(t.metrics[c], c, aj.get(c) || null);
+        aplicarAjusteSobreMetrica(m, c, aj.get(c) || null);
+        // Ajuste de salud (etiqueta dinámica): se aplica sobre el puntaje ya calculado, en el orden del .md
+        const propios = ajSalud.filter(a => a.cols.includes(c));
+        if (propios.length) {
+          m.scoreSinAjuste = m.score;
+          for (const a of propios) m.score = aplicarAjusteSaludAPuntaje(m.score, a.modo, a.pct);
+          m.ajustesSalud = propios.map(a => ({ id: a.id, modo: a.modo, pct: a.pct }));
+        }
+        if (t.failing && !m.abs) m.score = 0;
       }
-      const isManual = manualIgn.has(c);
-      const isAuto = !isManual && autoIgn.has(c) && !forced.has(c);
-      t.metrics[c].ignored = isManual || isAuto;
-      t.metrics[c].ignoredAuto = isAuto;
-      t.metrics[c].autoCandidate = autoIgn.has(c);
-      t.metrics[c].forcedApply = autoIgn.has(c) && forced.has(c);
-      t.metrics[c].ignoredReason = isManual ? manualIgn.get(c) : (isAuto ? autoIgn.get(c) : '');
-      t.metrics[c].diag = dg.get(c) || '';
+      m.ignored = ign.has(c);
+      m.ignoredReason = ign.get(c)?.motivo || '';
     }
-    if (t.unexecuted) {
+    t.avisos = avisosDe(t, R);
+    if (t.unexecuted || t.excluded) {
       t.score = 0;
-      t.estado = 'Sin ejecuciones';
       t.dup = 0;
       continue;
     }
     const sc = R.cols.filter(c => !ABSOLUTE.has(c) && !ign.has(c));
-    let score = sc.length ? Math.round(sc.reduce((s, c) => s + t.metrics[c].score, 0) / sc.length) : 100;
-    if (t.failing) score = Math.min(score, 39);
+    let score = t.failing ? 0 : sc.length ? Math.round(sc.reduce((s, c) => s + t.metrics[c].score, 0) / sc.length) : 100;
     t.score = score;
-    t.estado = t.skipping ? 'Test omitido' : t.failing ? 'Test fallando' : estadoDe(score);
     t.dup = (!ign.has(DUP) && t.metrics[DUP]?.v) || 0;
   }
-  const evaluados = R.tests.filter(t => !t.skipping && !t.unexecuted);
+  const evaluados = R.tests.filter(t => !t.skipping && !t.unexecuted && !t.excluded);
   R.global = evaluados.length ? Math.round(evaluados.reduce((s, t) => s + t.score, 0) / evaluados.length) : 0;
-  R.estadoGlobal = evaluados.length ? estadoDe(R.global) : 'Sin ejecuciones';
-  R.dupTests = R.tests.filter(t => !t.unexecuted && t.dup > (t.metrics[DUP]?.ok ?? CFG.DUP_OK)).length;
-}
-
-/**
- * Construye un informe acotado a un subconjunto de tests bajo exactamente la misma
- * lógica de agregación que el informe completo, sin mutar `R`.
- */
-export function filtrarInformePorTests(R, indices = null, mode = 'all') {
-  if (!R) return null;
-  if (mode === 'all' || !Array.isArray(indices)) {
-    return {
-      ...R,
-      scope: {
-        mode: 'all',
-        totalTests: R.tests.length,
-        selectedCount: R.tests.length,
-        testName: ''
-      }
-    };
-  }
-
-  const validIdx = [...new Set(indices)]
-    .filter(i => Number.isInteger(i) && i >= 0 && i < R.tests.length)
-    .sort((a, b) => a - b);
-
-  const tests = validIdx.map(i => R.tests[i]);
-  if (!tests.length) return null;
-
-  const evaluados = tests.filter(t => !t.skipping && !t.unexecuted);
-  const global = evaluados.length
-    ? Math.round(evaluados.reduce((s, t) => s + t.score, 0) / evaluados.length)
-    : 0;
-  const estadoGlobal = evaluados.length
-    ? estadoDe(global)
-    : (tests.every(t => t.unexecuted) ? 'Sin ejecuciones' : 'Test omitido');
-  const dupTests = tests.filter(t => !t.unexecuted && t.dup > (t.metrics[DUP]?.ok ?? CFG.DUP_OK)).length;
-  const perCommit = R.commits.map((_, i) => {
-    let n = 0, f = 0, s = 0;
-    tests.forEach(t => {
-      const k = t.xs.indexOf(i);
-      if (k >= 0) {
-        n++;
-        if (t.states[k] === 'fail') f++;
-        else if (t.states[k] === 'skip') s++;
-      }
-    });
-    return { n, f, s };
-  });
-
-  const effMode = tests.length === 1
-    ? 'single'
-    : tests.length === R.tests.length
-      ? 'all'
-      : 'multi';
-
-  return {
-    ...R,
-    tests,
-    global,
-    estadoGlobal,
-    failing: tests.filter(t => t.failing).length,
-    skipping: tests.filter(t => t.skipping && !t.unexecuted).length,
-    dupTests,
-    perCommit,
-    scope: {
-      mode: effMode,
-      totalTests: R.tests.length,
-      selectedCount: tests.length,
-      testName: tests.length === 1 ? tests[0].name : ''
-    }
-  };
-}
-
-/** ¿La métrica se muestra en gris? (test sin ejecuciones, omitido o métrica no aplicable). */
-export const metricaOculta = (t, m) => Boolean(m.ignored || t.unexecuted || (t.skipping && !m.abs));
-
-/** Datos agregados que consumen los informes (PDF y Markdown). */
-export function buildSummaryData(R) {
-  const cnt = {};
-  R.tests.forEach(t => { cnt[t.estado] = (cnt[t.estado] || 0) + 1; });
-  const peores = [];
-  R.tests.filter(t => !t.skipping && !t.unexecuted).forEach(t =>
-    R.cols.filter(c => !ABSOLUTE.has(c) && !t.metrics[c].ignored).forEach(c => peores.push({ t, c, m: t.metrics[c] }))
-  );
-  peores.sort((a, b) => a.m.score - b.m.score);
-  const dups = R.tests.filter(t => !t.unexecuted && t.dup > 0).sort((a, b) => b.dup - a.dup);
-  const descs = R.tests
-    .filter(t => descDe(t) && (t.failing || t.skipping))
-    .sort((a, b) => Number(b.failing) - Number(a.failing) || a.name.localeCompare(b.name));
-  return { cnt, peores, dups, descs };
+  R.globalEvaluable = evaluados.length > 0;
+  R.dupTests = R.tests.filter(t => !t.unexecuted && !t.excluded && t.dup > (t.metrics[DUP]?.ok ?? CFG.DUP_OK)).length;
 }
 
 /* ══════════════════════════════════════════════════════════════════════
  * 2 · Documentación .md: parseo, consulta y escritura de bloques
  * ══════════════════════════════════════════════════════════════════════ */
 
-const DOC_ORDER = ['setup', 'pasos', 'oraculo', 'teardown', 'metricas', 'diagnostico', 'ajustes'];
+const DOC_ORDER = ['setup', 'pasos', 'oraculo', 'teardown', 'ajustes', 'etiqueta', 'observacion', 'etiquetas'];
 
 const DOC_FIELDS = {
   setup: {
-    defaultHeader: '1. **Setup (Precondiciones):**',
+    defaultHeader: MD_FORMAT.fieldHeaders.setup,
     matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*Setup[^:\n]*:\*\*/im
   },
   pasos: {
-    defaultHeader: '2. **Ejecución (Pasos a seguir):**',
+    defaultHeader: MD_FORMAT.fieldHeaders.pasos,
     matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*Ejecuci[oó]n[^:\n]*:\*\*/im
   },
   oraculo: {
-    defaultHeader: '3. **Verificación (Resultado Esperado / Oráculo):**',
+    defaultHeader: MD_FORMAT.fieldHeaders.oraculo,
     matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*Verificaci[oó]n[^:\n]*:\*\*/im
   },
   teardown: {
-    defaultHeader: '4. **Teardown (Postcondiciones/Limpieza):**',
+    defaultHeader: MD_FORMAT.fieldHeaders.teardown,
     matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*Teardown[^:\n]*:\*\*/im
   },
-  metricas: {
-    defaultHeader: '5. **Métricas (No aplicables):**',
-    matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*M[eé]tricas[^:\n]*:\*\*/im
-  },
-  diagnostico: {
-    defaultHeader: '6. **Diagnóstico (Detalle por métrica):**',
-    matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*Diagn[oó]stico[^:\n]*:\*\*/im
-  },
   ajustes: {
-    defaultHeader: '7. **Ajustes de gráficos (Parámetros manuales):**',
+    defaultHeader: MD_FORMAT.fieldHeaders.ajustes,
     matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*(?:Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:\*\*/im
+  },
+  etiqueta: {
+    defaultHeader: MD_FORMAT.fieldHeaders.etiqueta,
+    matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*Etiqueta(?!s)[^:\n]*:\*\*/im
+  },
+  observacion: {
+    defaultHeader: MD_FORMAT.fieldHeaders.observacion,
+    matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*Observaci[oó]n[^:\n]*:\*\*/im
+  },
+  etiquetas: {
+    defaultHeader: MD_FORMAT.fieldHeaders.etiquetas,
+    matchRe: /^[ \t]*(?:\d+\.\s*|[-*]\s*)?\*\*Etiquetas[^:\n]*:\*\*/im
   }
 };
 
-const NEXT_DOC_OR_HEADING = /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*(?:Setup|Ejecuci[oó]n|Verificaci[oó]n|Teardown|M[eé]tricas|Diagn[oó]stico|Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:\*\*|#{2,5}\s)/im;
+// Cualquier campo numerado en negrita cierra al anterior, aunque no sea parte del formato vigente.
+const NEXT_DOC_OR_HEADING = /^[ \t]*(?:\d+\.\s*\*\*[^\n]*?:\*\*|(?:[-*]\s*)?\*\*(?:Setup|Ejecuci[oó]n|Verificaci[oó]n|Teardown|Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales|Etiqueta|Observaci[oó]n)[^:\n]*:\*\*|#{2,4}\s)/im;
 
 const CASE_BLOCK_RE = id => new RegExp(
-  `(^####\\s+Caso de Prueba\\s*\\[${escapeRegExp(id)}\\][^\\n]*\\n)([\\s\\S]*?)(?=\\n####\\s|\\n###\\s|\\n##\\s|\\n---+[ \\t]*(?:\\n|$)|(?![\\s\\S]))`,
+  `(^###\\s+\\[${escapeRegExp(id)}\\][^\\n]*\\n)([\\s\\S]*?)(?=\\n#{2,3}\\s|\\n---+[ \\t]*(?:\\n|$)|(?![\\s\\S]))`,
   'im'
 );
 
-const AC_GROUP_RE = id => new RegExp(
-  `(^###\\s+(?:\\*\\*)?${escapeRegExp(id.split('-')[0])}\\b[^\\n]*\\n[\\s\\S]*?)(?=\\n---+[ \\t]*(?:\\n|$)|\\n###\\s|\\n##\\s|(?![\\s\\S]))`,
-  'im'
-);
+const AC_SECTION_RE = /(^##\s+Criterios de Aceptaci[oó]n[^\n]*\n)([\s\S]*?)(?=\n---+[ \t]*(?:\n|$)|\n##\s|(?![\s\S]))/im;
+const CASES_SECTION_RE = /^##\s+Casos de Prueba[^\n]*/im;
 
 /** Ruta de implementación global declarada en la cabecera del .md. */
 export function extraerRutaDocumentoMd(mdContent) {
   state.md.ruta = '';
   if (mdContent) {
     const raw = String(mdContent);
-    const firstCase = raw.search(/^####\s+Caso de Prueba\b/im);
+    const firstCase = raw.search(/^###\s+\[AC\d+[-_]\d+[a-z]?\]/im);
     const headerOnly = firstCase >= 0 ? raw.slice(0, firstCase) : raw;
     const m = headerOnly.match(/\*\*Ruta Implementaci[oó]n:\*\*\s*`([^`]+)`/i);
     if (m) state.md.ruta = m[1].replace(/\\/g, '/').trim();
@@ -1021,10 +1319,10 @@ export function extraerRutaDocumentoMd(mdContent) {
 }
 
 function parseNotaBlock(caseBody) {
-  const m = caseBody.match(/^#####\s+Notas\s*:?[ \t]*(?:\n|$)/im);
+  const m = caseBody.match(/^####\s+Notas\s*:?[ \t]*(?:\n|$)/im);
   if (!m) return { found: false, text: '' };
   let after = caseBody.slice(m.index + m[0].length);
-  const nextH = after.search(/^#{2,5}\s/m);
+  const nextH = after.search(/^#{2,4}\s/m);
   if (nextH >= 0) after = after.slice(0, nextH);
   const text = after
     .split('\n')
@@ -1034,14 +1332,38 @@ function parseNotaBlock(caseBody) {
   return { found: true, text };
 }
 
-function formatNotaBlock(nota) {
+function formatNotaBlock(nota, heading = '#### Notas:') {
   const clean = String(nota || '').replace(/\r\n/g, '\n').trim();
-  if (!clean) return '##### Notas:\n>';
+  if (!clean) return `${heading}\n>`;
   const quoted = clean
     .split('\n')
     .map(line => (line.trim() === '' ? '>' : `> ${line}`))
     .join('\n');
-  return `##### Notas:\n${quoted}`;
+  return `${heading}\n${quoted}`;
+}
+
+/** Inserta un bloque autocontenido de caso al final de `## Casos de Prueba` (sin forzar orden). */
+function appendCaseToCasesSection(rawMd, caseBlock) {
+  const base = String(rawMd || '').replace(/\r\n/g, '\n');
+  const block = String(caseBlock || '').trimEnd();
+  if (!block) return base;
+
+  const casesMatch = base.match(CASES_SECTION_RE);
+  if (casesMatch) {
+    const afterHeadIdx = casesMatch.index + casesMatch[0].length;
+    const tail = base.slice(afterHeadIdx);
+    const nextH2 = tail.search(/\n##\s/);
+    if (nextH2 >= 0) {
+      const insertAt = afterHeadIdx + nextH2;
+      const before = base.slice(0, insertAt).trimEnd();
+      const after = base.slice(insertAt).replace(/^\n+/, '');
+      return `${before}\n\n${block}\n\n${after}`.replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
+    }
+    return `${base.trimEnd()}\n\n${block}\n`.replace(/\n{3,}/g, '\n\n');
+  }
+
+  const sep = base.trim() ? '\n\n---\n\n' : '';
+  return `${base.trimEnd()}${sep}${MD_FORMAT.casesSectionHeader}\n\n${block}\n`.replace(/\n{3,}/g, '\n\n');
 }
 
 /** Normaliza el texto de un campo de documentación a viñetas "• ". */
@@ -1059,9 +1381,9 @@ function formatDocBlock(headerLine, valor) {
   const lines = String(valor || '')
     .replace(/\r\n/g, '\n')
     .split('\n')
-    .map(line => line.trim())
+    .map(line => line.trim().replace(/^(?:•\s*|[-*]\s+)/, '').trim())
     .filter(Boolean)
-    .map(line => `    - ${line.replace(/^(?:•\s*|[-*]\s+)/, '').trim()}`);
+    .map(line => `    - ${line}`);
   return lines.length ? `${headerLine}\n${lines.join('\n')}` : headerLine;
 }
 
@@ -1073,19 +1395,25 @@ export function upsertDocCampoEnMd(
   const cfg = DOC_FIELDS[campo];
   if (!cfg) return String(rawMd || '');
 
-  const base = String(rawMd || '').replace(/\r\n/g, '\n');
+  let base = String(rawMd || '').replace(/\r\n/g, '\n');
   const hasContent = Boolean(String(valor || '').trim());
   const defaultBlock = formatDocBlock(cfg.defaultHeader, valor);
+  const acNum = parseAcSerial(labelId)?.acNum || null;
 
   if (!base.trim()) {
     if (removeIfEmpty && !hasContent) return base;
-    return (
-      `# Documentación de Pruebas\n\n` +
-      `## Casos de Prueba por Criterios de Aceptación\n\n` +
-      `#### Caso de Prueba [${labelId}]: ${titulo || testName}\n` +
+    const testEntry = buildAcTestEntry({ labelId, acNum, titulo: titulo || testName });
+    const hdr = MD_FORMAT.buildDefaultHeader({
+      usTitle: state.md.usTitle || state.registry.usTitle || 'Documentación de Pruebas',
+      storyFields: state.md.storyFields || state.registry.storyFields,
+      ruta: state.md.ruta || state.registry.ruta,
+      acs: acNum ? [{ num: acNum, name: '', description: '', tests: testEntry ? [testEntry] : [] }] : []
+    });
+    const caseBlock =
+      `### [${labelId}]\n` +
       (testName ? `> **Firma Implementación:** \`${testName}\`\n` : '') +
-      `\n${defaultBlock}\n`
-    );
+      `\n${defaultBlock}\n`;
+    return `${hdr.trimEnd()}\n\n${caseBlock}`;
   }
 
   const m = base.match(CASE_BLOCK_RE(labelId));
@@ -1109,12 +1437,12 @@ export function upsertDocCampoEnMd(
         if (!after) {
           newBody = beforeClean ? `${beforeClean}\n` : '';
         } else {
-          const sep = !beforeClean ? '' : (/^[ \t]*#{2,5}\s/.test(after) ? '\n\n' : '\n');
+          const sep = !beforeClean ? '' : (/^[ \t]*#{2,4}\s/.test(after) ? '\n\n' : '\n');
           newBody = `${beforeClean}${sep}${after}`;
         }
       } else {
         const formatted = formatDocBlock(fm[0].trimEnd(), valor);
-        const sep = !after ? '\n' : (/^[ \t]*#{2,5}\s/.test(after) ? '\n\n' : '\n');
+        const sep = !after ? '\n' : (/^[ \t]*#{2,4}\s/.test(after) ? '\n\n' : '\n');
         newBody = `${before}${formatted}${sep}${after}`;
       }
     } else {
@@ -1129,7 +1457,7 @@ export function upsertDocCampoEnMd(
         if (sm) { insertAt = sm.index; break; }
       }
       if (insertAt < 0) {
-        const nm = body.match(/^[ \t]*#####\s+/m);
+        const nm = body.match(/^[ \t]*####\s+Notas\b/im);
         if (nm) { insertAt = nm.index; beforeNotes = true; }
       }
 
@@ -1153,34 +1481,36 @@ export function upsertDocCampoEnMd(
 
   if (removeIfEmpty && !hasContent) return base;
 
+  if (acNum) {
+    base = upsertAcTestIndexInMd(base, { labelId, acNum, titulo: titulo || testName, overwrite: false });
+  }
   const newCaseBlock =
-    `#### Caso de Prueba [${labelId}]: ${titulo || testName}\n` +
+    `### [${labelId}]\n` +
     (testName ? `> **Firma Implementación:** \`${testName}\`\n` : '') +
     `\n${defaultBlock}\n`;
 
-  const acMatch = base.match(AC_GROUP_RE(labelId));
-  if (acMatch) {
-    const start = acMatch.index;
-    const end = start + acMatch[0].length;
-    return base.slice(0, start) + acMatch[1].trimEnd() + '\n\n' + newCaseBlock + base.slice(end);
-  }
-
-  return `${base.trimEnd()}\n\n${newCaseBlock}`;
+  return appendCaseToCasesSection(base, newCaseBlock);
 }
 
-/** Inserta o actualiza el bloque "##### Notas:" del caso de prueba. */
+/** Inserta o actualiza el bloque "#### Notas:" del caso de prueba. */
 export function upsertNotaEnMd(rawMd, { labelId, titulo = '', testName = '', nota = '' }) {
-  const notaBlock = formatNotaBlock(nota);
-  const base = String(rawMd || '').replace(/\r\n/g, '\n');
+  let base = String(rawMd || '').replace(/\r\n/g, '\n');
+  const acNum = parseAcSerial(labelId)?.acNum || null;
 
   if (!base.trim()) {
-    return (
-      `# Documentación de Pruebas\n\n` +
-      `## Casos de Prueba por Criterios de Aceptación\n\n` +
-      `#### Caso de Prueba [${labelId}]: ${titulo || testName}\n` +
+    const testEntry = buildAcTestEntry({ labelId, acNum, titulo: titulo || testName });
+    const hdr = MD_FORMAT.buildDefaultHeader({
+      usTitle: state.md.usTitle || state.registry.usTitle || 'Documentación de Pruebas',
+      storyFields: state.md.storyFields || state.registry.storyFields,
+      ruta: state.md.ruta || state.registry.ruta,
+      acs: acNum ? [{ num: acNum, name: '', description: '', tests: testEntry ? [testEntry] : [] }] : []
+    });
+    const notaBlock = formatNotaBlock(nota, '#### Notas:');
+    const caseBlock =
+      `### [${labelId}]\n` +
       (testName ? `> **Firma Implementación:** \`${testName}\`\n` : '') +
-      `\n${notaBlock}\n`
-    );
+      `\n${notaBlock}\n`;
+    return `${hdr.trimEnd()}\n\n${caseBlock}`;
   }
 
   const m = base.match(CASE_BLOCK_RE(labelId));
@@ -1190,8 +1520,9 @@ export function upsertNotaEnMd(rawMd, { labelId, titulo = '', testName = '', not
     const end = start + m[0].length;
     const header = m[1];
     const body = m[2];
+    const notaBlock = formatNotaBlock(nota, '#### Notas:');
 
-    const notasRe = /(^|\n)#####\s+Notas\s*:?[ \t]*(?:\n[\s\S]*?)?(?=\n#####\s|$)/i;
+    const notasRe = /(^|\n)####\s+Notas\s*:?[ \t]*(?:\n[\s\S]*?)?(?=\n####\s|$)/i;
     const nm = body.match(notasRe);
     let newBody;
     if (nm) {
@@ -1205,22 +1536,88 @@ export function upsertNotaEnMd(rawMd, { labelId, titulo = '', testName = '', not
     return base.slice(0, start) + header + newBody + base.slice(end);
   }
 
+  if (acNum) {
+    base = upsertAcTestIndexInMd(base, { labelId, acNum, titulo: titulo || testName, overwrite: false });
+  }
+  const notaBlock = formatNotaBlock(nota, '#### Notas:');
   const newCaseBlock =
-    `#### Caso de Prueba [${labelId}]: ${titulo || testName}\n` +
+    `### [${labelId}]\n` +
     (testName ? `> **Firma Implementación:** \`${testName}\`\n` : '') +
     `\n${notaBlock}\n`;
 
-  const acMatch = base.match(AC_GROUP_RE(labelId));
-  if (acMatch) {
-    const start = acMatch.index;
-    const end = start + acMatch[0].length;
-    return base.slice(0, start) + acMatch[1].trimEnd() + '\n\n' + newCaseBlock + base.slice(end);
-  }
-
-  return `${base.trimEnd()}\n\n${newCaseBlock}`;
+  return appendCaseToCasesSection(base, newCaseBlock);
 }
 
 /** Parsea el .md completo y publica su contenido en el estado. */
+const STORY_SECTION_RE = /(^##\s+Historia de Usuario[^\n]*\n)([\s\S]*?)(?=\n[ \t]*>?\s*\*\*Ruta Implementaci[oó]n:\*\*|\n---+[ \t]*(?:\n|$)|\n##\s|(?![\s\S]))/im;
+
+/** Extrae las cláusulas Como / Quiero / Para desde el cuerpo de `## Historia de Usuario`. */
+export function parseHistoriaUsuario(rawSection) {
+  const cleaned = String(rawSection || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/^[ \t]*>?\s*\*\*Ruta Implementaci[oó]n:\*\*[^\n]*$/gim, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/^[ \t]*>[ \t]?/gm, '')
+    .trim();
+
+  const out = { como: '', quiero: '', para: '', structured: false };
+  if (!cleaned) return out;
+
+  const clauseRe = /(?:^|\n)[ \t]*(?:\*\*)?(Como|Quiero|Para)(?:\*\*)?[ \t]*:?[ \t]*/gi;
+  const matches = [];
+  let m;
+  while ((m = clauseRe.exec(cleaned)) !== null) {
+    matches.push({
+      key: m[1].toLowerCase(),
+      start: m.index,
+      bodyStart: m.index + m[0].length
+    });
+  }
+
+  if (matches.length) {
+    out.structured = true;
+    const leading = cleaned.slice(0, matches[0].start).trim();
+    if (leading && matches[0].key !== 'como' && !matches.some(x => x.key === 'como')) {
+      out.como = leading;
+    }
+    for (let i = 0; i < matches.length; i++) {
+      const cur = matches[i];
+      const end = i + 1 < matches.length ? matches[i + 1].start : cleaned.length;
+      const body = cleaned.slice(cur.bodyStart, end).trim();
+      if (!out[cur.key]) out[cur.key] = body;
+      else if (body) out[cur.key] += '\n' + body;
+    }
+  }
+  return out;
+}
+
+/** Inserta o actualiza la sección `## Historia de Usuario` en formato Como / Quiero / Para. */
+export function upsertHistoriaUsuarioEnMd(
+  rawMd,
+  { como = '', quiero = '', para = '', usTitle = '', ruta = '' } = {}
+) {
+  const base = String(rawMd || '').replace(/\r\n/g, '\n');
+  const storyFields = { como, quiero, para, structured: true };
+
+  if (!base.trim()) {
+    return MD_FORMAT.buildDefaultHeader({ usTitle, storyFields, ruta });
+  }
+
+  const block = MD_FORMAT.buildStorySection(storyFields);
+  const m = base.match(STORY_SECTION_RE);
+  if (m) {
+    const before = base.slice(0, m.index).trimEnd();
+    const after = base.slice(m.index + m[0].length).replace(/^\n+/, '');
+    const head = before ? `${before}\n\n${block}` : block;
+    return after ? `${head}\n\n${after}` : `${head}\n`;
+  }
+
+  if (/^#\s+[^\n]+/m.test(base)) {
+    return base.replace(/^(#\s+[^\n]+\n?)/m, `$1\n${block}\n\n`);
+  }
+  return `${block}\n\n${base.trimStart()}`;
+}
+
 /** Parsea el .md completo y publica su contenido en el estado. */
 export function parseMd(text, filename, { markClean = true } = {}) {
   state.md.raw = String(text || '').replace(/\r\n/g, '\n');
@@ -1236,26 +1633,44 @@ export function parseMd(text, filename, { markClean = true } = {}) {
     state.md.dirty = state.md.raw !== state.md.savedRaw;
   }
   state.md.docs = {};
+  state.md.acs = [...parseAcGroupsFromMd(state.md.raw).values()].sort((a, b) => a.num - b.num);
   extraerRutaDocumentoMd(state.md.raw);
 
   const tMatch = state.md.raw.match(/^#\s+(.*)/);
   state.md.usTitle = tMatch ? tMatch[1].trim() : '';
-  const storyMatch = state.md.raw.match(/##\s+Historia de Usuario\s*\n([\s\S]*?)(?=\n---|\n##)/);
-  state.md.usStory = storyMatch
-    ? storyMatch[1]
-        .replace(/<br\s*\/?>/gi, '')
+  const storyMatch = state.md.raw.match(STORY_SECTION_RE);
+  const rawStoryBody = storyMatch ? storyMatch[2] : '';
+  state.md.storyFields = parseHistoriaUsuario(rawStoryBody);
+  state.md.usStory = rawStoryBody
+    ? rawStoryBody
+        .replace(/\r\n/g, '\n')
+        .replace(/^[ \t]*<br\s*\/?>[ \t]*\n?/gim, '')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/^[ \t]*>?\s*\*\*Ruta Implementaci[oó]n:\*\*[^\n]*$/gim, '')
         .replace(/^>\s*\*\*(.*?)\*\*/gm, '$1')
         .replace(/^>\s*/gm, '')
         .trim()
     : '';
 
-  for (const rawChunk of state.md.raw.split(/^####\s+Caso de Prueba\b/im).slice(1)) {
-    const cut = rawChunk.search(/\n(?:---+[ \t]*(?:\n|$)|#{2,3}\s)/);
-    const p = cut >= 0 ? rawChunk.slice(0, cut) : rawChunk;
+  const indexTitleById = new Map();
+  for (const ac of state.md.acs) {
+    for (const item of (ac.tests || [])) {
+      if (item?.id && item.titulo) indexTitleById.set(item.id, item.titulo);
+    }
+  }
 
-    const matchID = p.match(/\[(.*?)\]/);
-    if (!matchID) continue;
-    const id = matchID[1].toLowerCase().replace('-', '_');
+  const caseMatches = [...state.md.raw.matchAll(/^###\s+\[([^\]]+)\][^\n]*/gim)];
+
+  for (let i = 0; i < caseMatches.length; i++) {
+    const cm = caseMatches[i];
+    const rawId = (cm[1] || '').trim();
+    if (!rawId) continue;
+    const id = rawId.toLowerCase().replace('-', '_');
+    const bodyStart = cm.index + cm[0].length;
+    const nextStart = i + 1 < caseMatches.length ? caseMatches[i + 1].index : state.md.raw.length;
+    const rawBody = state.md.raw.slice(bodyStart, nextStart);
+    const cut = rawBody.search(/\n(?:---+[ \t]*(?:\n|$)|#{2,3}\s)/);
+    const p = cut >= 0 ? rawBody.slice(0, cut) : rawBody;
 
     const extract = (r1, r2 = NEXT_DOC_OR_HEADING) => {
       const m1 = p.match(r1);
@@ -1268,39 +1683,24 @@ export function parseMd(text, filename, { markClean = true } = {}) {
       return c.replace(/^[ \t]*[-*][ \t]+/gm, '• ').trim();
     };
     const field = re => { const m = p.match(re); return m ? m[1].trim() : ''; };
+    const plain = s => String(s || '').split('\n').map(l => l.replace(/^•\s*/, '').trim()).filter(Boolean).join(' ');
+    const lines = s => String(s || '').split('\n').map(l => l.replace(/^•\s*/, '').trim()).filter(Boolean).join('\n');
     const nota = parseNotaBlock(p);
 
     state.md.docs[id] = {
-      titulo: field(/\[[^\]]+\]:\s*([^\n]+)/),
+      titulo: indexTitleById.get(id) || '',
       rutaImpl: field(/\*\*Ruta Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/i).replace(/\\/g, '/'),
       firmaImpl: field(/\*\*Firma Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/i),
       setup: extract(DOC_FIELDS.setup.matchRe),
       pasos: extract(DOC_FIELDS.pasos.matchRe),
       oraculo: extract(DOC_FIELDS.oraculo.matchRe),
       teardown: extract(DOC_FIELDS.teardown.matchRe),
-      metricas: extract(DOC_FIELDS.metricas.matchRe),
-      diagnostico: extract(DOC_FIELDS.diagnostico.matchRe),
       ajustes: extract(DOC_FIELDS.ajustes.matchRe),
-      descripcion: nota.text,
-      hasNotasBlock: nota.found
+      etiqueta: plain(extract(DOC_FIELDS.etiqueta.matchRe)),
+      observacion: lines(extract(DOC_FIELDS.observacion.matchRe)),
+      etiquetas: extract(DOC_FIELDS.etiquetas.matchRe),
+      descripcion: nota.text
     };
-  }
-
-  // Fallback legacy: solo aplica si el caso aún no tiene bloque "##### Notas:"
-  const descSection = state.md.raw.match(/^##\s*Descripciones de Implementaci[oó]n[^\n]*\n([\s\S]*?)(?=\n##\s|$)/im);
-  if (descSection) {
-    for (let block of descSection[1].split(/^####\s*\[/m).slice(1)) {
-      const corte = block.search(/^###\s/m);
-      if (corte >= 0) block = block.slice(0, corte);
-      const idMatch = block.match(/^(AC\d+-\d+[a-z]?)\]/i);
-      if (!idMatch) continue;
-      const id = idMatch[1].toLowerCase().replace('-', '_');
-      const nl = block.indexOf('\n');
-      const descripcion = nl >= 0 ? block.slice(nl + 1).trim() : '';
-      if (!descripcion) continue;
-      const doc = (state.md.docs[id] ||= {});
-      if (!doc.hasNotasBlock && !doc.descripcion) doc.descripcion = descripcion;
-    }
   }
 }
 
@@ -1315,20 +1715,20 @@ export function mdInfoDe(t) {
 /** Nota de implementación del test leída del .md. */
 export const descDe = t => mdInfoDe(t)?.data?.descripcion || '';
 
+/** Etiqueta y observación QA del test leídas del .md: `[{ priority, comment }]` (vacío si no hay ninguna). */
+export const observacionesQaDe = t => {
+  const d = mdInfoDe(t)?.data;
+  const priority = String(d?.etiqueta || '').trim();
+  const comment = String(d?.observacion || '').trim();
+  return priority || comment ? [{ priority, comment }] : [];
+};
+
 /* ══════════════════════════════════════════════════════════════════════
  * 3 · Gestión de tests: ACs, plantillas, alta/baja (.md/.csv) y resiliencia
  * ══════════════════════════════════════════════════════════════════════ */
 
-const DEFAULT_MD_VALUES = {
-  setup: 'Pendiente de definir.',
-  pasos: 'Pendiente de definir.',
-  oraculo: 'Pendiente de definir.',
-  teardown: 'Pendiente de definir.',
-  metricas: 'Ninguna.',
-  diagnostico: 'Ninguna.'
-};
-
-const REQUIRED_MD_FIELDS = ['setup', 'pasos', 'oraculo', 'teardown', 'metricas', 'diagnostico'];
+const DEFAULT_MD_VALUES = MD_FORMAT.defaultValues;
+const REQUIRED_MD_FIELDS = MD_FORMAT.requiredFields;
 
 function parseAcSerial(rawId) {
   const m = String(rawId || '').match(/ac(\d+)[-_](\d+)([a-z]?)/i);
@@ -1356,24 +1756,333 @@ export function slugifyTestSuffix(text) {
   return clean.slice(0, 60);
 }
 
-/** Extrae los encabezados `### ACx...` presentes en el `.md`. */
-export function parseAcGroupsFromMd(rawMd = state.md.raw) {
-  const map = new Map();
-  const re = /^###\s+(?:\*\*)?AC(\d+)(?:\*\*)?(?:\s*[:\-–—]\s*(.*))?$/gim;
-  let m;
-  while ((m = re.exec(String(rawMd || ''))) !== null) {
-    const num = Number(m[1]);
-    if (!Number.isFinite(num) || map.has(num)) continue;
-    const rawTitle = (m[2] || '').replace(/^\*\*|\*\*$/g, '').trim();
-    map.set(num, {
+function cleanAcName(raw) {
+  const cleaned = String(raw ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\s*\n\s*/g, ' ')
+    .replace(/\*+/g, '')
+    .replace(/^`|`$/g, '')
+    .replace(/:\s*$/, '')
+    .trim();
+  return /^pendiente de definir\.?$/i.test(cleaned) ? '' : cleaned;
+}
+
+function cleanAcDesc(raw) {
+  const cleaned = String(raw ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\s*\n\s*/g, ' ')
+    .replace(/^\*+\s*/, '')
+    .trim();
+  return /^pendiente de definir\.?$/i.test(cleaned) ? '' : cleaned;
+}
+
+function cleanCaseIndexTitle(raw) {
+  let s = String(raw ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\s*\n\s*/g, ' ')
+    .trim();
+  if (/^\*+/.test(s)) s = s.replace(/^\*+\s*/, '');
+  if (/\*+$/.test(s) && !s.slice(0, -2).includes('**')) s = s.replace(/\s*\*+$/, '');
+  return s.trim();
+}
+
+function buildAcTestEntry({ acNum, id = '', labelId = '', token = '', serial = 0, serialStr = '', letter = '', titulo = '' } = {}) {
+  const parsed = parseAcSerial(labelId || id);
+  const num = Number(acNum || parsed?.acNum || 0);
+  let sStr = serialStr || parsed?.serialStr || '';
+  let ltr = (letter || parsed?.letter || '').toLowerCase();
+  if (!sStr && token) {
+    const tm = String(token).replace(/^\[|\]$/g, '').trim().match(/^(\d+)([a-z]?)$/i);
+    if (tm) {
+      sStr = tm[1];
+      ltr = (tm[2] || '').toLowerCase();
+    }
+  }
+  const ser = Number(serial || parsed?.serial || (sStr ? parseInt(sStr, 10) : 0));
+  if (!sStr && ser > 0) sStr = String(ser).padStart(3, '0');
+  if (!Number.isInteger(num) || num < 1 || !sStr) return null;
+  const fullToken = `${sStr}${ltr}`;
+  return {
+    id: `ac${num}_${fullToken}`,
+    labelId: `AC${num}-${fullToken}`,
+    acNum: num,
+    serial: ser,
+    serialStr: sStr,
+    letter: ltr,
+    token: fullToken,
+    titulo: cleanCaseIndexTitle(titulo)
+  };
+}
+
+function upsertTestInAcEntry(acEntry, testEntry, { overwrite = true } = {}) {
+  if (!acEntry || !testEntry) return;
+  acEntry.tests ||= [];
+  const idx = acEntry.tests.findIndex(t => t.id === testEntry.id);
+  if (idx >= 0) {
+    const prev = acEntry.tests[idx];
+    acEntry.tests[idx] = {
+      ...prev,
+      ...testEntry,
+      titulo: overwrite ? testEntry.titulo : (prev.titulo || testEntry.titulo)
+    };
+  } else {
+    acEntry.tests.push(testEntry);
+  }
+}
+
+/**
+ * Extrae los criterios de aceptación del `.md` separando `name` (nombre), `description`
+ * y su índice anidado de tests (`  - **[001]:** Título`), tolerando errores menores de formato
+ * sobre la sintaxis vigente (`- **ACx: Nombre:** Descripción` / `- **ACx:** Descripción`).
+ */
+function parseAcLines(text, map = new Map()) {
+  const testSubItemRe = /^[ \t]*[-*+]\s+(?:(?:\*\*|`)?\[(\d+[a-z]?)\]\s*:?\s*(?:\*\*|`)?(?:\s*[:\-–—]\s*|\s*)|(?:\*\*|`)(\d+[a-z]?)(?:\s*:\s*(?:\*\*|`)?\s*|\s*(?:\*\*|`)\s*[:\-–—]?\s*)|(\d+[a-z]?)\s*[:\-–—]\s*)(.*)$/i;
+  const namedRe = /^[ \t]*(?:[-*+]\s+)?\*\*AC(\d+)\s*:\s*([^*\n]+?):?\*\*\s*:?\s*(.*)$/i;
+  const itemRe = /^[ \t]*(?:[-*+]\s+)?(?:\*\*|`)?AC(\d+)\s*:?\s*(?:\*\*|`)?(?:\s*[:\-–—]\s*|\s+)(.*)$/i;
+  const bareRe = /^[ \t]*(?:[-*+]\s+)?(?:\*\*|`)?AC(\d+)\s*:?\s*(?:\*\*|`)?[ \t]*:?[ \t]*$/i;
+
+  let currentAc = null;
+
+  for (const line of String(text || '').split('\n')) {
+    const mt = line.match(testSubItemRe);
+    if (mt) {
+      const token = (mt[1] || mt[2] || mt[3] || '').trim();
+      const targetAcNum = currentAc?.num || 0;
+      if (targetAcNum >= 1 && token) {
+        const entry = buildAcTestEntry({ acNum: targetAcNum, token, titulo: mt[4] || '' });
+        if (entry) upsertTestInAcEntry(currentAc, entry, { overwrite: false });
+      }
+      continue;
+    }
+
+    let num = null;
+    let name = '';
+    let description = '';
+
+    const mn = line.match(namedRe);
+    if (mn) {
+      num = Number(mn[1]);
+      name = cleanAcName(mn[2]);
+      description = cleanAcDesc(mn[3]);
+    } else {
+      const mi = line.match(itemRe);
+      if (mi) {
+        num = Number(mi[1]);
+        description = cleanAcDesc(mi[2] || '');
+      } else {
+        const mb = line.match(bareRe);
+        if (!mb) continue;
+        num = Number(mb[1]);
+      }
+    }
+
+    if (!Number.isFinite(num) || num < 1) continue;
+    if (map.has(num)) {
+      currentAc = map.get(num);
+      continue;
+    }
+    const acEntry = {
       num,
       label: `AC${num}`,
-      title: rawTitle,
-      heading: m[0].trim(),
+      name,
+      description,
+      title: name || description,
+      heading: MD_FORMAT.formatAcItem(num, { name, description }),
+      tests: [],
       existsInMd: true
-    });
+    };
+    map.set(num, acEntry);
+    currentAc = acEntry;
   }
   return map;
+}
+
+export function parseAcGroupsFromMd(rawMd = state.md.raw) {
+  const map = new Map();
+  const src = String(rawMd || '').replace(/\r\n/g, '\n');
+
+  const secMatch = src.match(AC_SECTION_RE);
+  if (secMatch) {
+    return parseAcLines(secMatch[2], map);
+  }
+  return map;
+}
+
+/** Reemplaza o crea la sección `## Criterios de Aceptación` con la lista ordenada indicada. */
+export function replaceAcsInMd(
+  rawMd,
+  acs = [],
+  { usTitle = '', storyFields = null, ruta = '' } = {}
+) {
+  let base = String(rawMd || '').replace(/\r\n/g, '\n');
+  const dedup = new Map();
+  for (const item of (acs || [])) {
+    const num = parseInt(item?.num, 10);
+    if (!Number.isInteger(num) || num < 1) continue;
+    const testsMap = new Map();
+    for (const rawT of (item?.tests || [])) {
+      const entry = buildAcTestEntry({ ...rawT, acNum: num });
+      if (entry) testsMap.set(entry.id, entry);
+    }
+    dedup.set(num, {
+      num,
+      name: cleanAcName(item?.name || ''),
+      description: cleanAcDesc(
+        item && 'description' in item ? item.description : (item?.title || '')
+      ),
+      tests: [...testsMap.values()]
+    });
+  }
+  const ordered = [...dedup.values()].sort((a, b) => a.num - b.num);
+
+  if (!base.trim()) {
+    return MD_FORMAT.buildDefaultHeader({
+      usTitle: usTitle || state.md.usTitle || state.registry.usTitle || 'Documentación de Pruebas',
+      storyFields: storyFields || state.md.storyFields || state.registry.storyFields,
+      ruta: ruta || state.md.ruta || state.registry.ruta,
+      acs: ordered
+    });
+  }
+
+  const block = MD_FORMAT.buildAcSection(ordered);
+  const secMatch = base.match(AC_SECTION_RE);
+  if (secMatch) {
+    const before = base.slice(0, secMatch.index).trimEnd();
+    const after = base.slice(secMatch.index + secMatch[0].length).replace(/^\n+/, '');
+    const head = before ? `${before}\n\n${block}` : block;
+    return after ? `${head}\n\n${after}` : `${head}\n`;
+  }
+
+  const casesMatch = base.match(CASES_SECTION_RE);
+  if (casesMatch) {
+    const before = base.slice(0, casesMatch.index).trimEnd();
+    const cleanAfter = base.slice(casesMatch.index + casesMatch[0].length).replace(/^\n+/, '');
+    const casesBlock = cleanAfter
+      ? `${MD_FORMAT.casesSectionHeader}\n\n${cleanAfter}`
+      : `${MD_FORMAT.casesSectionHeader}\n`;
+    const head = before ? `${before}\n\n${block}\n\n---\n\n` : `${block}\n\n---\n\n`;
+    return `${head}${casesBlock}`.replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
+  }
+
+  return `${base.trimEnd()}\n\n${block}\n`.replace(/\n{3,}/g, '\n\n');
+}
+
+/** Inserta o actualiza un criterio `ACx` de forma ordenada dentro de `## Criterios de Aceptación`. */
+export function upsertAcInMd(
+  rawMd,
+  { num, name, description, title, tests, overwrite = true, usTitle = '', storyFields = null, ruta = '' } = {}
+) {
+  const acNum = parseInt(num, 10);
+  if (!Number.isInteger(acNum) || acNum < 1) return String(rawMd || '');
+
+  const current = parseAcGroupsFromMd(rawMd);
+  const prev = current.get(acNum);
+  const hasName = name !== undefined;
+  const hasDesc = description !== undefined || title !== undefined;
+  const nextName = hasName ? cleanAcName(name) : (prev?.name || '');
+  const nextDesc = hasDesc
+    ? cleanAcDesc(description !== undefined ? description : title)
+    : (prev?.description || '');
+
+  current.set(acNum, {
+    num: acNum,
+    name: (!prev || overwrite) ? nextName : (prev.name || nextName),
+    description: (!prev || overwrite) ? nextDesc : (prev.description || nextDesc),
+    tests: tests !== undefined ? tests : (prev?.tests || [])
+  });
+
+  return replaceAcsInMd(rawMd, [...current.values()], { usTitle, storyFields, ruta });
+}
+
+/** Inserta o actualiza la entrada `[001]` de un test bajo su criterio en `## Criterios de Aceptación`. */
+export function upsertAcTestIndexInMd(
+  rawMd,
+  { labelId = '', id = '', acNum, serial, serialStr, letter, token, titulo = '', overwrite = true, usTitle = '', storyFields = null, ruta = '' } = {}
+) {
+  const testEntry = buildAcTestEntry({ acNum, id, labelId, token, serial, serialStr, letter, titulo });
+  if (!testEntry) return String(rawMd || '');
+
+  const current = parseAcGroupsFromMd(rawMd);
+  let acEntry = current.get(testEntry.acNum);
+  if (!acEntry) {
+    acEntry = {
+      num: testEntry.acNum,
+      name: '',
+      description: '',
+      tests: []
+    };
+    current.set(testEntry.acNum, acEntry);
+  }
+  upsertTestInAcEntry(acEntry, testEntry, { overwrite });
+  return replaceAcsInMd(rawMd, [...current.values()], { usTitle, storyFields, ruta });
+}
+
+/** Elimina la entrada `[001]` de un test del índice bajo su criterio en `## Criterios de Aceptación`. */
+export function removeAcTestIndexFromMd(rawMd, { labelId = '', id = '' } = {}) {
+  const parsed = parseAcSerial(labelId || id);
+  if (!parsed) return { content: String(rawMd || ''), removed: false };
+
+  const current = parseAcGroupsFromMd(rawMd);
+  const acEntry = current.get(parsed.acNum);
+  if (!acEntry?.tests?.length) return { content: String(rawMd || ''), removed: false };
+
+  const beforeLen = acEntry.tests.length;
+  acEntry.tests = acEntry.tests.filter(t => t.id !== parsed.id);
+  if (acEntry.tests.length === beforeLen) return { content: String(rawMd || ''), removed: false };
+
+  return { content: replaceAcsInMd(rawMd, [...current.values()]), removed: true };
+}
+
+/** Elimina un criterio `ACx` de `## Criterios de Aceptación`. */
+export function removeAcFromMd(rawMd, acNum) {
+  const num = parseInt(acNum, 10);
+  if (!Number.isInteger(num) || num < 1) return String(rawMd || '');
+
+  const current = parseAcGroupsFromMd(rawMd);
+  if (!current.has(num)) return String(rawMd || '');
+  current.delete(num);
+  return replaceAcsInMd(rawMd, [...current.values()]);
+}
+
+/** Devuelve el número de AC asociado a un test (desde su ID o nombre). */
+export function acNumDeTest(t) {
+  if (!t) return null;
+  const info = mdInfoDe(t);
+  return parseAcSerial(info?.id || t.name)?.acNum || null;
+}
+
+/** Devuelve el número de AC asociado a un bloque de caso en `state.md.docs`. */
+export function acNumDeDoc(id) {
+  return parseAcSerial(id)?.acNum || null;
+}
+
+/** Devuelve Map(acNum -> string[]) con los tests vinculados a cada criterio de aceptación. */
+export function testsPorCriterioAceptacion(R = state.report.data) {
+  const map = new Map();
+  const add = (acNum, name) => {
+    if (!Number.isInteger(acNum) || acNum < 1 || !name) return;
+    const list = map.get(acNum) || [];
+    if (!list.includes(name)) list.push(name);
+    map.set(acNum, list);
+  };
+  for (const t of (R?.tests || [])) {
+    const num = acNumDeTest(t);
+    if (num) add(num, t.name);
+  }
+  for (const [id, doc] of Object.entries(state.md.docs || {})) {
+    const num = acNumDeDoc(id);
+    if (num) add(num, doc.firmaImpl || id);
+  }
+  return map;
+}
+
+/** Devuelve el primer número de criterio disponible (>= 1), reutilizando huecos eliminados. */
+export function calcularSiguienteAcDisponible(R = state.report.data, rawMd = state.md.raw) {
+  const acs = listarCriteriosAceptacion(R, rawMd);
+  const used = new Set(acs.map(a => a.num).filter(n => Number.isInteger(n) && n >= 1));
+  let next = 1;
+  while (used.has(next)) next++;
+  return next;
 }
 
 /** Detecta el ancho de ceros usado en los números de serie actuales (mínimo 3, ej. 001). */
@@ -1386,33 +2095,39 @@ function detectSerialWidth(R = state.report.data, rawMd = state.md.raw) {
   Object.keys(state.md.docs || {}).forEach(collect);
   (R?.tests || []).forEach(t => collect(t.name));
   state.registry.tests.forEach(spec => collect(spec.id || spec.labelId));
-  const re = /####\s+Caso de Prueba\s*\[([^\]]+)\]/gi;
+  for (const ac of parseAcGroupsFromMd(rawMd).values()) {
+    for (const item of (ac.tests || [])) collect(item.id || item.labelId);
+  }
+  const re = /^###\s+\[(AC\d+[-_]\d+[a-z]?)\]/gim;
   let m;
   while ((m = re.exec(String(rawMd || ''))) !== null) collect(m[1]);
   return widths.length ? Math.max(3, ...widths) : 3;
 }
 
 /**
- * Calcula el siguiente número de serie automático para un AC dado
- * siguiendo el formato de ceros de los tests actuales.
+ * Calcula el primer número de serie disponible (>= 1) para un AC dado,
+ * reutilizando huecos eliminados y conservando el formato de ceros.
  */
 export function calcularSiguienteSerieAc(acNum, R = state.report.data, rawMd = state.md.raw) {
   const num = Math.max(1, parseInt(acNum, 10) || 1);
   const width = detectSerialWidth(R, rawMd);
-  let maxSerial = 0;
+  const usedSerials = new Set();
 
   const check = s => {
     const p = parseAcSerial(s);
-    if (p && p.acNum === num && p.serial > maxSerial) maxSerial = p.serial;
+    if (p && p.acNum === num && p.serial >= 1) usedSerials.add(p.serial);
   };
   Object.keys(state.md.docs || {}).forEach(check);
   (R?.tests || []).forEach(t => check(t.name));
   state.registry.tests.forEach(spec => check(spec.id || spec.labelId));
-  const re = /####\s+Caso de Prueba\s*\[([^\]]+)\]/gi;
+  const mdAc = parseAcGroupsFromMd(rawMd).get(num);
+  for (const item of (mdAc?.tests || [])) check(item.id || item.labelId);
+  const re = /^###\s+\[(AC\d+[-_]\d+[a-z]?)\]/gim;
   let m;
   while ((m = re.exec(String(rawMd || ''))) !== null) check(m[1]);
 
-  const nextSerial = maxSerial + 1;
+  let nextSerial = 1;
+  while (usedSerials.has(nextSerial)) nextSerial++;
   const serialStr = String(nextSerial).padStart(width, '0');
   const id = `ac${num}_${serialStr}`;
   const labelId = `AC${num}-${serialStr}`;
@@ -1427,6 +2142,32 @@ export function calcularSiguienteSerieAc(acNum, R = state.report.data, rawMd = s
   };
 }
 
+/** Devuelve los subcampos `[xxx]` existentes en un criterio que aún no tienen test/caso creado. */
+export function listarItemsDisponiblesAc(acNum, R = state.report.data, rawMd = state.md.raw) {
+  const num = parseInt(acNum, 10);
+  if (!Number.isInteger(num) || num < 1) return [];
+
+  const mdAc = parseAcGroupsFromMd(rawMd).get(num) || state.registry.acs.get(num);
+  if (!mdAc?.tests?.length) return [];
+
+  const implementedIds = new Set();
+  for (const id of Object.keys(state.md.docs || {})) {
+    if (id) implementedIds.add(id.toLowerCase());
+  }
+  for (const t of (R?.tests || [])) {
+    const id = mdInfoDe(t)?.id;
+    if (id) implementedIds.add(id.toLowerCase());
+  }
+  for (const [k, spec] of state.registry.tests.entries()) {
+    const id = (spec?.id || k || '').toLowerCase();
+    if (id) implementedIds.add(id);
+  }
+
+  return [...mdAc.tests]
+    .filter(item => item?.id && !implementedIds.has(item.id.toLowerCase()))
+    .sort((x, y) => (x.serial - y.serial) || String(x.letter || '').localeCompare(String(y.letter || '')));
+}
+
 /** Lista ordenada de criterios de aceptación conocidos (del .md, del CSV y del registro). */
 export function listarCriteriosAceptacion(R = state.report.data, rawMd = state.md.raw) {
   const mdAcs = parseAcGroupsFromMd(rawMd);
@@ -1436,18 +2177,23 @@ export function listarCriteriosAceptacion(R = state.report.data, rawMd = state.m
     if (!Number.isFinite(num) || num < 1) return;
     if (!acMap.has(num)) {
       const regAc = state.registry.acs.get(num);
+      const name = regAc?.name || '';
+      const description = regAc?.description || '';
       acMap.set(num, {
         num,
         label: `AC${num}`,
-        title: regAc?.title || '',
-        heading: regAc?.heading || `### AC${num}`,
+        name,
+        description,
+        title: name || description,
+        heading: MD_FORMAT.formatAcItem(num, { name, description }),
+        tests: regAc?.tests ? [...regAc.tests] : [],
         existsInMd: false
       });
     }
   };
 
   state.registry.acs.forEach((meta, num) => {
-    if (!acMap.has(num)) acMap.set(num, { ...meta, existsInMd: false });
+    if (!acMap.has(num)) acMap.set(num, { ...meta, tests: [...(meta.tests || [])], existsInMd: false });
   });
   Object.keys(state.md.docs || {}).forEach(k => {
     const p = parseAcSerial(k);
@@ -1460,7 +2206,14 @@ export function listarCriteriosAceptacion(R = state.report.data, rawMd = state.m
 
   return [...acMap.values()]
     .sort((a, b) => a.num - b.num)
-    .map(ac => ({ ...ac, next: calcularSiguienteSerieAc(ac.num, R, rawMd) }));
+    .map(ac => ({
+      ...ac,
+      tests: [...(ac.tests || [])].sort((x, y) =>
+        (x.serial - y.serial) || String(x.letter || '').localeCompare(String(y.letter || ''))
+      ),
+      availableItems: listarItemsDisponiblesAc(ac.num, R, rawMd),
+      next: calcularSiguienteSerieAc(ac.num, R, rawMd)
+    }));
 }
 
 function registryKeyFor(spec) {
@@ -1473,11 +2226,17 @@ function registryKeyFor(spec) {
 /** Sincroniza el registro canónico protegido desde el estado recién cargado (.md + CSV). */
 export function syncRegistryFromState(R = state.report.data, { usMarker = '' } = {}) {
   const reg = state.registry;
+  const pair = getProjectRouteActiveStory() || state.pairs.map.get(state.pairs.activeKey);
+  const activePy = getActivePyRoute();
+  const storyPyPath = activePy.status === 'ok' ? activePy.path : '';
   if (state.md.usTitle) reg.usTitle = state.md.usTitle;
+  else if (!reg.usTitle && pair?.label) reg.usTitle = `Documentación de Pruebas: ${pair.label}`;
   if (state.md.usStory) reg.usStory = state.md.usStory;
-  if (state.md.ruta) reg.ruta = normalizeRelPath(state.md.ruta);
+  if (state.md.storyFields?.structured) reg.storyFields = { ...state.md.storyFields };
+  reg.ruta = storyPyPath || normalizeRelPath(state.md.ruta);
 
   const mdAcs = parseAcGroupsFromMd(state.md.raw);
+  reg.acs.clear();
   mdAcs.forEach((meta, num) => reg.acs.set(num, meta));
 
   const inferMarkerFromTest = t =>
@@ -1496,12 +2255,15 @@ export function syncRegistryFromState(R = state.report.data, { usMarker = '' } =
     if (!testName) continue;
 
     const prev = reg.tests.get(id) || {};
-    const rutaImpl = normalizeRelPath(doc.rutaImpl || matchingTest?.filePath || prev.rutaImpl || reg.ruta);
+    const acNum = p ? p.acNum : (prev.acNum || 1);
+    const rutaImpl = normalizeRelPath(
+      (pair?.pyManual ? prev.rutaImpl : storyPyPath) || prev.rutaImpl || (!pair?.pyManual ? reg.ruta : '')
+    );
     reg.tests.set(id, {
       ...prev,
       id,
       labelId,
-      acNum: p ? p.acNum : (prev.acNum || 1),
+      acNum,
       serial: p ? p.serial : (prev.serial || 0),
       titulo: doc.titulo || prev.titulo || testName,
       testName,
@@ -1517,7 +2279,9 @@ export function syncRegistryFromState(R = state.report.data, { usMarker = '' } =
     const p = parseAcSerial(info?.id || t.name);
     const prev = reg.tests.get(key) || {};
     const testName = String(info?.data?.firmaImpl || t.nodeFunc || t.name).replace(/\[.*\]$/, '').trim();
-    const rutaImpl = normalizeRelPath(info?.data?.rutaImpl || t.filePath || prev.rutaImpl || reg.ruta);
+    const rutaImpl = normalizeRelPath(
+      (pair?.pyManual ? prev.rutaImpl : storyPyPath) || prev.rutaImpl || (!pair?.pyManual ? reg.ruta : '')
+    );
     reg.tests.set(key, {
       ...prev,
       id: info?.id || prev.id || '',
@@ -1539,12 +2303,15 @@ export function registerTestInRegistry(spec) {
   const p = parseAcSerial(spec.id || spec.labelId || spec.testName);
   const acNum = spec.acNum || p?.acNum || 1;
   if (acNum && !reg.acs.has(acNum)) {
-    const title = String(spec.acTitle || '').trim();
+    const name = cleanAcName(spec.acName || '');
+    const description = cleanAcDesc(spec.acDescription || spec.acTitle || '');
     reg.acs.set(acNum, {
       num: acNum,
       label: `AC${acNum}`,
-      title,
-      heading: title ? `### AC${acNum}: ${title}` : `### AC${acNum}`,
+      name,
+      description,
+      title: name || description,
+      heading: MD_FORMAT.formatAcItem(acNum, { name, description }),
       existsInMd: true
     });
   }
@@ -1581,154 +2348,143 @@ export function unregisterTestFromRegistry(t) {
   }
 }
 
+/** Retira explícitamente un criterio de aceptación y todos sus tests del registro canónico. */
+export function unregisterAcFromRegistry(acNum) {
+  const num = parseInt(acNum, 10);
+  if (!Number.isInteger(num) || num < 1) return;
+  state.registry.acs.delete(num);
+  for (const [k, spec] of [...state.registry.tests.entries()]) {
+    const p = parseAcSerial(spec?.id || spec?.labelId || spec?.testName || k);
+    if (spec?.acNum === num || p?.acNum === num) {
+      state.registry.tests.delete(k);
+    }
+  }
+}
+
 /** Construye la plantilla mínima por defecto de un caso de prueba para el `.md`. */
 export function buildDefaultMdCaseBlock(spec, { globalRuta = state.md.ruta || state.registry.ruta } = {}) {
-  const labelId = spec.labelId || String(spec.id || '').toUpperCase().replace('_', '-');
-  const titulo = String(spec.titulo || spec.testName).trim();
-  const testName = String(spec.testName || '').trim();
-  const ruta = normalizeRelPath(spec.rutaImpl);
-  const gRuta = normalizeRelPath(globalRuta);
-
-  const lines = [
-    `#### Caso de Prueba [${labelId}]: ${titulo}`,
-    `> **Firma Implementación:** \`${testName}\``
-  ];
-  if (ruta && ruta !== gRuta) {
-    lines.push(`> **Ruta Implementación:** \`${ruta}\``);
-  }
-  lines.push(
-    '',
-    `${DOC_FIELDS.setup.defaultHeader}\n    - ${DEFAULT_MD_VALUES.setup}`,
-    `${DOC_FIELDS.pasos.defaultHeader}\n    - ${DEFAULT_MD_VALUES.pasos}`,
-    `${DOC_FIELDS.oraculo.defaultHeader}\n    - ${DEFAULT_MD_VALUES.oraculo}`,
-    `${DOC_FIELDS.teardown.defaultHeader}\n    - ${DEFAULT_MD_VALUES.teardown}`,
-    `${DOC_FIELDS.metricas.defaultHeader}\n    - ${DEFAULT_MD_VALUES.metricas}`,
-    `${DOC_FIELDS.diagnostico.defaultHeader}\n    - ${DEFAULT_MD_VALUES.diagnostico}`,
-    '',
-    '##### Notas:',
-    '>'
-  );
-  return lines.join('\n') + '\n';
+  return MD_FORMAT.buildDefaultCaseBlock(spec, { globalRuta });
 }
 
 /** Construye la plantilla mínima por defecto de una función de prueba para el `.py`. */
 export function buildDefaultPyTestBlock(spec) {
-  const testName = String(spec.testName || '').trim();
-  const labelId = spec.labelId || '';
-  const titulo = String(spec.titulo || testName).replace(/"""/g, "'''").trim();
-  const marker = String(spec.usMarker || '').trim().replace(/^@pytest\.mark\./i, '');
-  const doc = labelId ? `[${labelId}] ${titulo}` : titulo;
-
-  const lines = [];
-  if (marker && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(marker)) {
-    lines.push(`@pytest.mark.${marker}`);
-  }
-  lines.push(
-    `def ${testName}():`,
-    `    """${doc}."""`,
-    `    pytest.skip("Pendiente de implementación")`
-  );
-  return lines.join('\n');
+  return PY_FORMAT.buildDefaultTestBlock(spec);
 }
 
-function buildDefaultMdDocumentHeader({ usTitle = '', usStory = '', ruta = '' } = {}) {
-  const parts = [`# ${usTitle || 'Documentación de Pruebas'}`];
-  if (usStory) {
-    const quoted = String(usStory)
-      .replace(/\r\n/g, '\n')
-      .split('\n')
-      .map(l => `> ${l}`)
-      .join('\n');
-    parts.push(`## Historia de Usuario\n${quoted}`);
-  }
-  if (ruta) {
-    parts.push(`**Ruta Implementación:** \`${normalizeRelPath(ruta)}\``);
-  }
-  parts.push('---', '## Casos de Prueba por Criterios de Aceptación');
-  return parts.join('\n\n') + '\n';
+function buildDefaultMdDocumentHeader({ usTitle = '', storyFields = null, ruta = '', acs = [] } = {}) {
+  return MD_FORMAT.buildDefaultHeader({ usTitle, storyFields, ruta, acs });
 }
 
-/** Inserta un nuevo caso de prueba en el `.md` dentro de su AC existente o creando el nuevo AC. */
-export function addTestCaseToMd(rawMd, spec, { acTitle = '', globalRuta = '', usTitle = '', usStory = '' } = {}) {
+/**
+ * Inserta un nuevo caso de prueba autocontenido en `## Casos de Prueba`
+ * y asegura que su criterio exista de forma ordenada en `## Criterios de Aceptación`.
+ */
+export function addTestCaseToMd(rawMd, spec, { acName = '', acDescription = '', globalRuta = '', usTitle = '', storyFields = null, overwriteTitle = false } = {}) {
   const gRuta = normalizeRelPath(globalRuta || state.md.ruta || state.registry.ruta || spec.rutaImpl);
   let base = String(rawMd || '').replace(/\r\n/g, '\n');
+
+  const labelId = spec.labelId || String(spec.id || '').toUpperCase().replace('_', '-');
+  const acNum = spec.acNum || parseAcSerial(labelId)?.acNum || 1;
+  const cleanName = cleanAcName(acName);
+  const cleanDesc = cleanAcDesc(acDescription);
+  const indexTitle = spec.fromExistingItem
+    ? String(spec.titulo ?? '').trim()
+    : (String(spec.titulo ?? '').trim() || spec.testName);
+  const testIndexEntry = buildAcTestEntry({
+    acNum,
+    id: spec.id,
+    labelId,
+    serial: spec.serial,
+    serialStr: spec.serialStr || '',
+    letter: spec.letter || '',
+    token: spec.token || '',
+    titulo: indexTitle
+  });
 
   if (!base.trim()) {
     base = buildDefaultMdDocumentHeader({
       usTitle: usTitle || state.md.usTitle || state.registry.usTitle || state.pairs.activeKey || 'Documentación de Pruebas',
-      usStory: usStory || state.md.usStory || state.registry.usStory,
-      ruta: gRuta
+      storyFields: storyFields || state.md.storyFields || state.registry.storyFields,
+      ruta: gRuta,
+      acs: [{ num: acNum, name: cleanName, description: cleanDesc, tests: testIndexEntry ? [testIndexEntry] : [] }]
     });
+  } else {
+    const existingAcs = parseAcGroupsFromMd(base);
+    const needsAcSection = !AC_SECTION_RE.test(base);
+    const existing = existingAcs.get(acNum);
+    if (
+      needsAcSection ||
+      !existing ||
+      (cleanName && !existing.name) ||
+      (cleanDesc && !existing.description)
+    ) {
+      base = upsertAcInMd(base, {
+        num: acNum,
+        name: cleanName || undefined,
+        description: cleanDesc || undefined,
+        overwrite: false,
+        usTitle,
+        storyFields,
+        ruta: gRuta
+      });
+    }
+    if (testIndexEntry) {
+      base = upsertAcTestIndexInMd(base, {
+        ...testIndexEntry,
+        overwrite: Boolean(overwriteTitle && indexTitle),
+        usTitle,
+        storyFields,
+        ruta: gRuta
+      });
+    }
   }
-
-  const caseBlock = buildDefaultMdCaseBlock(spec, { globalRuta: gRuta }).trimEnd();
-  const labelId = spec.labelId || String(spec.id || '').toUpperCase().replace('_', '-');
 
   // Si ya existe el bloque, no duplicar
   if (CASE_BLOCK_RE(labelId).test(base)) {
     return base.endsWith('\n') ? base : base + '\n';
   }
 
-  const acLabel = `AC${spec.acNum || labelId.split('-')[0].replace(/^AC/i, '')}`;
-  const acMatch = base.match(AC_GROUP_RE(acLabel));
-  if (acMatch) {
-    const start = acMatch.index;
-    const end = start + acMatch[0].length;
-    const before = base.slice(0, start);
-    const groupBody = acMatch[1].trimEnd();
-    const after = base.slice(end);
-    const out = `${before}${groupBody}\n\n${caseBlock}${after ? (after.startsWith('\n') ? after : '\n' + after) : '\n'}`;
-    return out.replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
-  }
-
-  // Crear nuevo criterio de aceptación
-  const cleanAcTitle = String(acTitle || '').trim();
-  const acHeading = cleanAcTitle ? `### ${acLabel}: ${cleanAcTitle}` : `### ${acLabel}`;
-
-  // Insertar antes de la sección legacy "Descripciones de Implementación" si existe
-  const legacyIdx = base.search(/^##\s*Descripciones de Implementaci[oó]n\b/im);
-  if (legacyIdx >= 0) {
-    const before = base.slice(0, legacyIdx).trimEnd();
-    const after = base.slice(legacyIdx).trimStart();
-    return `${before}\n\n---\n\n${acHeading}\n\n${caseBlock}\n\n---\n\n${after}`.replace(/\n{3,}/g, '\n\n').trimEnd() + '\n';
-  }
-
-  const sep = /###\s+(?:\*\*)?AC\d+/i.test(base) ? '\n\n---\n\n' : '\n\n';
-  return `${base.trimEnd()}${sep}${acHeading}\n\n${caseBlock}\n`.replace(/\n{3,}/g, '\n\n');
+  const caseBlock = buildDefaultMdCaseBlock({ ...spec, acNum }, { globalRuta: gRuta }).trimEnd();
+  return appendCaseToCasesSection(base, caseBlock);
 }
 
 /** Elimina toda referencia a un caso de prueba dentro del `.md`. */
 export function removeTestCaseFromMd(rawMd, { labelId = '', testName = '' } = {}) {
   let out = String(rawMd || '').replace(/\r\n/g, '\n');
   let removed = false;
+  let resolvedLabelId = labelId || '';
 
-  if (labelId) {
-    const reCase = CASE_BLOCK_RE(labelId);
+  if (resolvedLabelId) {
+    const reCase = CASE_BLOCK_RE(resolvedLabelId);
     if (reCase.test(out)) {
       out = out.replace(reCase, '');
-      removed = true;
-    }
-    const reLegacy = new RegExp(
-      `(^####\\s*\\[${escapeRegExp(labelId)}\\][^\\n]*\\n[\\s\\S]*?)(?=\\n####\\s|\\n###\\s|\\n##\\s|(?![\\s\\S]))`,
-      'im'
-    );
-    if (reLegacy.test(out)) {
-      out = out.replace(reLegacy, '');
       removed = true;
     }
   }
 
   if (!removed && testName) {
     const cleanName = String(testName).replace(/\[.*\]$/, '').trim();
-    const reAnyCase = /(^####\s+Caso de Prueba[^\n]*\n)([\s\S]*?)(?=\n####\s|\n###\s|\n##\s|\n---+[ \t]*(?:\n|$)|(?![\s\S]))/gim;
+    const reAnyCase = /(^###\s+\[[^\]]+\][^\n]*\n)([\s\S]*?)(?=\n#{2,3}\s|\n---+[ \t]*(?:\n|$)|(?![\s\S]))/gim;
     const firmaRe = new RegExp(`\\*\\*Firma Implementaci[oó]n:\\*\\*\\s*\`?${escapeRegExp(cleanName)}\`?(?:\\s|$|<)`, 'i');
-    out = out.replace(reAnyCase, (full, _hdr, body) => {
+    out = out.replace(reAnyCase, (full, hdr, body) => {
       if (firmaRe.test(body)) {
         removed = true;
+        if (!resolvedLabelId) {
+          const hm = hdr.match(/\[([^\]]+)\]/);
+          if (hm) resolvedLabelId = hm[1].trim();
+        }
         return '';
       }
       return full;
     });
+  }
+
+  if (resolvedLabelId) {
+    const idxRes = removeAcTestIndexFromMd(out, { labelId: resolvedLabelId });
+    if (idxRes.removed) {
+      out = idxRes.content;
+      removed = true;
+    }
   }
 
   if (removed) {
@@ -1799,6 +2555,27 @@ function splitCsvRecordsPreservingRaw(csvText, delim) {
   return records;
 }
 
+/** Predicado que reconoce las filas de un test por `nombre_caso_prueba` o por el final de `ruta_completa`. */
+function buildCsvTestMatcher(headerFields, cleanName, { exact = false } = {}) {
+  const headerLow = headerFields.map(h => h.trim().toLowerCase());
+  const nameCol = headerLow.indexOf('nombre_caso_prueba');
+  const pathCol = headerLow.indexOf('ruta_completa');
+
+  return rec => {
+    if (nameCol >= 0 && nameCol < rec.fields.length) {
+      const val = rec.fields[nameCol].trim().toLowerCase();
+      if (val === cleanName || (!exact && val.startsWith(cleanName + '['))) return true;
+    }
+    if (pathCol >= 0 && pathCol < rec.fields.length) {
+      const ruta = rec.fields[pathCol].trim().toLowerCase();
+      const tail = ruta.includes('::') ? ruta.split('::').at(-1) : ruta;
+      if (tail === cleanName || (!exact && tail.startsWith(cleanName + '['))) return true;
+    }
+    return false;
+  };
+}
+
+
 /** Elimina todas las filas de un test en el CSV preservando intacto el formato de las demás filas. */
 export function removeTestFromCsvText(csvText, testName) {
   const rawText = String(csvText || '');
@@ -1807,28 +2584,11 @@ export function removeTestFromCsvText(csvText, testName) {
 
   const hasBom = rawText.startsWith('\uFEFF');
   const body = hasBom ? rawText.slice(1) : rawText;
-  const firstLine = body.split(/\r?\n/, 1)[0] || '';
-  const delim = (firstLine.split(';').length > firstLine.split(',').length) ? ';' : ',';
 
-  const records = splitCsvRecordsPreservingRaw(body, delim);
+  const records = splitCsvRecordsPreservingRaw(body, ',');
   if (!records.length) return { content: rawText, removedCount: 0 };
 
-  const headerLow = records[0].fields.map(h => h.trim().toLowerCase());
-  const nameCol = headerLow.indexOf('nombre_caso_prueba');
-  const pathCol = headerLow.indexOf('ruta_completa');
-
-  const matchesTest = rec => {
-    if (nameCol >= 0 && nameCol < rec.fields.length) {
-      const val = rec.fields[nameCol].trim().toLowerCase();
-      if (val === cleanName || val.startsWith(cleanName + '[')) return true;
-    }
-    if (pathCol >= 0 && pathCol < rec.fields.length) {
-      const ruta = rec.fields[pathCol].trim().toLowerCase();
-      const tail = ruta.includes('::') ? ruta.split('::').at(-1) : ruta;
-      if (tail === cleanName || tail.startsWith(cleanName + '[')) return true;
-    }
-    return false;
-  };
+  const matchesTest = buildCsvTestMatcher(records[0].fields, cleanName);
 
   let removedCount = 0;
   const kept = [records[0].raw];
@@ -1842,175 +2602,530 @@ export function removeTestFromCsvText(csvText, testName) {
   return { content: joined, removedCount };
 }
 
-function sectionHasNonEmptyContent(body, fieldKey) {
-  const cfg = DOC_FIELDS[fieldKey];
-  if (!cfg) return true;
-  const m = body.match(cfg.matchRe);
-  if (!m) return false;
-  let rest = body.slice(m.index + m[0].length);
-  const nextM = rest.match(NEXT_DOC_OR_HEADING);
+const LOOSE_DOC_FIELD_RES = {
+  setup: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Setup[^:\n]*:\*\*|\d+\.\s+Setup[^:\n]*:)/im,
+  pasos: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Ejecuci[oó]n[^:\n]*:\*\*|\d+\.\s+Ejecuci[oó]n[^:\n]*:)/im,
+  oraculo: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Verificaci[oó]n[^:\n]*:\*\*|\d+\.\s+Verificaci[oó]n[^:\n]*:)/im,
+  teardown: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Teardown[^:\n]*:\*\*|\d+\.\s+Teardown[^:\n]*:)/im,
+  ajustes: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*(?:Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:\*\*|\d+\.\s+(?:Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales)[^:\n]*:)/im,
+  etiqueta: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Etiqueta(?!s)[^:\n]*:\*\*|\d+\.\s+Etiqueta(?!s)[^:\n]*:)/im,
+  observacion: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Observaci[oó]n[^:\n]*:\*\*|\d+\.\s+Observaci[oó]n[^:\n]*:)/im,
+  etiquetas: /^[ \t]*(?:(?:\d+\.\s*|[-*]\s*)?\*\*Etiquetas[^:\n]*:\*\*|\d+\.\s+Etiquetas[^:\n]*:)/im
+};
+
+const LOOSE_NEXT_DOC_OR_HEADING = /^[ \t]*(?:\d+\.\s*\*\*[^\n]*?:\*\*|(?:(?:\d+\.\s*|[-*]\s*)?\*\*|\d+\.\s+)(?:Setup|Ejecuci[oó]n|Verificaci[oó]n|Teardown|Ajustes(?:\s+de\s+gr[aá]ficos)?|Par[aá]metros\s+manuales|Etiqueta|Observaci[oó]n)[^:\n]*:(?:\*\*)?|#{2,4}\s)/im;
+
+function extractLooseFieldText(chunk, fieldKey) {
+  const re = LOOSE_DOC_FIELD_RES[fieldKey];
+  if (!re) return '';
+  const m = chunk.match(re);
+  if (!m) return '';
+  let rest = chunk.slice(m.index + m[0].length);
+  const nextM = rest.match(LOOSE_NEXT_DOC_OR_HEADING);
   if (nextM) rest = rest.slice(0, nextM.index);
-  const cleaned = rest
+  return rest
     .split('\n')
-    .map(l => l.replace(/^\s*(?:[-*•]\s*)/, '').trim())
-    .filter(Boolean);
-  return cleaned.length > 0;
+    .map(l => l.trim().replace(/^(?:•\s*|[-*]\s+)/, '').trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+function buildCanonicalCaseBlock({
+  labelId,
+  testName,
+  rutaImpl = '',
+  globalRuta = '',
+  fields = {},
+  nota = ''
+}) {
+  const cleanLabel = String(labelId || '').toUpperCase().replace('_', '-');
+  const cleanTest = String(testName || '').trim();
+  const ruta = normalizeRelPath(rutaImpl);
+  const gRuta = normalizeRelPath(globalRuta);
+
+  const lines = [`### [${cleanLabel}]`];
+  if (cleanTest) {
+    lines.push(`> **Firma Implementación:** \`${cleanTest}\``);
+  }
+  if (ruta && ruta !== gRuta) {
+    lines.push(`> **Ruta Implementación:** \`${ruta}\``);
+  }
+  lines.push('');
+
+  for (const fieldKey of REQUIRED_MD_FIELDS) {
+    const val = String(fields[fieldKey] || '').trim() || DEFAULT_MD_VALUES[fieldKey];
+    lines.push(formatDocBlock(MD_FORMAT.fieldHeaders[fieldKey], val));
+  }
+
+  const rawAjustes = String(fields.ajustes || '').trim();
+  if (rawAjustes && !/^(?:ninguna?|n\/a|-)\.?$/i.test(rawAjustes)) {
+    lines.push(formatDocBlock(MD_FORMAT.fieldHeaders.ajustes, rawAjustes));
+  }
+
+  for (const qaKey of ['etiqueta', 'observacion', 'etiquetas']) {
+    const qaVal = String(fields[qaKey] || '').trim();
+    if (qaVal) lines.push(formatDocBlock(MD_FORMAT.fieldHeaders[qaKey], qaVal));
+  }
+
+  lines.push('', formatNotaBlock(nota, '#### Notas:'));
+  return lines.join('\n');
+}
+
+function extractAcsFromMdTolerant(rawMd) {
+  const out = String(rawMd || '').replace(/\r\n/g, '\n');
+  const acMap = parseAcGroupsFromMd(out);
+  if (AC_SECTION_RE.test(out) || acMap.size > 0) return acMap;
+
+  const firstCaseIdx = out.search(/^#{1,6}\s+\[AC\d+[-_]\d+[a-z]?\]/im);
+  const headerSlice = firstCaseIdx >= 0 ? out.slice(0, firstCaseIdx) : out;
+  if (!headerSlice.trim()) return acMap;
+
+  const casesIdx = headerSlice.search(CASES_SECTION_RE);
+  let acRegion = casesIdx >= 0 ? headerSlice.slice(0, casesIdx) : headerSlice;
+  const storyM = out.match(STORY_SECTION_RE);
+  if (storyM) {
+    acRegion = acRegion.replace(STORY_SECTION_RE, '');
+  } else {
+    const preStop = headerSlice.search(
+      /^[ \t]*(?:>?\s*\*\*Ruta Implementaci[oó]n:\*\*|##\s+Criterios de Aceptaci[oó]n\b|##\s+Casos de Prueba\b|(?:[-*+]\s+)?(?:\*\*|`)?AC\d+\s*:?(?:\*\*|`)?(?:\s*[:\-–—]|\s|$))/im
+    );
+    const introRegion = (preStop >= 0 ? headerSlice.slice(0, preStop) : headerSlice)
+      .replace(/^#\s+[^\n]*\n?/m, '')
+      .replace(/^[ \t]*#{1,6}\s*Historia de Usuario[^\n]*\n?/im, '')
+      .replace(/^[ \t]*---+[ \t]*$/gm, '')
+      .trim();
+    if (parseHistoriaUsuario(introRegion).structured && preStop >= 0) {
+      acRegion = acRegion.slice(preStop);
+    }
+  }
+  acRegion = acRegion
+    .replace(/^#\s+[^\n]*\n?/m, '')
+    .replace(/^[ \t]*>?\s*\*\*Ruta Implementaci[oó]n:\*\*[^\n]*$/gim, '');
+  parseAcLines(acRegion, acMap);
+  return acMap;
+}
+
+function extractCaseBlocksInfo(rawMd) {
+  const out = String(rawMd || '').replace(/\r\n/g, '\n');
+  const firstCaseIdx = out.search(/^#{1,6}\s+\[AC\d+[-_]\d+[a-z]?\]/im);
+  if (firstCaseIdx < 0) return new Map();
+
+  const casesArea = out.slice(firstCaseIdx);
+  const caseMatches = [...casesArea.matchAll(/^#{1,6}\s+\[(AC\d+[-_]\d+[a-z]?)\][^\n]*/gim)];
+  const map = new Map();
+
+  for (let i = 0; i < caseMatches.length; i++) {
+    const cm = caseMatches[i];
+    const rawId = (cm[1] || '').trim();
+    const id = rawId.toLowerCase().replace('-', '_');
+    if (!id || map.has(id)) continue;
+    const bodyStart = cm.index + cm[0].length;
+    const nextStart = i + 1 < caseMatches.length ? caseMatches[i + 1].index : casesArea.length;
+    const rawBody = casesArea.slice(bodyStart, nextStart);
+    const cut = rawBody.search(/\n(?:---+[ \t]*(?:\n|$)|#{2,3}\s)/);
+    const p = cut >= 0 ? rawBody.slice(0, cut) : rawBody;
+    const firma = (p.match(/\*\*Firma Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/i)?.[1] || '').trim();
+    const parsed = parseAcSerial(rawId);
+    map.set(id, {
+      id,
+      labelId: parsed?.labelId || rawId.toUpperCase().replace('_', '-'),
+      acNum: parsed?.acNum || null,
+      token: parsed ? `${parsed.serialStr}${parsed.letter}` : '',
+      firma
+    });
+  }
+  return map;
 }
 
 /**
- * Guardián de integridad del `.md`: garantiza que, aunque el usuario borre el archivo
- * completo o elimine metadatos protegidos / secciones mínimas, al guardar se restauren
- * el encabezado, cada caso registrado en `registry` y su plantilla por defecto.
+ * Detecta elementos eliminables (criterios AC, subcampos [xxx] y bloques de caso)
+ * que existían en `savedRaw` y cuya parte de formato fue eliminada en `nextRaw`.
+ */
+export function detectarEliminacionesEnMd(savedRaw, nextRaw, { canDeleteTests = false, mode = 'full' } = {}) {
+  const prev = String(savedRaw || '').replace(/\r\n/g, '\n');
+  const next = String(nextRaw || '').replace(/\r\n/g, '\n');
+  if (!prev.trim() || prev === next) return [];
+  if (mode === 'full' && !next.trim()) return [];
+
+  const savedAcs = extractAcsFromMdTolerant(prev);
+  const nextAcs = extractAcsFromMdTolerant(next);
+  const savedCases = extractCaseBlocksInfo(prev);
+  const nextCases = extractCaseBlocksInfo(next);
+
+  const nextFirmas = new Set();
+  const firmaRe = /\*\*Firma Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/gi;
+  let fm;
+  while ((fm = firmaRe.exec(next)) !== null) {
+    const clean = String(fm[1] || '').replace(/\[.*\]$/, '').trim().toLowerCase();
+    if (clean) nextFirmas.add(clean);
+  }
+
+  const deletions = [];
+  const deletedAcNums = new Set();
+  const coveredTestIds = new Set();
+
+  for (const [acNum, savedAc] of savedAcs.entries()) {
+    if (!nextAcs.has(acNum)) {
+      deletedAcNums.add(acNum);
+      for (const sub of (savedAc.tests || [])) coveredTestIds.add(sub.id);
+      deletions.push({
+        kind: 'ac',
+        acNum,
+        fieldId: `ac:${acNum}`,
+        savedAc
+      });
+    }
+  }
+
+  for (const [acNum, savedAc] of savedAcs.entries()) {
+    if (deletedAcNums.has(acNum)) continue;
+    const nextAc = nextAcs.get(acNum);
+    const nextSubIds = new Set((nextAc?.tests || []).map(t => t.id));
+    for (const sub of (savedAc.tests || [])) {
+      if (!nextSubIds.has(sub.id)) {
+        coveredTestIds.add(sub.id);
+        deletions.push({
+          kind: 'ac-item',
+          acNum,
+          token: sub.token,
+          id: sub.id,
+          labelId: sub.labelId,
+          fieldId: `ac-item:${acNum}:${sub.token}`,
+          savedItem: sub
+        });
+      }
+    }
+  }
+
+  if (canDeleteTests) {
+    const reportTests = state.report.data?.tests || [];
+    for (const [id, savedCase] of savedCases.entries()) {
+      if (savedCase.acNum && deletedAcNums.has(savedCase.acNum)) continue;
+      if (coveredTestIds.has(id)) continue;
+      if (nextCases.has(id)) continue;
+      const cleanFirma = String(savedCase.firma || '').replace(/\[.*\]$/, '').trim().toLowerCase();
+      if (cleanFirma && nextFirmas.has(cleanFirma)) continue;
+
+      const matchedTest = reportTests.find(t =>
+        mdInfoDe(t)?.id === id ||
+        (cleanFirma && String(t.nodeFunc || t.name || '').replace(/\[.*\]$/, '').trim().toLowerCase() === cleanFirma)
+      );
+      if (!matchedTest) continue;
+
+      deletions.push({
+        kind: 'test',
+        id,
+        labelId: savedCase.labelId,
+        testName: matchedTest.name,
+        test: matchedTest
+      });
+    }
+  }
+
+  return deletions;
+}
+
+function restoreCancelledCasesInMd(savedRaw, nextRaw, cancelledIds) {
+  if (!cancelledIds?.size) return nextRaw;
+  const savedNorm = String(savedRaw || '').replace(/\r\n/g, '\n');
+  const savedCases = extractCaseBlocksInfo(savedNorm);
+  const savedOrder = [...savedCases.keys()];
+  let out = String(nextRaw || '').replace(/\r\n/g, '\n');
+
+  for (const id of savedOrder) {
+    if (!cancelledIds.has(id)) continue;
+    const savedCase = savedCases.get(id);
+    if (!savedCase) continue;
+    if (CASE_BLOCK_RE(savedCase.labelId).test(out)) continue;
+
+    const rawMatch = savedNorm.match(CASE_BLOCK_RE(savedCase.labelId));
+    const rawBlock = rawMatch ? rawMatch[0].trimEnd() : '';
+    if (!rawBlock) continue;
+
+    const myIdx = savedOrder.indexOf(id);
+    let inserted = false;
+    for (let j = myIdx + 1; j < savedOrder.length; j++) {
+      const sib = savedCases.get(savedOrder[j]);
+      if (!sib) continue;
+      const sibMatch = out.match(CASE_BLOCK_RE(sib.labelId));
+      if (sibMatch) {
+        const before = out.slice(0, sibMatch.index).trimEnd();
+        const after = out.slice(sibMatch.index);
+        out = `${before}\n\n${rawBlock}\n\n${after}`;
+        inserted = true;
+        break;
+      }
+    }
+    if (!inserted) {
+      out = appendCaseToCasesSection(out, rawBlock);
+    }
+  }
+  return out;
+}
+
+/** Restaura en `nextRaw` los elementos cuya eliminación desde el editor fue cancelada. */
+export function restaurarEliminacionesCanceladasEnMd(savedRaw, nextRaw, cancelledItems = []) {
+  if (!cancelledItems?.length) return String(nextRaw || '');
+  const savedAcs = extractAcsFromMdTolerant(savedRaw);
+  const nextAcs = extractAcsFromMdTolerant(nextRaw);
+  const cancelledCaseIds = new Set();
+  let acChanged = false;
+
+  for (const item of cancelledItems) {
+    if (item.kind === 'ac') {
+      const savedAc = savedAcs.get(item.acNum);
+      if (!savedAc) continue;
+      const savedTokens = new Set((savedAc.tests || []).map(t => t.token));
+      for (const [otherNum, otherAc] of nextAcs.entries()) {
+        if (otherNum === item.acNum) continue;
+        const prevOtherIds = new Set((savedAcs.get(otherNum)?.tests || []).map(t => t.id));
+        otherAc.tests = (otherAc.tests || []).filter(t => prevOtherIds.has(t.id) || !savedTokens.has(t.token));
+      }
+      nextAcs.set(item.acNum, { ...savedAc, tests: [...(savedAc.tests || [])] });
+      for (const sub of (savedAc.tests || [])) cancelledCaseIds.add(sub.id);
+      acChanged = true;
+    } else if (item.kind === 'ac-item') {
+      const savedAc = savedAcs.get(item.acNum);
+      const savedSub = savedAc?.tests?.find(t => t.id === item.id) || item.savedItem;
+      if (!savedSub) continue;
+      let targetAc = nextAcs.get(item.acNum);
+      if (!targetAc) {
+        targetAc = savedAc
+          ? { ...savedAc, tests: [] }
+          : { num: item.acNum, name: '', description: '', tests: [] };
+        nextAcs.set(item.acNum, targetAc);
+      }
+      upsertTestInAcEntry(targetAc, { ...savedSub }, { overwrite: true });
+      cancelledCaseIds.add(savedSub.id);
+      acChanged = true;
+    } else if (item.kind === 'test') {
+      cancelledCaseIds.add(item.id);
+      const parsed = parseAcSerial(item.labelId || item.id);
+      const savedAc = parsed ? savedAcs.get(parsed.acNum) : null;
+      const savedSub = savedAc?.tests?.find(t => t.id === item.id);
+      if (savedSub && nextAcs.has(parsed.acNum)) {
+        upsertTestInAcEntry(nextAcs.get(parsed.acNum), { ...savedSub }, { overwrite: false });
+        acChanged = true;
+      }
+    }
+  }
+
+  let out = String(nextRaw || '').replace(/\r\n/g, '\n');
+  if (acChanged) {
+    out = replaceAcsInMd(out, [...nextAcs.values()]);
+  }
+  return restoreCancelledCasesInMd(savedRaw, out, cancelledCaseIds);
+}
+
+/** Retira subitems huérfanos absorbidos por otro AC cuando se borró solo la cabecera de un AC. */
+export function limpiarSubitemsHuerfanosEnMd(savedRaw, nextRaw, deletedAcNums = []) {
+  if (!deletedAcNums?.length) return String(nextRaw || '');
+  const savedAcs = extractAcsFromMdTolerant(savedRaw);
+  const nextAcs = extractAcsFromMdTolerant(nextRaw);
+  const removedTokens = new Set();
+
+  for (const acNum of deletedAcNums) {
+    for (const sub of (savedAcs.get(acNum)?.tests || [])) {
+      removedTokens.add(sub.token);
+    }
+  }
+  if (!removedTokens.size) return String(nextRaw || '');
+
+  let changed = false;
+  for (const [acNum, ac] of nextAcs.entries()) {
+    const prevIds = new Set((savedAcs.get(acNum)?.tests || []).map(t => t.id));
+    const filtered = (ac.tests || []).filter(t => prevIds.has(t.id) || !removedTokens.has(t.token));
+    if (filtered.length !== (ac.tests || []).length) {
+      ac.tests = filtered;
+      changed = true;
+    }
+  }
+  return changed ? replaceAcsInMd(nextRaw, [...nextAcs.values()]) : String(nextRaw || '');
+}
+
+/**
+ * Guardián de integridad canónico del `.md`: preserva las secciones editables
+ * (Historia de Usuario, Criterios de Aceptación, campos del caso y Notas) y restaura
+ * estrictamente cualquier parte del formato estándar vigente o metadatos protegidos
+ * que el usuario haya alterado o borrado al guardar.
  */
 export function asegurarIntegridadMd(rawMd, registry = state.registry) {
+  const out = String(rawMd || '').replace(/\r\n/g, '\n');
   const specs = [...(registry?.tests?.values() || [])].filter(s => s.labelId && s.testName);
-  let out = String(rawMd || '').replace(/\r\n/g, '\n');
-  const reasons = [];
-  let restored = false;
+  const pair = state.pairs.map.get(state.pairs.activeKey);
+  const parsedTitle = out.match(/^#\s+([^\n]+)/m)?.[1]?.trim() || '';
+  const fallbackTitle = registry?.usTitle || pair?.title || (pair?.label ? `Documentación de Pruebas: ${pair.label}` : '');
+  const firstCaseIdx = out.search(/^#{1,6}\s+\[AC\d+[-_]\d+[a-z]?\]/im);
+  const headerSlice = firstCaseIdx >= 0 ? out.slice(0, firstCaseIdx) : out;
+  const parsedHeaderRuta = headerSlice.match(/\*\*Ruta Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/i)?.[1] || '';
+  const fallbackRuta = normalizeRelPath(
+    registry?.ruta || (pair?.pyStatus === 'ok' ? pair.pyPath : '') || parsedHeaderRuta
+  );
 
-  if (!specs.length) {
-    return { content: out, restored: false, reasons };
+  if (!out.trim() && !specs.length && !fallbackTitle && !fallbackRuta) {
+    return { content: out, restored: false, reasons: [] };
   }
 
-  // 1) Cabecera mínima si el archivo quedó vacío o sin título principal
-  if (!out.trim()) {
-    out = buildDefaultMdDocumentHeader({
-      usTitle: registry.usTitle || state.pairs.activeKey || 'Documentación de Pruebas',
-      usStory: registry.usStory || '',
-      ruta: registry.ruta || ''
-    });
-    restored = true;
-    reasons.push('cabecera del documento');
-  } else {
-    if (!/^#\s+\S/m.test(out)) {
-      const hdr = `# ${registry.usTitle || state.pairs.activeKey || 'Documentación de Pruebas'}\n\n`;
-      out = hdr + out.trimStart();
-      restored = true;
-      reasons.push('título del documento');
-    }
-    if (registry.ruta && !/\*\*Ruta Implementaci[oó]n:\*\*/i.test(out)) {
-      out = out.replace(/^(#\s+[^\n]+\n)/m, `$1\n**Ruta Implementación:** \`${registry.ruta}\`\n`);
-      restored = true;
-      reasons.push('ruta global de implementación');
+  const canonicalTitle = fallbackTitle || parsedTitle || state.pairs.activeKey || 'Documentación de Pruebas';
+
+  // 1) Historia de Usuario: extraer cláusulas Como/Quiero/Para (incluso si falta encabezado o <br>)
+  let rawStoryBody = '';
+  let storyRegionEnd = 0;
+  const storyM = out.match(STORY_SECTION_RE);
+  if (storyM) {
+    rawStoryBody = storyM[2];
+  } else if (out.trim()) {
+    const preStop = headerSlice.search(
+      /^[ \t]*(?:>?\s*\*\*Ruta Implementaci[oó]n:\*\*|##\s+Criterios de Aceptaci[oó]n\b|##\s+Casos de Prueba\b|(?:[-*+]\s+)?(?:\*\*|`)?AC\d+\s*:?(?:\*\*|`)?(?:\s*[:\-–—]|\s|$))/im
+    );
+    const introRegion = (preStop >= 0 ? headerSlice.slice(0, preStop) : headerSlice)
+      .replace(/^#\s+[^\n]*\n?/m, '')
+      .replace(/^[ \t]*#{1,6}\s*Historia de Usuario[^\n]*\n?/im, '')
+      .replace(/^[ \t]*---+[ \t]*$/gm, '')
+      .trim();
+    const probe = parseHistoriaUsuario(introRegion);
+    if (probe.structured) {
+      rawStoryBody = introRegion;
+      storyRegionEnd = preStop >= 0 ? preStop : headerSlice.length;
     }
   }
 
-  // 2) Orden estable por AC y número de serie
+  const parsedStoryFields = parseHistoriaUsuario(rawStoryBody);
+  const canonicalStoryFields = parsedStoryFields.structured
+    ? parsedStoryFields
+    : { como: '', quiero: '', para: '', structured: true };
+
+  // 2) Criterios de Aceptación: parsear existentes (con su índice anidado) y asegurar los de specs
+  const acMap = extractAcsFromMdTolerant(out);
+  const indexTitleById = new Map();
+  for (const ac of acMap.values()) {
+    ac.tests ||= [];
+    for (const item of ac.tests) {
+      if (item?.id && item.titulo) indexTitleById.set(item.id, item.titulo);
+    }
+  }
+  const ensureAcInMap = acNum => {
+    if (!Number.isInteger(acNum) || acNum < 1) return null;
+    if (!acMap.has(acNum)) {
+      const regAc = registry?.acs?.get(acNum);
+      acMap.set(acNum, {
+        num: acNum,
+        name: regAc?.name || '',
+        description: regAc?.description || '',
+        tests: []
+      });
+    }
+    return acMap.get(acNum);
+  };
+  for (const spec of specs) {
+    ensureAcInMap(spec.acNum);
+  }
+
+  // 3) Casos de Prueba: normalizar cada bloque preservando su orden, sincronizar índice y restaurar borrados
+  const specById = new Map(specs.map(s => [s.id.toLowerCase(), s]));
+  const specByName = new Map(specs.map(s => [s.testName.toLowerCase(), s]));
+  const usedSpecIds = new Set();
+  const seenCaseIds = new Set();
+  const canonicalCases = [];
+
+  const casesArea = firstCaseIdx >= 0 ? out.slice(firstCaseIdx) : '';
+  const caseMatches = casesArea
+    ? [...casesArea.matchAll(/^#{1,6}\s+\[(AC\d+[-_]\d+[a-z]?)\][^\n]*/gim)]
+    : [];
+
+  for (let i = 0; i < caseMatches.length; i++) {
+    const cm = caseMatches[i];
+    const rawId = (cm[1] || '').trim();
+    const bodyStart = cm.index + cm[0].length;
+    const nextStart = i + 1 < caseMatches.length ? caseMatches[i + 1].index : casesArea.length;
+    const rawBody = casesArea.slice(bodyStart, nextStart);
+    const cut = rawBody.search(/\n(?:---+[ \t]*(?:\n|$)|#{2,3}\s)/);
+    const p = cut >= 0 ? rawBody.slice(0, cut) : rawBody;
+
+    const parsedFirma = (p.match(/\*\*Firma Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/i)?.[1] || '').trim();
+    const parsedRuta = normalizeRelPath(p.match(/\*\*Ruta Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/i)?.[1] || '');
+
+    let id = rawId ? rawId.toLowerCase().replace('-', '_') : '';
+    const spec = (id && specById.get(id)) || (parsedFirma && specByName.get(parsedFirma.toLowerCase())) || null;
+    if (spec) id = spec.id.toLowerCase();
+    if (!id) continue;
+    if (seenCaseIds.has(id)) continue;
+    seenCaseIds.add(id);
+    if (spec) usedSpecIds.add(spec.id.toLowerCase());
+
+    const labelId = spec?.labelId || (rawId ? rawId.toUpperCase().replace('_', '-') : id.toUpperCase().replace('_', '-'));
+    const resolvedTitle = indexTitleById.get(id) || spec?.titulo || spec?.testName || parsedFirma;
+    const testEntry = buildAcTestEntry({ labelId, id, acNum: spec?.acNum, serial: spec?.serial, titulo: resolvedTitle });
+    if (testEntry) {
+      const targetAc = ensureAcInMap(testEntry.acNum);
+      if (targetAc) upsertTestInAcEntry(targetAc, testEntry, { overwrite: true });
+    }
+
+    const fields = {};
+    for (const fieldKey of DOC_ORDER) {
+      fields[fieldKey] = extractLooseFieldText(p, fieldKey);
+    }
+    const nota = parseNotaBlock(p);
+
+    canonicalCases.push(buildCanonicalCaseBlock({
+      labelId,
+      testName: spec?.testName || parsedFirma,
+      rutaImpl: spec?.rutaImpl || parsedRuta,
+      globalRuta: fallbackRuta,
+      fields,
+      nota: nota.text
+    }));
+  }
+
   const orderedSpecs = [...specs].sort((a, b) =>
     (a.acNum - b.acNum) || (a.serial - b.serial) || a.id.localeCompare(b.id)
   );
-
   for (const spec of orderedSpecs) {
-    const acMeta = registry.acs.get(spec.acNum);
-    let m = out.match(CASE_BLOCK_RE(spec.labelId));
-
-    // Caso borrado por completo -> reconstruir desde plantilla por defecto
-    if (!m) {
-      out = addTestCaseToMd(out, spec, {
-        acTitle: acMeta?.title || '',
-        globalRuta: registry.ruta || ''
-      });
-      restored = true;
-      reasons.push(`caso [${spec.labelId}]`);
-      continue;
+    if (usedSpecIds.has(spec.id.toLowerCase())) continue;
+    const resolvedTitle = indexTitleById.get(spec.id.toLowerCase()) || spec.titulo || spec.testName;
+    const testEntry = buildAcTestEntry({
+      labelId: spec.labelId,
+      id: spec.id,
+      acNum: spec.acNum,
+      serial: spec.serial,
+      titulo: resolvedTitle
+    });
+    if (testEntry) {
+      const targetAc = ensureAcInMap(testEntry.acNum);
+      if (targetAc) upsertTestInAcEntry(targetAc, testEntry, { overwrite: true });
     }
-
-    // Verificar encabezado protegido (ID + título) y metadatos (Firma / Ruta)
-    const start = m.index;
-    const end = start + m[0].length;
-    let header = m[1];
-    let body = m[2];
-    let caseChanged = false;
-
-    const expectedHeader = `#### Caso de Prueba [${spec.labelId}]: ${spec.titulo}\n`;
-    if (spec.titulo && header.trim() !== expectedHeader.trim()) {
-      header = expectedHeader;
-      caseChanged = true;
-    }
-
-    const firmaLine = `> **Firma Implementación:** \`${spec.testName}\``;
-    const firmaRe = /^[ \t]*>?[ \t]*\*\*Firma Implementaci[oó]n:\*\*[^\n]*$/im;
-    const fm = body.match(firmaRe);
-    if (!fm) {
-      body = `${firmaLine}\n${body.startsWith('\n') ? body : '\n' + body}`;
-      caseChanged = true;
-    } else if (!new RegExp(`\`${escapeRegExp(spec.testName)}\``).test(fm[0])) {
-      body = body.replace(firmaRe, firmaLine);
-      caseChanged = true;
-    }
-
-    const gRuta = normalizeRelPath(registry.ruta);
-    const sRuta = normalizeRelPath(spec.rutaImpl);
-    if (sRuta && sRuta !== gRuta) {
-      const rutaLine = `> **Ruta Implementación:** \`${sRuta}\``;
-      const rutaRe = /^[ \t]*>?[ \t]*\*\*Ruta Implementaci[oó]n:\*\*[^\n]*$/im;
-      const rm = body.match(rutaRe);
-      if (!rm) {
-        body = body.replace(firmaRe, match => `${match}\n${rutaLine}`);
-        caseChanged = true;
-      } else if (!new RegExp(`\`${escapeRegExp(sRuta)}\``).test(rm[0])) {
-        body = body.replace(rutaRe, rutaLine);
-        caseChanged = true;
-      }
-    }
-
-    if (caseChanged) {
-      out = out.slice(0, start) + header + body + out.slice(end);
-      restored = true;
-      reasons.push(`metadatos [${spec.labelId}]`);
-    }
-
-    // Verificar secciones mínimas de la plantilla (1..6)
-    for (const fieldKey of REQUIRED_MD_FIELDS) {
-      m = out.match(CASE_BLOCK_RE(spec.labelId));
-      if (!m) break;
-      if (!sectionHasNonEmptyContent(m[2], fieldKey)) {
-        out = upsertDocCampoEnMd(out, {
-          labelId: spec.labelId,
-          titulo: spec.titulo,
-          testName: spec.testName,
-          campo: fieldKey,
-          valor: DEFAULT_MD_VALUES[fieldKey]
-        });
-        restored = true;
-      }
-    }
-
-    // Verificar bloque ##### Notas:
-    m = out.match(CASE_BLOCK_RE(spec.labelId));
-    if (m && !/^#####\s+Notas\s*:?/im.test(m[2])) {
-      out = upsertNotaEnMd(out, {
-        labelId: spec.labelId,
-        titulo: spec.titulo,
-        testName: spec.testName,
-        nota: ''
-      });
-      restored = true;
-    }
+    canonicalCases.push(buildDefaultMdCaseBlock(spec, { globalRuta: fallbackRuta }).trimEnd());
   }
 
-  return { content: out, restored, reasons };
+  const orderedAcs = [...acMap.values()].sort((a, b) => a.num - b.num);
+  const canonicalHeader = buildDefaultMdDocumentHeader({
+    usTitle: canonicalTitle,
+    storyFields: canonicalStoryFields,
+    ruta: fallbackRuta,
+    acs: orderedAcs
+  });
+
+  const canonical = canonicalCases.length
+    ? `${canonicalHeader.trimEnd()}\n\n${canonicalCases.join('\n\n')}\n`
+    : canonicalHeader;
+
+  const restored = canonical !== out;
+  return {
+    content: canonical,
+    restored,
+    reasons: restored ? ['formato estándar del documento'] : []
+  };
 }
 
 /* ══════════════════════════════════════════════════════════════════════
  * 4 · Consultas y helpers de dominio reutilizables
  * ══════════════════════════════════════════════════════════════════════ */
 
-/** Pares con CSV, ordenados de forma natural por historia. */
+/** Historias con al menos un archivo .csv o .md válido, ordenadas de forma natural. */
 export function paresValidos(map) {
   return [...map.values()]
-    .filter(p => p.csvHandle)
+    .filter(p => p.csvHandle || p.mdHandle)
     .sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
-}
-
-/** Icono de estado unificado para un test en selectores, listas y runner. */
-export function testStatusIcon(t) {
-  return t.unexecuted ? '🆕'
-    : t.failing ? '🔴'
-    : t.skipping ? '⏸️'
-    : t.score < 60 ? '🟠'
-    : t.score < 80 ? '🟡'
-    : '🟢';
 }
 
 /** Deduce el marker de historia (--us) desde los marcadores del test o del par activo. */
@@ -2032,9 +3147,74 @@ export function inferUsMarker(preferredTest = null) {
     }
   }
   const pair = state.pairs.map.get(state.pairs.activeKey);
-  const lbl = pair?.label || state.pairs.activeKey || '';
-  const m = lbl.match(/us[-_]?(\d+)/i);
-  return m ? `us${m[1]}` : '';
+  const sources = [
+    pair?.storyId,
+    state.md.usTitle,
+    pair?.label,
+    pair?.mdName,
+    state.pairs.activeKey
+  ];
+  for (const src of sources) {
+    const m = String(src || '').match(/us[-_ ]?(\d+)/i);
+    if (m) return `us${m[1].padStart(2, '0')}`;
+  }
+  return '';
+}
+
+/**
+ * Salud global (0-100, sin tests omitidos) de una historia que no es la activa, o null si no
+ * hay tests evaluables. Usa el mismo motor que la historia activa: interpreta su .md en
+ * `state.md` el tiempo justo de analizar su CSV y lo deja como estaba. Es síncrona, así que
+ * nada puede leer el estado prestado mientras dura.
+ */
+export function saludHistoriaSinActivar(rows, mdText, mdName = '') {
+  if (!rows?.length) return null;
+  const guardado = { ...state.md };
+  try {
+    resetMd();
+    if (mdText) parseMd(mdText, mdName || 'documentacion.md');
+    const R = analyze(rows);
+    return R.globalEvaluable ? R.global : null;
+  } catch (_) {
+    return null;
+  } finally {
+    Object.assign(state.md, guardado);
+  }
+}
+
+/**
+ * Tests y marcador de una historia que no es la activa, sin tocar el estado de la aplicación:
+ * los del CSV (filtrados por la rama, como `analyze`) más los casos del .md con firma que aún
+ * no tienen ejecuciones. Lo usa la consola pytest para mostrar y ejecutar lotes de historias.
+ */
+export function resumirHistoriaSinActivar(rows, mdText, pair) {
+  const branchCommits = getProjectRouteCommits();
+  const usDe = s => String(s || '').split(',').map(x => x.trim()).find(x => /^us[-_]?\d+$/i.test(x)) || '';
+  const names = new Set();
+  let marker = '';
+  for (const r of (rows || [])) {
+    if (r.git_version == null || !String(r.git_version).trim() || !r.nombre_caso_prueba) continue;
+    if (branchCommits.length && findBranchCommitIndex(r.git_version, branchCommits) < 0) continue;
+    names.add(String(r.nombre_caso_prueba));
+    if (!marker) marker = usDe(r.marcadores);
+  }
+
+  const present = new Set([...names].map(n => n.replace(/\[.*\]$/, '').toLowerCase()));
+  for (const m of String(mdText || '').matchAll(/\*\*Firma Implementaci[oó]n:\*\*\s*`?([^`\n<]+)`?/gi)) {
+    const firma = m[1].replace(/\[.*\]$/, '').trim();
+    if (!firma || present.has(firma.toLowerCase())) continue;
+    present.add(firma.toLowerCase());
+    names.add(firma);
+  }
+
+  if (!marker) {
+    const title = (String(mdText || '').match(/^#\s+(.*)/m) || [])[1];
+    for (const src of [pair?.storyId, title, pair?.label, pair?.mdName, pair?.key]) {
+      const m = String(src || '').match(/us[-_ ]?(\d+)/i);
+      if (m) { marker = `us${m[1].padStart(2, '0')}`; break; }
+    }
+  }
+  return { tests: [...names].sort((a, b) => a.localeCompare(b)), usHint: marker.toLowerCase() };
 }
 
 /** Separa las leyendas entre paréntesis del título de un caso (ej. "(Happy Path)"). */
@@ -2050,15 +3230,23 @@ export function splitTitleParentheses(titulo) {
   return { main, tertiary: parens.join(' ') };
 }
 
-/** Rutas candidatas para el archivo que implementa un test, por orden de prioridad. */
-export function getCandidatePaths(t) {
-  const mdPath = mdInfoDe(t)?.data?.rutaImpl || '';
-  const mdGlobal = state.md.ruta || '';
-  const csvPath = t.filePath || '';
-  const modArch = t.moduloArchivo || '';
+/** Ruta `.py` activa de la historia, obtenida exclusivamente desde la feature `project-route`. */
+export function getActivePyRoute() {
+  return getProjectRouteActivePy() || {
+    storyKey: '',
+    path: '',
+    rawPath: '',
+    name: '',
+    handle: null,
+    status: 'missing',
+    reason: 'No hay una historia seleccionada.'
+  };
+}
 
-  const norm = p => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
-  return [...new Set([mdPath, mdGlobal, csvPath, modArch].map(norm).filter(Boolean))];
+/** Rutas candidatas `.py` resueltas exclusivamente desde la feature `project-route`. */
+export function getCandidatePaths() {
+  const route = getActivePyRoute();
+  return route.status === 'ok' && route.path ? [route.path] : [];
 }
 
 /** Nombres de función candidatos para localizar el test dentro del archivo. */
@@ -2071,42 +3259,34 @@ export function getCandidateFuncNames(t) {
   )];
 }
 
-/** Ruta .py sugerida por defecto para nuevos tests del par activo. */
+/** Ruta .py activa para nuevos tests, tomada exclusivamente desde `project-route`. */
 export function defaultPyPathForPair() {
-  if (state.md.ruta) return state.md.ruta;
-  if (state.registry.ruta) return state.registry.ruta;
-  const counts = new Map();
-  for (const t of (state.report.data?.tests || [])) {
-    if (!t.filePath) continue;
-    counts.set(t.filePath, (counts.get(t.filePath) || 0) + 1);
-  }
-  const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
-  if (best) return best[0];
-  const pair = state.pairs.map.get(state.pairs.activeKey);
-  const slug = (pair?.label || 'tests').replace(/[^a-z0-9]+/gi, '_').toLowerCase();
-  return `tests/test_${slug}.py`;
+  const route = getActivePyRoute();
+  return route.status === 'ok' && route.path ? route.path : '';
 }
 
-/** Recolecta todas las rutas .py conocidas en la historia actual. */
+/** Recolecta las rutas .py conocidas desde la feature `project-route`. */
 export function collectKnownPyPaths() {
   const set = new Set();
-  if (state.md.ruta) set.add(state.md.ruta);
-  if (state.registry.ruta) set.add(state.registry.ruta);
-  for (const t of (state.report.data?.tests || [])) {
-    if (t.filePath) set.add(t.filePath);
+  const active = getActivePyRoute();
+  if (active.status === 'ok' && active.path) set.add(active.path);
+  for (const f of getProjectRoutePyFiles()) {
+    const p = normalizeRelPath(f?.path);
+    if (p) set.add(p);
   }
-  state.registry.tests.forEach(s => { if (s.rutaImpl) set.add(s.rutaImpl); });
   return [...set].sort();
 }
 
-/** Reinicia el estado de documentación .md del par activo. */
+/** Reinicia el estado de documentación .md de la historia activa. */
 export function resetMd(pair = null) {
   state.md.docs = {};
+  state.md.acs = [];
   state.md.usTitle = '';
   state.md.usStory = '';
+  state.md.storyFields = { como: '', quiero: '', para: '', structured: false };
   state.md.raw = '';
   state.md.savedRaw = '';
-  state.md.fileName = pair?.label ? `${pair.label}.md` : '';
+  state.md.fileName = pair?.mdName || (pair?.csv?.stem ? `${pair.csv.stem}.md` : (pair?.storyId ? `${pair.storyId}.md` : (pair?.key ? `${pair.key}.md` : '')));
   state.md.dirty = false;
   extraerRutaDocumentoMd('');
 }
@@ -2115,6 +3295,7 @@ export function resetMd(pair = null) {
 export function resetRegistry() {
   state.registry.usTitle = '';
   state.registry.usStory = '';
+  state.registry.storyFields = { como: '', quiero: '', para: '', structured: false };
   state.registry.ruta = '';
   state.registry.acs.clear();
   state.registry.tests.clear();
@@ -2133,73 +3314,10 @@ export function setTestResolvedPath(t, resolvedPath) {
 
 /** Etiqueta de puntaje unificada para selectores, modales y runner. */
 export function testScoreLabel(t, { withDenominator = false } = {}) {
+  if (t.excluded) return t.excludedShort || 'EXCL';
   if (t.unexecuted) return 'NUEVO';
   if (t.skipping) return 'OMIT';
   return withDenominator ? `${t.score}/100` : String(t.score);
-}
-
-/** Determina si un test requiere atención (fallo, salud < 80 o duplicadas sobre el límite). */
-export function testNeedsAttention(t) {
-  const dupLim = t.metrics[DUP]?.ok ?? CFG.DUP_OK;
-  return Boolean(t.failing || (!t.skipping && !t.unexecuted && t.score < 80) || t.dup > dupLim);
-}
-
-/**
- * Calcula el siguiente contenido de las secciones 5 (Métricas) y 6 (Diagnóstico)
- * para un test tras cambiar aplicabilidad o texto de diagnóstico.
- */
-export function planificarEstadoDiagnostico(t, cols, col, aplica, texto = '') {
-  const info = t && mdInfoDe(t);
-  if (!info) return null;
-
-  const doc = (state.md.docs[info.id] ||= {});
-  const limpio = String(texto ?? '').replace(/\s*\n\s*/g, ' ').trim();
-
-  const autoMap = metricasAutoNoAplicablesDe(t, cols);
-  const esAutoCandidato = autoMap.has(col);
-  const autoMotivo = autoMap.get(col) || '';
-  const manualIgn = metricasIgnoradasManualDe(t, cols);
-  const forced = metricasForzadasDe(t, cols);
-
-  let nextMetricas;
-  if (aplica) {
-    if (esAutoCandidato) {
-      nextMetricas = (forced.has(col) && !manualIgn.has(col))
-        ? normalizarEntradas(doc.metricas)
-        : editarEntradaMetrica(doc.metricas, cols, col, '', { forceApply: true });
-    } else {
-      nextMetricas = (!manualIgn.has(col) && !forced.has(col))
-        ? normalizarEntradas(doc.metricas)
-        : editarEntradaMetrica(doc.metricas, cols, col, null);
-    }
-  } else {
-    if (esAutoCandidato && (!limpio || limpio === autoMotivo)) {
-      nextMetricas = (!manualIgn.has(col) && !forced.has(col))
-        ? normalizarEntradas(doc.metricas)
-        : editarEntradaMetrica(doc.metricas, cols, col, null);
-    } else {
-      nextMetricas = (manualIgn.has(col) && manualIgn.get(col) === limpio && !forced.has(col))
-        ? normalizarEntradas(doc.metricas)
-        : editarEntradaMetrica(doc.metricas, cols, col, limpio, { forceApply: false });
-    }
-  }
-
-  const quiereDg = (aplica && limpio) ? limpio : null;
-  const diagMap = diagnosticosDe(t, cols);
-  const dgYaVigente = quiereDg === null
-    ? !diagMap.has(col)
-    : (diagMap.has(col) && diagMap.get(col) === quiereDg);
-
-  return {
-    info,
-    doc,
-    plan: {
-      metricas: nextMetricas,
-      diagnostico: dgYaVigente
-        ? normalizarEntradas(doc.diagnostico)
-        : editarEntradaMetrica(doc.diagnostico, cols, col, quiereDg)
-    }
-  };
 }
 
 /**
@@ -2221,7 +3339,7 @@ export function validarAjusteMetrica(m, payload = null) {
     if (effRisk < effOk) {
       return {
         ok: false,
-        error: `El umbral "En riesgo" (${fmt(effRisk)}) no puede ser menor que "Ideal" (${fmt(effOk)}).`
+        error: `El límite de 0 puntos (${fmt(effRisk)}) no puede ser menor que el de 100 puntos (${fmt(effOk)}).`
       };
     }
     if (raw.ok != null && (keepManual.has('ok') || m.custom?.ok != null || !approxEq(raw.ok, autoOk))) params.ok = raw.ok;
@@ -2251,4 +3369,191 @@ export function validarAjusteMetrica(m, payload = null) {
   if (!Object.keys(params).length) return { ok: true, params: null, reason: '' };
   const reason = String(payload.reason ?? '').replace(/\s*\n\s*/g, ' ').trim();
   return { ok: true, params, reason };
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 5 · Creación y saneamiento estricto de nuevas Historias de Usuario
+ * ══════════════════════════════════════════════════════════════════════ */
+
+/** Limpia el nombre de una historia eliminando caracteres problemáticos y prefijos US duplicados. */
+export function sanitizeStoryName(rawName) {
+  let clean = String(rawName ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[`#]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  clean = clean.replace(
+    /^(?:(?:historia(?:\s+de\s+usuario)?|user\s+story|us)\s*[-_#°º.]*\s*\d+\s*[:\-–—.]?\s*)+/i,
+    ''
+  ).trim();
+  return clean.slice(0, 100);
+}
+
+/** Genera un slug seguro para nombres de archivo .md (kebab-case) o .py (snake_case). */
+export function slugifyStoryName(name, sep = '-') {
+  const escSep = escapeRegExp(sep);
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, sep)
+    .replace(new RegExp(`^${escSep}+|${escSep}+$`, 'g'), '')
+    .replace(new RegExp(`${escSep}+`, 'g'), sep)
+    .slice(0, 48)
+    .replace(new RegExp(`${escSep}+$`, 'g'), '');
+}
+
+/** Valida y normaliza una carpeta relativa estrictamente dentro del proyecto. */
+export function sanitizeRelDir(rawDir, projectRootPath = '') {
+  let s = String(rawDir ?? '').trim();
+  if (s.length >= 2 && s[0] === s[s.length - 1] && (s[0] === '"' || s[0] === "'")) {
+    s = s.slice(1, -1).trim();
+  }
+  s = s.replace(/\\/g, '/');
+
+  const rootNorm = String(projectRootPath || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  if (rootNorm && s.toLowerCase() === rootNorm.toLowerCase()) {
+    return { ok: true, dir: '' };
+  }
+  if (rootNorm && s.toLowerCase().startsWith((rootNorm + '/').toLowerCase())) {
+    s = s.slice(rootNorm.length + 1);
+  }
+
+  if (!s || s === '.' || s === './') return { ok: true, dir: '' };
+  if (/^(?:\/|~|[a-zA-Z]:)/.test(s)) {
+    return { ok: false, dir: '', error: 'La ruta debe ser relativa dentro de la carpeta del proyecto.' };
+  }
+
+  const trimmed = s.replace(/^\.\//, '').replace(/\/+$/, '');
+  if (!trimmed) return { ok: true, dir: '' };
+
+  const segments = trimmed.split('/').filter(Boolean);
+  for (const seg of segments) {
+    if (seg === '.' || seg === '..') {
+      return { ok: false, dir: '', error: 'La ruta no puede salir de la carpeta del proyecto ("..").' };
+    }
+    if (/[<>:"|?*\x00-\x1f]/.test(seg)) {
+      return { ok: false, dir: '', error: `La carpeta "${seg}" contiene caracteres no válidos.` };
+    }
+  }
+  return { ok: true, dir: segments.join('/') };
+}
+
+/**
+ * Construye y valida la especificación normalizada para crear una nueva Historia de Usuario
+ * (.csv en blanco, .md plantilla mínima y .py derivado automáticamente del .md).
+ */
+export function buildNewStorySpec({
+  storyNum,
+  storyName,
+  csvDir = '',
+  mdDir = '',
+  pyDir = '',
+  projectRootPath = ''
+} = {}) {
+  const numRaw = String(storyNum ?? '').trim();
+  const num = /^\d+$/.test(numRaw) ? parseInt(numRaw, 10) : NaN;
+  const validNum = Number.isInteger(num) && num >= 1 && num <= 999;
+
+  const usNumPad = validNum ? String(num).padStart(2, '0') : '00';
+  const usCode = `US-${usNumPad}`;
+  const usMarker = `us${usNumPad}`;
+
+  const cleanName = sanitizeStoryName(storyName);
+  const mdSlug = slugifyStoryName(cleanName, '-');
+  const pySlug = slugifyStoryName(cleanName, '_');
+  const csvFileName = validNum ? `1-us-${usNumPad}.csv` : '';
+  const mdFileName = mdSlug ? `us-${usNumPad}-${mdSlug}.md` : '';
+  const pyFileName = pySlug ? `test_${pySlug}.py` : '';
+
+  const csvDirCheck = sanitizeRelDir(csvDir, projectRootPath);
+  const mdDirCheck = sanitizeRelDir(mdDir, projectRootPath);
+  const pyDirCheck = sanitizeRelDir(pyDir, projectRootPath);
+
+  let error = '';
+  if (!validNum) {
+    error = 'Ingresa un número de historia entero entre 1 y 999.';
+  } else if (!cleanName || mdSlug.length < 2) {
+    error = 'Ingresa un nombre descriptivo válido para la historia de usuario.';
+  } else if (!csvDirCheck.ok) {
+    error = `Ruta .csv inválida: ${csvDirCheck.error}`;
+  } else if (!mdDirCheck.ok) {
+    error = `Ruta .md inválida: ${mdDirCheck.error}`;
+  } else if (!pyDirCheck.ok) {
+    error = `Ruta .py inválida: ${pyDirCheck.error}`;
+  }
+
+  const csvRelPath = csvFileName ? (csvDirCheck.dir ? `${csvDirCheck.dir}/${csvFileName}` : csvFileName) : '';
+  const mdRelPath = mdFileName ? (mdDirCheck.dir ? `${mdDirCheck.dir}/${mdFileName}` : mdFileName) : '';
+  const pyRelPath = pyFileName ? (pyDirCheck.dir ? `${pyDirCheck.dir}/${pyFileName}` : pyFileName) : '';
+  const usTitle = cleanName ? `Documentación de Pruebas: ${usCode}: ${cleanName}` : '';
+  const pyDocTitle = cleanName ? `${usCode}: ${cleanName}` : '';
+
+  const csvContent = '';
+  const mdContent = !error
+    ? MD_FORMAT.buildDefaultHeader({ usTitle, ruta: pyRelPath })
+    : '';
+  const pyContent = !error
+    ? PY_FORMAT.buildDefaultHeader({ usTitle: pyDocTitle, usMarker })
+    : '';
+
+  return {
+    ok: !error,
+    error,
+    num: validNum ? num : null,
+    usNumPad,
+    usCode,
+    usMarker,
+    cleanName,
+    usTitle,
+    csvFileName,
+    mdFileName,
+    pyFileName,
+    csvDir: csvDirCheck.dir,
+    mdDir: mdDirCheck.dir,
+    pyDir: pyDirCheck.dir,
+    csvRelPath,
+    mdRelPath,
+    pyRelPath,
+    csvContent,
+    mdContent,
+    pyContent
+  };
+}
+
+/** Sugiere el siguiente número de historia y las carpetas por defecto según los archivos existentes. */
+export function suggestNextStoryDefaults(stories = [], mdFiles = [], pyFiles = [], projectDirs = [], csvFiles = []) {
+  const existingNums = new Map();
+  let maxNum = 0;
+  for (const s of (stories || [])) {
+    const n = parseInt(s?.storyNum, 10);
+    if (Number.isInteger(n) && n >= 1) {
+      existingNums.set(n, s.label || `US-${String(n).padStart(2, '0')}`);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+
+  const mostCommonDir = (files, fallback) => {
+    const counts = new Map();
+    for (const f of (files || [])) {
+      const folder = normalizeRelPath(f?.folder || '');
+      counts.set(folder, (counts.get(folder) || 0) + 1);
+    }
+    const best = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+    if (best) return best[0];
+    if ((projectDirs || []).includes(fallback)) return fallback;
+    return fallback;
+  };
+
+  const defaultMdDir = mostCommonDir(mdFiles, 'docs/tests');
+  return {
+    nextNum: maxNum + 1,
+    defaultCsvDir: mostCommonDir(csvFiles, defaultMdDir || 'docs/tests'),
+    defaultMdDir,
+    defaultPyDir: mostCommonDir(pyFiles, 'tests'),
+    existingNums,
+    existingCsvPaths: new Set((csvFiles || []).map(f => normalizeRelPath(f.path).toLowerCase())),
+    existingMdPaths: new Set((mdFiles || []).map(f => normalizeRelPath(f.path).toLowerCase())),
+    existingPyPaths: new Set((pyFiles || []).map(f => normalizeRelPath(f.path).toLowerCase()))
+  };
 }

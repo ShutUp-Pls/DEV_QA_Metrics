@@ -1,52 +1,20 @@
-// components/table/table.js — COMPONENTE NIVEL 1: tablas interactivas (<qa-table>).
-//
-// Hereda directamente <qa-button> (Nivel 0) y consume el nexo común (../common.js).
-// Por defecto (theme="default" u omitido) usa ./table.css (placeholder).
-// Con cualquier otro theme (ej. "light", "dark") carga components/themes.css
-// y propaga el tema a sus <qa-button> internos.
+// components/table/table.js — COMPONENTE NIVEL 1: tabla configurable (<qa-table>).
+// Hereda <qa-button> y <qa-badge> (Nivel 0).
 
 import {
   escapeHtml,
   createStyleManager,
-  resolveHostElement,
+  setupFactory,
   getThemeAttr,
   setThemeAttr,
-  setElementVisible,
-  applyStyleAttr,
-  syncStyleAttrs,
-  applyColorMap
+  setElementVisible
 } from '../common.js';
 import { renderButton } from '../button/button.js';
+import { renderBadge } from '../badge/badge.js';
 
 const TAG_NAME = 'qa-table';
 const CSS_URL = new URL('./table.css', import.meta.url).href;
-
-const STYLE_ATTR_MAP = {
-  bg: '--tbl-bg',
-  color: '--tbl-color',
-  'border-color': '--tbl-border',
-  'header-bg': '--tbl-header-bg',
-  'header-color': '--tbl-header-color',
-  'section-bg': '--tbl-section-bg',
-  'section-color': '--tbl-section-color',
-  accent: '--tbl-accent',
-  'hover-bg': '--tbl-hover-bg',
-  radius: '--tbl-radius'
-};
-
-const COLOR_PROP_MAP = {
-  bg: '--tbl-bg',
-  color: '--tbl-color',
-  border: '--tbl-border',
-  borderColor: '--tbl-border',
-  headerBg: '--tbl-header-bg',
-  headerColor: '--tbl-header-color',
-  sectionBg: '--tbl-section-bg',
-  sectionColor: '--tbl-section-color',
-  accent: '--tbl-accent',
-  hoverBg: '--tbl-hover-bg',
-  radius: '--tbl-radius'
-};
+const controllers = new WeakMap();
 
 export const TABLE_DEFAULTS = Object.freeze({
   variant: 'plain',
@@ -68,15 +36,24 @@ export const TABLE_DEFAULTS = Object.freeze({
   })
 });
 
-const controllers = new WeakMap();
-
-function renderBadgesHtml(badges = []) {
+function renderBadgesHtml(badges = [], theme = 'default') {
   if (!Array.isArray(badges) || !badges.length) return '';
   return badges.map(b => {
     if (!b || !b.text) return '';
-    const tone = b.tone && b.tone !== 'neutral' ? ` tbl-badge-${b.tone}` : '';
-    const title = b.title ? ` title="${escapeHtml(b.title)}"` : '';
-    return `<span class="tbl-badge${escapeHtml(tone)}"${title}>${escapeHtml(b.text)}</span>`;
+    // Con `action`, la insignia es clicable y emite `row-action` como un botón de acción
+    const dataset = b.action ? { ...(b.dataset || {}), action: b.action } : (b.dataset || {});
+    return renderBadge({
+      label: b.text,
+      tone: b.tone || 'neutral',
+      size: 'xs',
+      theme,
+      bg: b.bg || '',
+      color: b.color || '',
+      bordered: Boolean(b.bordered),
+      title: b.title || '',
+      className: ['tbl-badge', b.action ? 'is-action' : '', b.className || ''].filter(Boolean).join(' '),
+      dataset
+    });
   }).join('');
 }
 
@@ -124,7 +101,7 @@ function renderCellHtml(
         `<textarea class="tbl-editor-area" placeholder="${escapeHtml(ed.placeholder || '')}">${escapeHtml(ed.value ?? '')}</textarea>` +
         `<div class="tbl-editor-actions">` +
           renderButton({ label: saveLbl, variant: 'primary', size: 'xs', theme, dataset: { tblEditorAction: 'save' } }) +
-          renderButton({ label: cancelLbl, variant: 'ghost', size: 'xs', theme, dataset: { tblEditorAction: 'cancel' } }) +
+          renderButton({ label: cancelLbl, variant: 'default', size: 'xs', theme, className: 'tbl-editor-cancel', dataset: { tblEditorAction: 'cancel' } }) +
         `</div>` +
       `</div>`;
   } else if (cell.html !== undefined) {
@@ -141,18 +118,13 @@ function renderCellHtml(
 
 export class QaTable extends HTMLElement {
   static get observedAttributes() {
-    return [
-      'variant', 'density', 'theme', 'empty-text', 'aria-label',
-      'striped', 'sticky-header',
-      ...Object.keys(STYLE_ATTR_MAP)
-    ];
+    return ['variant', 'density', 'theme', 'empty-text', 'aria-label', 'striped', 'sticky-header'];
   }
 
   constructor() {
     super();
-    this._usingJsData = false;
-    this._observer = null;
     this._selectedRowId = null;
+    this._expandedRows = new Set();
     this._config = {
       variant: TABLE_DEFAULTS.variant,
       columns: [],
@@ -184,6 +156,7 @@ export class QaTable extends HTMLElement {
     this._wrap = wrap;
     this._table = table;
 
+    wrap.addEventListener('scroll', () => this._emit('table-scroll', {}), { passive: true });
     table.addEventListener('click', e => this._onClick(e));
     table.addEventListener('contextmenu', e => this._onContextMenu(e));
     table.addEventListener('keydown', e => this._onKeyDown(e));
@@ -191,61 +164,32 @@ export class QaTable extends HTMLElement {
 
   connectedCallback() {
     this._styles.setTheme(this.theme);
-    syncStyleAttrs(this, STYLE_ATTR_MAP);
     this._syncAriaLabel();
-
     if (this.hasAttribute('variant')) {
       this._config.variant = this.getAttribute('variant') || TABLE_DEFAULTS.variant;
     }
     if (this.hasAttribute('empty-text')) {
       this._config.emptyText = this.getAttribute('empty-text') || TABLE_DEFAULTS.emptyText;
     }
-
-    if (!this._usingJsData) {
-      this._syncFromLightDom();
-    } else {
-      this._render();
-    }
-
-    this._observer = new MutationObserver(() => {
-      if (!this._usingJsData) this._syncFromLightDom();
-    });
-    this._observer.observe(this, { childList: true, subtree: true, characterData: true });
-  }
-
-  disconnectedCallback() {
-    this._observer?.disconnect();
-    this._observer = null;
+    this._render();
   }
 
   attributeChangedCallback(name, oldVal, newVal) {
     if (oldVal === newVal) return;
-
     if (name === 'theme') {
       this._styles.setTheme(newVal);
       this._syncButtonsTheme();
       return;
     }
-
-    if (name in STYLE_ATTR_MAP) {
-      applyStyleAttr(this, STYLE_ATTR_MAP, name, newVal);
-      return;
-    }
-
-    if (name === 'aria-label') {
-      this._syncAriaLabel();
-      return;
-    }
-
+    if (name === 'aria-label') return void this._syncAriaLabel();
     if (name === 'variant') {
       this._config.variant = newVal || TABLE_DEFAULTS.variant;
-      this._render();
+      if (this.isConnected) this._render();
       return;
     }
-
     if (name === 'empty-text') {
       this._config.emptyText = newVal || TABLE_DEFAULTS.emptyText;
-      this._render();
+      if (this.isConnected) this._render();
     }
   }
 
@@ -292,8 +236,6 @@ export class QaTable extends HTMLElement {
   /* ── API pública del elemento ── */
 
   configure(cfg = {}) {
-    this._usingJsData = true;
-
     const variant = cfg.variant || this.getAttribute('variant') || this._config.variant || TABLE_DEFAULTS.variant;
     const collapseState = cfg.collapseState || this._config.collapseState || { sections: {}, inactive: {} };
     collapseState.sections ||= {};
@@ -322,7 +264,6 @@ export class QaTable extends HTMLElement {
       if (cfg.ariaLabel) this.setAttribute('aria-label', cfg.ariaLabel);
       else this.removeAttribute('aria-label');
     }
-    if (cfg.colors) this.setColors(cfg.colors);
 
     const allRows = variant === 'sectioned'
       ? this._config.sections.flatMap(s => s.rows || [])
@@ -363,18 +304,42 @@ export class QaTable extends HTMLElement {
     if (btn) btn.disabled = Boolean(busy);
   }
 
-  setColors(colors = {}) {
-    applyColorMap(this, COLOR_PROP_MAP, colors);
+  setVisible(visible) { setElementVisible(this, visible); }
+
+  resetCollapseState() {
+    this._config.collapseState = { sections: {}, inactive: {} };
   }
 
-  setVisible(visible) { setElementVisible(this, visible); }
+  getExpandedRows() {
+    return new Set(this._expandedRows);
+  }
+
+  setExpandedRows(ids = []) {
+    this._expandedRows = new Set([...ids].map(String));
+  }
+
+  pruneExpandedRows(validIds) {
+    const valid = validIds instanceof Set ? validIds : new Set(validIds);
+    for (const id of [...this._expandedRows]) {
+      if (!valid.has(id)) this._expandedRows.delete(id);
+    }
+  }
+
+  deleteExpandedRow(rowId) {
+    if (rowId != null) this._expandedRows.delete(String(rowId));
+  }
+
+  resetViewState() {
+    this.resetCollapseState();
+    this._expandedRows.clear();
+  }
 
   _syncButtonsTheme() {
     const t = this.theme;
-    this._table.querySelectorAll('qa-button').forEach(b => { b.theme = t; });
+    this._table.querySelectorAll('qa-button, qa-badge').forEach(el => { el.theme = t; });
   }
 
-  /* ── Internos: atributos y Light DOM ── */
+  /* ── Internos: atributos ── */
 
   _syncAriaLabel() {
     const lbl = this.getAttribute('aria-label');
@@ -382,52 +347,22 @@ export class QaTable extends HTMLElement {
     else this._table.removeAttribute('aria-label');
   }
 
-  _syncFromLightDom() {
-    const jsonScript = this.querySelector('script[type="application/json"]');
-    if (jsonScript) {
-      try {
-        const parsed = JSON.parse(jsonScript.textContent || '{}');
-        this.configure(parsed);
-        this._usingJsData = false;
-        return;
-      } catch (_) {}
-    }
-
-    const srcTable = this.querySelector('table');
-    if (!srcTable) {
-      this._render();
-      return;
-    }
-
-    const ths = [...srcTable.querySelectorAll('thead th')];
-    const columns = ths.map((th, i) => ({
-      key: th.dataset.key || `col_${i}`,
-      label: th.textContent.trim(),
-      title: th.getAttribute('title') || '',
-      align: th.dataset.align || undefined
-    }));
-
-    const trs = [...srcTable.querySelectorAll('tbody tr')];
-    const rows = trs.map((tr, rIdx) => ({
-      id: tr.dataset.rowId || String(rIdx),
-      cells: [...tr.querySelectorAll('td')].map(td => ({
-        html: td.innerHTML,
-        title: td.getAttribute('title') || ''
-      }))
-    }));
-
-    this._config.columns = columns;
-    this._config.rows = rows;
-    this._render();
-  }
-
   /* ── Renderizado por variante ── */
 
   _render() {
-    const v = this._config.variant;
-    if (v === 'sectioned') this._renderSectioned();
-    else if (v === 'grouped-columns') this._renderGroupedColumns();
+    if (this._config.variant === 'grouped-columns') this._renderGroupedColumns();
+    else if (this._config.variant === 'sectioned' || this._config.sections.length) this._renderSectioned();
     else this._renderPlain();
+  }
+
+  _renderPlain() {
+    const { columns, rows, emptyText } = this._config;
+    const theadHtml = this._renderTheadSimple(columns);
+    const colCount = Math.max(1, columns.length);
+    const bodyHtml = rows.length
+      ? rows.map(r => this._renderDataRow(r, columns)).join('')
+      : `<tr><td colspan="${colCount}" class="tbl-empty">${escapeHtml(emptyText)}</td></tr>`;
+    this._table.innerHTML = `${theadHtml}<tbody part="tbody">${bodyHtml}</tbody>`;
   }
 
   _renderTheadSimple(columns) {
@@ -467,18 +402,6 @@ export class QaTable extends HTMLElement {
     return `<tr class="${escapeHtml(cls)}" data-tbl-row="${escapeHtml(rowId)}">${cellsHtml}</tr>`;
   }
 
-  _renderPlain() {
-    const { columns, rows, emptyText } = this._config;
-    const theadHtml = this._renderTheadSimple(columns);
-    const colCount = Math.max(1, columns.length || (rows[0]?.cells?.length || 1));
-
-    const bodyHtml = rows.length
-      ? rows.map(r => this._renderDataRow(r, columns)).join('')
-      : `<tr><td colspan="${colCount}" class="tbl-empty">${escapeHtml(emptyText)}</td></tr>`;
-
-    this._table.innerHTML = `${theadHtml}<tbody part="tbody">${bodyHtml}</tbody>`;
-  }
-
   _renderSectioned() {
     const { columns, sections, collapseState, labels, emptyText } = this._config;
     const theadHtml = this._renderTheadSimple(columns);
@@ -511,10 +434,22 @@ export class QaTable extends HTMLElement {
 
       const badges = [];
       if (activeCount > 0) {
-        badges.push(`<span class="tbl-sec-badge">${escapeHtml(labels.activeCount(activeCount))}</span>`);
+        badges.push(renderBadge({
+          label: labels.activeCount(activeCount),
+          tone: 'info',
+          size: 'xs',
+          pill: true,
+          theme: this.theme
+        }));
       }
       if (inactiveCount > 0) {
-        badges.push(`<span class="tbl-sec-badge tbl-sec-badge-muted">${escapeHtml(labels.inactiveCount(inactiveCount))}</span>`);
+        badges.push(renderBadge({
+          label: labels.inactiveCount(inactiveCount),
+          tone: 'neutral',
+          size: 'xs',
+          pill: true,
+          theme: this.theme
+        }));
       }
 
       const secCls = [
@@ -633,7 +568,7 @@ export class QaTable extends HTMLElement {
           `<div class="tbl-colgrp-inner">` +
             `<span class="tbl-chevron">▶</span>` +
             `<span>${escapeHtml(g.title)}</span>` +
-            `<span class="tbl-sec-badge tbl-sec-badge-muted">${escapeHtml(meta)}</span>` +
+            renderBadge({ label: meta, tone: 'neutral', size: 'xs', pill: true, theme }) +
           `</div>` +
         `</th>`;
       }
@@ -673,17 +608,25 @@ export class QaTable extends HTMLElement {
 
     const tbodyHtml = rows.length
       ? rows.map((row, idx) => {
-          const isExp = Boolean(row.expandable && row.expanded);
+          const rowKey = String(row.id ?? '');
+          const isExp = Boolean(
+            row.expandable && (row.expanded !== undefined ? row.expanded : (rowKey && this._expandedRows.has(rowKey)))
+          );
+          if (row.expandable && rowKey && row.expanded !== undefined) {
+            if (row.expanded) this._expandedRows.add(rowKey);
+            else this._expandedRows.delete(rowKey);
+          }
+
           const toggleIcon = row.expandable
             ? `<span class="toggle-icon">${isExp ? '▼' : '▶'}</span>`
             : '';
           const nameContent = row.nameHtml !== undefined
             ? row.nameHtml
-            : `${escapeHtml(row.name ?? '')}${renderBadgesHtml(row.badges)}`;
-          const actionBtn = renderActionButtonHtml(row.actionButton, theme);
+            : `${escapeHtml(row.name ?? '')}${renderBadgesHtml(row.badges, theme)}`;
+          const actionBtn = renderActionButtonHtml(row.actionButton, theme) + renderBadgesHtml(row.actionBadges, theme);
 
           const nameCell =
-            `<td class="${row.expandable ? 'row-name toggleable' : 'row-name'}"${isExp ? ' rowspan="2"' : ''} data-row-idx="${idx}" data-row-id="${escapeHtml(row.id ?? '')}" title="${escapeHtml(row.nameTitle || '')}">` +
+            `<td class="${row.expandable ? 'row-name toggleable' : 'row-name'}"${isExp ? ' rowspan="2"' : ''} data-row-idx="${idx}" data-row-id="${escapeHtml(rowKey)}" title="${escapeHtml(row.nameTitle || '')}">` +
               `${toggleIcon}${nameContent}${actionBtn}` +
             `</td>`;
 
@@ -700,12 +643,13 @@ export class QaTable extends HTMLElement {
                   ...cell,
                   className: [ci === 0 ? 'tbl-grp-start' : '', cell.className || ''].filter(Boolean).join(' ')
                 },
-                { col, rowId: String(row.id ?? ''), colKey: col.key, labels, theme }
+                { col, rowId: rowKey, colKey: col.key, labels, theme }
               );
             }).join('');
           }).join('');
 
-          let html = `<tr>${nameCell}${fixedCellsHtml}${groupCellsHtml}</tr>`;
+          const rowCls = [row.highlight ? 'tbl-row-highlight' : '', row.highlight === 'muted' ? 'tbl-row-highlight-muted' : '', row.className || ''].filter(Boolean).join(' ');
+          let html = `<tr${rowCls ? ` class="${escapeHtml(rowCls)}"` : ''}>${nameCell}${fixedCellsHtml}${groupCellsHtml}</tr>`;
 
           if (row.expandable) {
             const tone = row.detailTone || row.detailClass || 'pass';
@@ -727,47 +671,28 @@ export class QaTable extends HTMLElement {
 
   /* ── Acciones y eventos ── */
 
-  _toggleRowSection(secId) {
-    const sec = this._config.sections.find(s => s.id === secId);
-    if (!sec) return;
-    const rows = sec.rows || [];
-    const allInactive = rows.length > 0 && rows.every(r => r.inactive);
-    const defaultOpen = typeof sec.defaultOpen === 'boolean' ? sec.defaultOpen : !allInactive;
-    const cur = typeof this._config.collapseState.sections[secId] === 'boolean'
-      ? this._config.collapseState.sections[secId]
+  _toggleSection(id, isColGroup = false) {
+    const item = isColGroup
+      ? this._config.columnGroups.find(x => x.id === id)
+      : this._config.sections.find(s => s.id === id);
+    if (!item) return;
+    const list = isColGroup ? (item.columns || []) : (item.rows || []);
+    const allInactive = list.length > 0 && list.every(x => (isColGroup ? x.allInactive : x.inactive));
+    const defaultOpen = typeof item.defaultOpen === 'boolean' ? item.defaultOpen : !allInactive;
+    const cur = typeof this._config.collapseState.sections[id] === 'boolean'
+      ? this._config.collapseState.sections[id]
       : defaultOpen;
     const next = !cur;
-    this._config.collapseState.sections[secId] = next;
+    this._config.collapseState.sections[id] = next;
     this._render();
-    this._emit('section-toggle', { sectionId: secId, open: next });
+    this._emit('section-toggle', { sectionId: id, open: next });
   }
 
-  _toggleRowInactive(secId) {
-    const next = !Boolean(this._config.collapseState.inactive[secId]);
-    this._config.collapseState.inactive[secId] = next;
+  _toggleInactive(id) {
+    const next = !Boolean(this._config.collapseState.inactive[id]);
+    this._config.collapseState.inactive[id] = next;
     this._render();
-    this._emit('inactive-toggle', { sectionId: secId, open: next });
-  }
-
-  _toggleColGroup(grpId) {
-    const g = this._config.columnGroups.find(x => x.id === grpId);
-    if (!g) return;
-    const allInactive = (g.columns || []).length > 0 && g.columns.every(c => c.allInactive);
-    const defaultOpen = typeof g.defaultOpen === 'boolean' ? g.defaultOpen : !allInactive;
-    const cur = typeof this._config.collapseState.sections[grpId] === 'boolean'
-      ? this._config.collapseState.sections[grpId]
-      : defaultOpen;
-    const next = !cur;
-    this._config.collapseState.sections[grpId] = next;
-    this._render();
-    this._emit('section-toggle', { sectionId: grpId, open: next });
-  }
-
-  _toggleColGroupInactive(grpId) {
-    const next = !Boolean(this._config.collapseState.inactive[grpId]);
-    this._config.collapseState.inactive[grpId] = next;
-    this._render();
-    this._emit('inactive-toggle', { sectionId: grpId, open: next });
+    this._emit('inactive-toggle', { sectionId: id, open: next });
   }
 
   _emitEditorAction(editorEl, action) {
@@ -806,28 +731,28 @@ export class QaTable extends HTMLElement {
     const secRow = e.target.closest('tr.tbl-sec-row[data-tbl-sec]');
     if (secRow && this._table.contains(secRow)) {
       e.stopPropagation();
-      this._toggleRowSection(secRow.dataset.tblSec);
+      this._toggleSection(secRow.dataset.tblSec, false);
       return;
     }
 
     const subRow = e.target.closest('tr.tbl-subsec-row[data-tbl-subsec]');
     if (subRow && this._table.contains(subRow)) {
       e.stopPropagation();
-      this._toggleRowInactive(subRow.dataset.tblSubsec);
+      this._toggleInactive(subRow.dataset.tblSubsec);
       return;
     }
 
     const colSubBtn = e.target.closest('[data-tbl-colgrp-sub]');
     if (colSubBtn && this._table.contains(colSubBtn)) {
       e.stopPropagation();
-      this._toggleColGroupInactive(colSubBtn.dataset.tblColgrpSub);
+      this._toggleInactive(colSubBtn.dataset.tblColgrpSub);
       return;
     }
 
     const grpTh = e.target.closest('th[data-tbl-colgrp]');
     if (grpTh && this._table.contains(grpTh)) {
       e.stopPropagation();
-      this._toggleColGroup(grpTh.dataset.tblColgrp);
+      this._toggleSection(grpTh.dataset.tblColgrp, true);
       return;
     }
 
@@ -845,6 +770,7 @@ export class QaTable extends HTMLElement {
     const nameCell = e.target.closest('td.row-name.toggleable');
     if (nameCell && this._table.contains(nameCell)) {
       const idx = Number(nameCell.dataset.rowIdx);
+      const rowId = nameCell.dataset.rowId;
       const descRow = this._table.querySelector(`tr.desc-row[data-desc-idx="${idx}"]`);
       if (!descRow) return;
       const hidden = descRow.classList.toggle('hidden');
@@ -852,7 +778,11 @@ export class QaTable extends HTMLElement {
       const icon = nameCell.querySelector('.toggle-icon');
       if (icon) icon.textContent = hidden ? '▶' : '▼';
       if (this._config.rows[idx]) this._config.rows[idx].expanded = !hidden;
-      this._emit('row-toggle', { rowId: nameCell.dataset.rowId, expanded: !hidden });
+      if (rowId) {
+        if (!hidden) this._expandedRows.add(rowId);
+        else this._expandedRows.delete(rowId);
+      }
+      this._emit('row-toggle', { rowId, expanded: !hidden });
       return;
     }
 
@@ -899,21 +829,27 @@ export class QaTable extends HTMLElement {
     const secRow = e.target.closest('tr.tbl-sec-row[data-tbl-sec]');
     if (secRow && this._table.contains(secRow)) {
       e.preventDefault();
-      this._toggleRowSection(secRow.dataset.tblSec);
+      const id = secRow.dataset.tblSec;
+      this._toggleSection(id, false);
+      this._table.querySelector(`tr.tbl-sec-row[data-tbl-sec="${CSS.escape(id)}"]`)?.focus();
       return;
     }
 
     const subRow = e.target.closest('tr.tbl-subsec-row[data-tbl-subsec]');
     if (subRow && this._table.contains(subRow)) {
       e.preventDefault();
-      this._toggleRowInactive(subRow.dataset.tblSubsec);
+      const id = subRow.dataset.tblSubsec;
+      this._toggleInactive(id);
+      this._table.querySelector(`tr.tbl-subsec-row[data-tbl-subsec="${CSS.escape(id)}"]`)?.focus();
       return;
     }
 
     const grpTh = e.target.closest('th[data-tbl-colgrp]');
     if (grpTh && this._table.contains(grpTh) && !e.target.closest('[data-tbl-colgrp-sub]')) {
       e.preventDefault();
-      this._toggleColGroup(grpTh.dataset.tblColgrp);
+      const id = grpTh.dataset.tblColgrp;
+      this._toggleSection(id, true);
+      this._table.querySelector(`th[data-tbl-colgrp="${CSS.escape(id)}"]`)?.focus();
     }
   }
 }
@@ -923,11 +859,6 @@ if (!customElements.get(TAG_NAME)) {
 }
 
 export function createTable(target = null, cfg = {}) {
-  const { host, el: tableEl, mountedInside, notFound } = resolveHostElement(target, TAG_NAME);
-  if (notFound) return null;
-
-  if (host) controllers.get(host)?.destroy();
-
   const {
     onRowClick = null,
     onRowContextMenu = null,
@@ -937,69 +868,29 @@ export function createTable(target = null, cfg = {}) {
     onAction = null,
     onCellEditSave = null,
     onCellEditCancel = null,
+    onScroll = null,
     ...restCfg
   } = cfg;
 
-  const normalizedCfg = {
+  const tableEl = setupFactory(target, TAG_NAME, {
+    'row-click': onRowClick ? e => onRowClick(e.detail.rowId, e.detail.originalEvent, e.detail.rowEl) : null,
+    'row-contextmenu': onRowContextMenu ? e => onRowContextMenu(e.detail.rowId, e.detail.originalEvent, e.detail.rowEl) : null,
+    'section-toggle': onToggleSection ? e => onToggleSection(e.detail.sectionId, e.detail.open) : null,
+    'inactive-toggle': onToggleInactive ? e => onToggleInactive(e.detail.sectionId, e.detail.open) : null,
+    'row-toggle': onToggleRow ? e => onToggleRow(e.detail.rowId, e.detail.expanded) : null,
+    'row-action': onAction ? e => onAction(e.detail.action, e.detail.dataset, e.detail.originalEvent) : null,
+    'cell-edit-save': onCellEditSave ? e => onCellEditSave(e.detail.rowId, e.detail.colKey, e.detail.value) : null,
+    'cell-edit-cancel': onCellEditCancel ? e => onCellEditCancel(e.detail.rowId, e.detail.colKey) : null,
+    'table-scroll': onScroll ? () => onScroll() : null
+  }, controllers);
+  if (!tableEl) return null;
+
+  tableEl.configure({
     ...restCfg,
     interactiveRows: restCfg.interactiveRows ?? Boolean(onRowClick || onRowContextMenu),
     preventContextMenu: restCfg.preventContextMenu ?? Boolean(onRowContextMenu)
-  };
-
-  tableEl.configure(normalizedCfg);
-
-  const listeners = [];
-  const bind = (eventName, fn) => {
-    if (typeof fn !== 'function') return;
-    tableEl.addEventListener(eventName, fn);
-    listeners.push([eventName, fn]);
-  };
-
-  if (onRowClick) {
-    bind('row-click', e => onRowClick(e.detail.rowId, e.detail.originalEvent, e.detail.rowEl));
-  }
-  if (onRowContextMenu) {
-    bind('row-contextmenu', e => onRowContextMenu(e.detail.rowId, e.detail.originalEvent, e.detail.rowEl));
-  }
-  if (onToggleSection) {
-    bind('section-toggle', e => onToggleSection(e.detail.sectionId, e.detail.open));
-  }
-  if (onToggleInactive) {
-    bind('inactive-toggle', e => onToggleInactive(e.detail.sectionId, e.detail.open));
-  }
-  if (onToggleRow) {
-    bind('row-toggle', e => onToggleRow(e.detail.rowId, e.detail.expanded));
-  }
-  if (onAction) {
-    bind('row-action', e => onAction(e.detail.action, e.detail.dataset, e.detail.originalEvent));
-  }
-  if (onCellEditSave) {
-    bind('cell-edit-save', e => onCellEditSave(e.detail.rowId, e.detail.colKey, e.detail.value));
-  }
-  if (onCellEditCancel) {
-    bind('cell-edit-cancel', e => onCellEditCancel(e.detail.rowId, e.detail.colKey));
-  }
-
-  const ctrl = {
-    el: tableEl,
-    update: nextCfg => tableEl.configure({ ...normalizedCfg, ...nextCfg }),
-    setSelectedRow: rowId => tableEl.setSelectedRow(rowId),
-    setTheme: next => { tableEl.theme = next; },
-    setColors: map => tableEl.setColors(map),
-    setVisible: flag => tableEl.setVisible(flag),
-    hasActiveEditor: () => tableEl.hasActiveEditor(),
-    getActiveEditorValue: () => tableEl.getActiveEditorValue(),
-    focusActiveEditor: () => tableEl.focusActiveEditor(),
-    setEditorBusy: flag => tableEl.setEditorBusy(flag),
-    destroy() {
-      for (const [ev, fn] of listeners) tableEl.removeEventListener(ev, fn);
-      if (mountedInside) tableEl.remove();
-      if (host && controllers.get(host) === ctrl) controllers.delete(host);
-    }
-  };
-
-  if (host) controllers.set(host, ctrl);
-  return ctrl;
+  });
+  return tableEl;
 }
 
 export function createSectionedTable(target = null, cfg = {}) {

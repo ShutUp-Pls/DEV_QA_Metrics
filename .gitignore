@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+*.patch
+
+# Archivos locales
+usu*_v*.txt
+
+# Documentación interna del ciclo QA (no se publica)
+docs/pendientes-calculo-de-salud.md
+docs/respuestas-calculo-de-salud.md

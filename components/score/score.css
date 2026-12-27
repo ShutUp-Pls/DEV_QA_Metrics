@@ -1,0 +1,52 @@
+/* components/score/score.css — <qa-score> (default / light / dark) */
+
+:host {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  --_sc-rad: 3px;
+  --_sc-pad: 0.18rem 0.55rem;
+  --_sc-fs: 0.73rem;
+  --_sc-bd: rgba(0, 0, 0, .18);
+}
+:host([hidden]), :host(.hidden) { display: none !important; }
+
+:host([theme]:not([theme="default"])) {
+  --_sc-rad: 0.25rem;
+  --_sc-bd: rgba(15, 23, 42, .1);
+}
+:host([theme="dark"]) {
+  --_sc-bd: rgba(255, 255, 255, .16);
+}
+
+* { box-sizing: border-box; }
+
+.qa-score {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  padding: var(--score-pad, var(--_sc-pad));
+  border: 1px solid var(--score-border, var(--_sc-bd));
+  border-radius: var(--score-radius, var(--_sc-rad));
+  background: var(--_sc-bg, #e5e7eb);
+  color: var(--_sc-col, #111827);
+  font-family: inherit;
+  font-size: var(--score-font-size, var(--_sc-fs));
+  font-weight: var(--score-font-weight, 700);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+:host([size="sm"]) .qa-score {
+  padding: var(--score-pad, 0.12rem 0.45rem);
+  font-size: var(--score-font-size, 0.7rem);
+}
+:host([size="xs"]) .qa-score {
+  padding: var(--score-pad, 0.08rem 0.4rem);
+  font-size: var(--score-font-size, 0.66rem);
+}
+:host([pill]) .qa-score {
+  border-radius: var(--score-radius, 999px);
+}

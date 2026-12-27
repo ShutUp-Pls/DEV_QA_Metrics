@@ -1,45 +1,54 @@
-/* components/switch/switch.css — estilos placeholder básicos de <qa-switch> (theme="default"). */
+/* components/switch/switch.css — <qa-switch> (default / light / dark) */
 
 :host {
-  display: inline-flex;
-  vertical-align: middle;
+  display: inline-flex; vertical-align: middle;
+  --_sw-bg: #f5f5f5; --_sw-border: #999; --_sw-color: inherit;
+  --_sw-hover-bg: transparent; --_sw-hover-color: inherit;
+  --_sw-active-bg: #dcdcdc; --_sw-active-color: inherit; --_sw-active-shadow: none;
+  --_sw-radius: 4px; --_sw-shadow: none; --_sw-backdrop: none;
+  --_sw-fw: 400; --_sw-tr: none;
 }
-:host([hidden]) { display: none !important; }
+:host([hidden]), :host(.hidden) { display: none !important; }
 :host([full-width]) { display: flex; width: 100%; }
+
+:host([theme]:not([theme="default"])) {
+  --_sw-radius: 0.45rem; --_sw-fw: 600;
+  --_sw-tr: background-color .14s, color .14s, box-shadow .14s;
+}
+:host([theme="light"]) {
+  --_sw-bg: var(--n-200, #e5e7eb); --_sw-border: var(--n-300, #d1d5db); --_sw-color: var(--sec, #4b5563);
+  --_sw-hover-bg: rgba(255, 255, 255, .65); --_sw-hover-color: var(--txt, #1f2937);
+  --_sw-active-bg: #fff; --_sw-active-color: var(--pri-d, #1d4ed8); --_sw-active-shadow: 0 1px 2px rgba(15, 23, 42, .12);
+  --_sw-focus: var(--pri, #2563eb);
+}
+:host([theme="dark"]) {
+  --_sw-bg: #1e1e1e; --_sw-border: #4b5563; --_sw-color: #cbd5e1;
+  --_sw-hover-bg: #334155; --_sw-hover-color: #fff;
+  --_sw-active-bg: var(--pri, #2563eb); --_sw-active-color: #fff; --_sw-active-shadow: none;
+  --_sw-focus: #60a5fa;
+}
 
 * { box-sizing: border-box; }
 
 .seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid #999;
-  border-radius: 4px;
-  background: #f5f5f5;
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+  border: 1px solid var(--sw-border, var(--_sw-border));
+  border-radius: var(--sw-radius, var(--_sw-radius));
+  background: var(--sw-bg, var(--_sw-bg));
+  box-shadow: var(--sw-shadow, var(--_sw-shadow));
+  backdrop-filter: var(--sw-backdrop, var(--_sw-backdrop));
 }
 :host([full-width]) .seg { width: 100%; }
 
 .seg-btn {
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
-  color: inherit;
-  font-family: inherit;
-  font-size: 0.8rem;
-  line-height: 1.2;
-  padding: 0.3rem 0.65rem;
-  cursor: pointer;
-  white-space: nowrap;
+  border: 0; border-radius: calc(var(--sw-radius, var(--_sw-radius)) - 2px);
+  background: transparent; color: var(--sw-color, var(--_sw-color));
+  font-family: inherit; font-size: 0.8rem; font-weight: var(--_sw-fw); line-height: 1.2;
+  padding: 0.3rem 0.65rem; cursor: pointer; white-space: nowrap; transition: var(--_sw-tr);
 }
 :host([full-width]) .seg-btn { flex: 1 1 0; text-align: center; }
 :host([size="sm"]) .seg-btn { padding: 0.2rem 0.5rem; font-size: 0.74rem; }
-
-.seg-btn.active {
-  background: #dcdcdc;
-  font-weight: 700;
-}
-.seg-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
+.seg-btn:hover:not(.active):not(:disabled) { background: var(--sw-hover-bg, var(--_sw-hover-bg)); color: var(--sw-hover-color, var(--_sw-hover-color)); }
+.seg-btn.active { background: var(--sw-active-bg, var(--_sw-active-bg)); color: var(--sw-active-color, var(--_sw-active-color)); box-shadow: var(--sw-active-shadow, var(--_sw-active-shadow)); font-weight: 700; }
+:host([theme]:not([theme="default"])) .seg-btn:focus-visible { outline: 2px solid var(--_sw-focus, #2563eb); outline-offset: 1px; }
+.seg-btn:disabled { opacity: 0.45; cursor: not-allowed; }

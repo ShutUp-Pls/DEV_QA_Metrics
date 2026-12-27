@@ -4,79 +4,107 @@ Este proyecto sigue una **arquitectura estricta por capas unidireccionales**. Ni
 
 ---
 
-## 1. Principio de encapsulación de componentes
+## 1. Principio de encapsulación de componentes y features
 
-Toda pieza reutilizable de interfaz que no dependa de la lógica de dominio vive en su propia carpeta dentro de `components/<nombre>/` con el objetivo de comportarse como un componente tipo React invocable tanto desde HTML (`<qa-*>`) como desde JavaScript (`create*()`):
+Toda pieza reutilizable vive autocontenida en su propia carpeta (`components/<nombre>/` o `features/<nombre>/`), invocable tanto desde HTML (`<qa-*>`) como desde JavaScript (`create*()`):
 
-- **`<nombre>.js`**: encapsula por completo el comportamiento, estado interno, eventos y API pública del componente (Web Component + fábrica JS).
-- **`<nombre>.css`**: hoja de estilos **mínima / placeholder** encargada solo de la estructura funcional básica y una apariencia neutra por defecto.
-- **Sistema de temas (`default` vs `components/themes.css`)**:
-  - Si un componente se instancia sin atributo `theme` o con `theme="default"`, renderiza únicamente con su propio `<nombre>.css` interno.
-  - Si se especifica cualquier otro tema (por ejemplo `theme="light"` o `theme="dark"`), el componente carga automáticamente `components/themes.css` dentro de su Shadow DOM a través del nexo común, aplicando los estilos unificados de ese tema.
+- **`<nombre>.js`**: encapsula por completo comportamiento, estado, eventos y API pública (Web Component + fábrica JS).
+- **`<nombre>.css`**: concentra tanto la apariencia neutra estructural (`theme="default"` u omitido) como sus propios temas integrados (`theme="light"`, `theme="dark"`), leyendo tokens `:root` del documento con *fallbacks* locales para funcionar tanto integrado como aislado.
 
 ---
 
 ## 2. Jerarquía interna de `components/`
 
-La carpeta `components/` posee una **jerarquía interna por niveles de herencia**, coordinada por un nexo común y expuesta al exterior mediante un único punto de salida:
-
 ### Nexo común
-- **`components/common.js`**: cero imports. Concentra utilidades compartidas entre componentes (`$`, `escapeHtml`, manejo de atributos/colores CSS, resolución de contenedores host), el gestor de temas (`createStyleManager`) y servicios globales de interfaz (`renderButton`, `showToast`, `copiarAlPortapapeles`, `descargarBlob`).
-- **`components/themes.css`**: concentra los estilos globales de la aplicación y las definiciones de temas unificados para todos los componentes.
+- **`components/common.js`**: cero imports. Concentra utilidades genéricas compartidas (`$`, `escapeHtml`, `escapeRegExp`, `median`, `mean`, `clamp`, `approxEq`, `fmt`, `rgb`, `scoreColor`, `readableTextColor`, manejo de atributos/temas, `resolveHostElement`, `setupFactory`), el cargador de estilos local (`createStyleManager`) y servicios globales de interfaz (`showToast`, `copiarAlPortapapeles`, `descargarBlob`).
 
 ### Niveles de herencia (directa, sin prefijos en los nombres)
-Los niveles se determinan por la profundidad de herencia de cada componente; un componente puede heredar directamente forma y comportamiento de componentes de niveles inferiores para evitar duplicar código o controles *fallback*:
-
-- **Nivel 0** *(no heredan de ningún otro componente; solo pueden importar de `../common.js`)*:
+- **Nivel 0** *(solo importan de `../common.js`)*:
   - `components/button/` (`<qa-button>`)
   - `components/switch/` (`<qa-switch>`)
+  - `components/badge/` (`<qa-badge>`)
+  - `components/tabs/` (`<qa-tabs>`)
+  - `components/score/` (`<qa-score>`): etiqueta de puntaje agnóstica (valor, rango, color y texto) con degradado continuo
 - **Nivel 1** *(heredan al menos un componente de Nivel 0)*:
-  - `components/table/` (`<qa-table>`) → hereda `<qa-button>`
+  - `components/selector/` (`<qa-selector>`) → hereda `<qa-button>`, `<qa-score>`
+  - `components/table/` (`<qa-table>`) → hereda `<qa-button>`, `<qa-badge>`; en la tabla agrupada, una fila con `highlight: true` se pinta completa en amarillo (`--tbl-highlight-bg`) y `actionBadges` agrega, tras el botón de acción, insignias clicables (con `action`, color propio `bg`/`color`) que emiten `row-action`
   - `components/editor/` (`<qa-editor>`) → hereda `<qa-switch>`, `<qa-button>`
-  - `components/chart/` (`<qa-chart>`) → hereda `<qa-switch>`, `<qa-button>`
-- **Nivel $N$** *(regla general)*: cualquier componente que herede de un componente de Nivel $k$ adquiere automáticamente el nivel $\max(k) + 1$, incluso si no hereda nada de niveles inferiores a $k$.
+  - `components/chart/` (`<qa-chart>`) → hereda `<qa-switch>`, `<qa-button>`, `<qa-badge>`, `<qa-score>`
+  - `components/modal/` (`<qa-modal>`) → hereda `<qa-button>`
+  - `components/context-menu/` (`<qa-context-menu>`) → hereda `<qa-button>`
+  - `components/checklist/` (`<qa-checklist>`) → hereda `<qa-button>`, `<qa-badge>`, `<qa-score>` (con `activatable`, un clic desde la leyenda hacia la derecha emite `checklist-activate` en vez de marcar; solo el check marca)
+- **Nivel 2** *(heredan al menos un componente de Nivel 1)*:
+  - `components/sheet/` (`<qa-sheet>`) → hereda `<qa-button>`, `<qa-table>`, `<qa-context-menu>`
+- **Nivel $N$**: cualquier componente que herede de un componente de Nivel $k$ adquiere el nivel $\max(k) + 1$.
 
 ### Único punto de salida
-- **`components/index.js`**: único archivo autorizado para ser importado desde fuera de `components/` (por `src/`). Re-exporta las fábricas y servicios de `components/` y conecta el módulo autónomo `runner/console.js` con los servicios de `common.js`.
+- **`components/index.js`**: único archivo autorizado para ser importado desde `features/` y `src/`.
 
 ---
 
-## 3. Grafo estricto de dependencias
+## 3. Jerarquía interna de `features/`
 
-```text
+- **`features/common.js`**: importa solo desde `../components/index.js`. Concentra utilidades, constantes y configuración propias del proyecto QA: rutas y escaneo (`SKIP_DIRS`, `normalizeRelPath`, `cleanInputPath`, `joinFsPath`, verificación local y selector nativo), adaptadores `ServerDirHandle`/`ServerFileHandle`, `IDB`/permisos, lectura/escritura y estado de `config.json` (`FALLBACK_CFG`, `CFG`, `setCFG`, `loadConfig`, `readConfigJson`, `writeConfigJson`, `updateConfigJson`), constantes/predicados del dominio QA (`DUP`, `ABSOLUTE`, `label`, `piso`, `isSkip`, `isPass`, `isFail`, `metricaOculta`; las definiciones de las etiquetas del sistema van en `FALLBACK_CFG.ETIQUETAS` y `config.json`: `cuando_cero` para que la herramienta la escriba sola, `metricas` para dejarlas sin uso, `excluye_test` para sacar el test de la salud de la historia, `omite_test` para omitirlo (conserva sus métricas absolutas), `marca_skip` para añadir `@pytest.mark.skip` a su código, `resalta_fila` (`"amarillo"` o `"gris"`; `true` equivale a amarillo) para pintar su fila en el mapa de calor de la aplicación y del PDF, `corto`/`badge` para sus textos y `dinamica: "ajuste_salud"` para la etiqueta dinámica `<metrica>:sum_N` / `<metrica>:res_N`, que sube o baja la salud de una métrica un N % del tramo hasta 100 o hasta 0), el color continuo de la salud sin etiquetas por intervalos (`colorSalud`, `colorTest`, `colorMetrica`, `COLOR_SIN_DATOS`) y las etiquetas QA que el analista registra en el `.md` de la historia (`QA_PRIORIDADES`, `QA_ETIQUETA_OMITIDO`, `prioridadQaInfo`, `esEtiquetaOmitida`; `QA_OBS_COLUMN` solo se tolera como columna heredada del `.csv`).
+- **`features/project-route/`** (`<qa-project-route>` / `createProjectRoute()`): búsqueda, validación, carga, bloqueo y persistencia de la ruta del proyecto en `config.json`, con sus temas integrados en `./project-route.css`. Cada historia del selector muestra su salud global (`<qa-score>`), que publica la consola pytest en su estado (`storyHealth`) y llega mediante `runner:storyHealth->projectRoute` a `setStoryHealth()`.
+- **`features/runner/`** (`<qa-runner>` / `createRunner()`): orquestación de `pytest_history_oev.sh` en su propia pestaña superior (con indicador de ejecución en curso, terminada o sin ejecuciones). Tres cuadros simples (solo «Todos» y «Ninguno»): historias, commits y tests, en ese orden. «Ejecuciones» y «Actualizar datos al terminar» van a la derecha de la fila del título. Cada historia guarda su propia selección de tests y commits; en el cuadro de historias, un clic en la fila desde la leyenda hacia la derecha cambia la historia que se ve (sincronizada con `projectRoute` mediante `runner:selectStory->projectRoute`) y el check la incluye en el lote sin cambiar la vista, con una etiqueta «x/y tests · a/b commits» y los puntos de salud global (`<qa-score>`, sin tests omitidos ni excluidos por etiqueta) de cada historia, que también publica en `storyHealth` para el selector de historias de `projectRoute`. Los tests y la salud de las historias no activas los entrega la aplicación con el hook `describeStory` (`saludHistoriaSinActivar` analiza su CSV con su .md sin activarla); se releen al terminar una corrida de esa historia o con `refreshStories()` al cambiar la referencia. «Ejecutar» envía el lote, una corrida por historia, a la cola de `server.py`, que las lanza en orden; con algo en curso el botón pasa a «Añadir a la cola», y detener con ⏹ pausa la cola hasta «Reanudar cola». La cola se muestra en horizontal (flechas si desborda): una celda por corrida que se rellena según la línea `>> Progreso: hechas/total` del script (que `server.py` expone como `progress` en `/api/runner/status`) y desaparece al terminar. Los comandos se arman solos a partir de la selección y de `config.json` (rama, fuente, VENV y timeout); la terminal SSE y sus temas están en `./runner.css`. Los plugins de pytest del script (`qa_bd.py`, `qa_fork.py`, `qa_deps.py`, `qa_memoria.py`) viven en la misma carpeta; `qa_memoria.py` hace crecer la tabla de cadenas internadas de CPython antes del primer test para que ese costo (1,88 MB) no se le atribuya a ninguno.
+- **`features/workspace/`** (`<qa-workspace>` / `createWorkspace()`): espacio de trabajo dividido del test que integra la ficha (`<qa-sheet>`), el editor de documentación Markdown (`<qa-editor>`), el switch flotante Ficha/Editor `.md` (`<qa-switch>`), el botón y modal de Observación QA con «Etiquetas del sistema» (un switch siempre visible por etiqueta, con su descripción debajo: sin escribir, escrita o negada con `!`; se guarda al momento en la sección 8 del caso con el hook `onSystemTagChange`, y `omitido` añade o retira `@pytest.mark.skip` en el test), «Ajustes de salud por métrica» (una fila por ajuste: switch de estado y métrica; debajo, porcentaje, switch `sum`/`res` y 🗑; con ➕ para agregar; cada cambio llega a `src/` con el hook `onMetricAdjustChange({ prev, next, estado })`, que reemplaza la etiqueta en su lugar de la sección 8) y «Prioridad e importancia» con su comentario (persistidos por `src/` en los campos `Etiqueta QA` y `Observación QA` del caso de prueba en el `.md`), `openObservationEditor()` para abrir ese modal desde fuera (el mapa de calor de la pestaña «Proyecto, historias y tests» lo usa en sus insignias de observación y de etiquetas; su botón `</>` se colorea con la trazabilidad de `verifyTestStepsInPython`: rojo si hay ✕, amarillo si hay ?, azul si todo es ✓, gris si no se puede verificar), el divisor ajustable y el editor de código Python (`<qa-editor>`), junto con la resolución, localización y persistencia de archivos `.py`/`.md`.
+- **`features/report/`** (`<qa-report>` / `createReport()`): única fuente de verdad del alcance, formato y descarga de informes: diálogo de selección de tests (`<qa-modal>` + `<qa-checklist>`), opciones (gráficos, código, informes por separado), catálogo de bloques activables (sin alterar su contenido) con una vista de contenido que muestra una vista previa en vivo del PDF o Markdown (máx. 3 tests), acotado del informe, generación PDF (jsPDF + autoTable) y Markdown, nombres de archivo y descarga, con sus temas integrados en `./report.css`. Recibe los datos del dominio mediante hooks (`getContext`, `getTestDoc`, `getTestObservations`, `chartSpecs`, `collectCode`).
+- **`features/admin/`** (`<qa-admin>` / `createAdmin()`): panel de administración con los parámetros y reglas propios de la herramienta que no viven en el `.csv`, el `.md` ni el `.py` (pisos y tolerancias mínimas de ruido, escala relativa del límite de 0 puntos, persistencia del mínimo especial y de los escalones, umbrales de los avisos de la medición, límites de duplicadas, reglas de "no aplica" y etiquetas QA). Edita en `config.json` los parámetros numéricos y notifica con `admin-config-change`; sus temas integrados están en `./admin.css`.
+- **`features/index.js`**: único punto de salida autorizado hacia `src/`.
+
+---
+
+## 4. Grafo estricto de dependencias
+
 [Nexo común de components/]
-components/common.js             → (sin imports) ✓ autónomo
-components/themes.css            → estilos globales + temas unificados
+components/common.js                  → (sin imports) ✓ autónomo
 
 [Nivel 0 — Componentes base]
-components/button/button.js      → ../common.js (+ ./button.css)
-components/switch/switch.js      → ../common.js (+ ./switch.css)
+components/button/button.js           → ../common.js (+ ./button.css)
+components/switch/switch.js           → ../common.js (+ ./switch.css)
+components/badge/badge.js             → ../common.js (+ ./badge.css)
+components/tabs/tabs.js               → ../common.js (+ ./tabs.css)
+components/score/score.js             → ../common.js (+ ./score.css)
 
 [Nivel 1 — Componentes compuestos]
-components/table/table.js        → ../common.js, ../button/button.js (+ ./table.css)
-components/editor/editor.js      → ../common.js, ../switch/switch.js, ../button/button.js (+ ./editor.css)
-components/chart/chart.js        → ../common.js, ../switch/switch.js, ../button/button.js (+ ./chart.css)
+components/selector/selector.js       → ../common.js, ../button/button.js, ../score/score.js (+ ./selector.css)
+components/table/table.js             → ../common.js, ../button/button.js, ../badge/badge.js (+ ./table.css)
+components/editor/editor.js           → ../common.js, ../switch/switch.js, ../button/button.js (+ ./editor.css)
+components/chart/chart.js             → ../common.js, ../switch/switch.js, ../button/button.js, ../badge/badge.js,
+                                        ../score/score.js (+ ./chart.css)
+components/modal/modal.js             → ../common.js, ../button/button.js (+ ./modal.css)
+components/context-menu/context-menu.js
+                                      → ../common.js, ../button/button.js (+ ./context-menu.css)
+components/checklist/checklist.js     → ../common.js, ../button/button.js, ../badge/badge.js,
+                                        ../score/score.js (+ ./checklist.css)
 
-[Módulo externo autónomo]
-runner/console.js                → (sin imports) ✓ autónomo
+[Nivel 2 — Componentes compuestos de Nivel 1]
+components/sheet/sheet.js             → ../common.js, ../button/button.js, ../table/table.js,
+                                        ../context-menu/context-menu.js (+ ./sheet.css)
 
-[Puerta única hacia src/]
-components/index.js              → ./common.js, ./button/button.js, ./switch/switch.js,
-                                   ./table/table.js, ./editor/editor.js, ./chart/chart.js,
-                                   ../runner/console.js
+[Puerta única de components/]
+components/index.js                   → ./common.js, ./button/button.js, ./switch/switch.js, ./badge/badge.js,
+                                        ./tabs/tabs.js, ./score/score.js, ./selector/selector.js, ./modal/modal.js, ./context-menu/context-menu.js,
+                                        ./checklist/checklist.js, ./table/table.js, ./editor/editor.js,
+                                        ./sheet/sheet.js, ./chart/chart.js
 
-[Capa de aplicación — src/]
-src/core.js                      → (sin imports)
-src/domain.js                    → ./core.js
-src/editor.js                    → ./core.js, ./domain.js, ../components/index.js
-src/views.js                     → ./core.js, ./domain.js, ./editor.js, ../components/index.js
-src/export.js                    → ./core.js, ./domain.js, ./views.js, ../components/index.js
-src/app.js                       → ./core.js, ./domain.js, ./views.js, ./editor.js, ./export.js, ../components/index.js
-```
+[Capa de features — features/]
+features/common.js                    → ../components/index.js
+features/interactions.js              → (sin imports) ✓ autónomo
+features/project-route/project-route.js
+                                      → ../common.js, ../interactions.js, ../../components/index.js (+ ./project-route.css)
+features/runner/runner.js             → ../common.js, ../interactions.js, ../../components/index.js (+ ./runner.css, ./config.json)
+features/workspace/workspace.js       → ../common.js, ../interactions.js, ../../components/index.js (+ ./workspace.css)
+features/report/report.js             → ../common.js, ../interactions.js, ../../components/index.js (+ ./report.css)
+features/admin/admin.js               → ../common.js, ../../components/index.js (+ ./admin.css)
+features/index.js                     → ./common.js, ./interactions.js, ./project-route/project-route.js,
+                                        ./runner/runner.js, ./workspace/workspace.js, ./report/report.js, ./admin/admin.js
 
-## 4. Reglas inviolables
+## 5. Reglas inviolables
 
-* src/ nunca importa directamente desde subcarpetas de components/ ni desde runner/; todo consumo entra exclusivamente por components/index.js.
-* Ningún componente dentro de components/ puede importar desde src/, desde components/index.js ni desde un componente de su mismo nivel o de un nivel superior.
-* src/core.js y src/domain.js no tocan el DOM ni dependen de components/.
+* `src/` nunca importa directamente desde subcarpetas de `components/`, `features/` ni desde `runner/`; todo consumo entra exclusivamente por `components/index.js` y `features/index.js`.
+* `features/` solo puede consumir `components/` a través de `components/index.js` y **nunca** puede importar desde `src/`.
+* Ninguna feature importa directamente de otra feature ni de `features/index.js`: las capacidades compartidas viven en `features/common.js` y las reacciones de estado entre widgets se declaran en `features/interactions.js`.
+* Ningún componente dentro de `components/` puede importar desde `features/`, `src/`, `components/index.js` ni desde un componente de su mismo nivel o de un nivel superior.
+* `src/domain.js` es la base de `src/`: concentra `state` y la lógica de dominio (salud, escalones ⤴ y avisos de la medición de cada test, `t.avisos`) sin tocar el DOM, consumiendo únicamente utilidades puras, constantes y configuración a través de `components/index.js` y `features/index.js`.
 * Toda utilidad pura o lógica sin dependencias de capas superiores debe ubicarse en el nivel más bajo posible (menor número de importaciones).

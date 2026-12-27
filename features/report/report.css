@@ -1,0 +1,210 @@
+/* features/report/report.css — <qa-report> (default / light / dark) */
+
+:host {
+  display: contents;
+  --_rp-sec: #444;
+  --_rp-mut: #666;
+  --_rp-bd: #ccc;
+  --_rp-pri: #555;
+  --_rp-adv-bg: #fafafa;
+  --_rp-adv-bd: #999;
+}
+:host([theme="light"]) {
+  --_rp-sec: var(--sec, #4b5563);
+  --_rp-mut: var(--mut, #6b7280);
+  --_rp-bd: var(--bd, #e5e7eb);
+  --_rp-pri: var(--pri, #2563eb);
+  --_rp-adv-bg: #f8fafc;
+  --_rp-adv-bd: #cbd5e1;
+}
+:host([theme="dark"]) {
+  --_rp-sec: #cbd5e1;
+  --_rp-mut: #9ca3af;
+  --_rp-bd: #334155;
+  --_rp-pri: #3b82f6;
+  --_rp-adv-bg: #202024;
+  --_rp-adv-bd: #475569;
+}
+
+* { box-sizing: border-box; }
+.hidden { display: none !important; }
+
+.rp-lbl {
+  font-size: .82rem;
+  font-weight: 600;
+  color: var(--rp-sec, var(--_rp-sec));
+}
+.rp-checklist {
+  --cl-gap: .55rem;
+  --cl-list-max-h: 280px;
+  --cl-item-pad: .46rem .65rem;
+  --cl-search-pad: .4rem .6rem;
+}
+.rp-opts {
+  display: flex;
+  flex-direction: column;
+  gap: .45rem;
+  padding-top: .45rem;
+  border-top: 1px dashed var(--rp-border, var(--_rp-bd));
+}
+.rp-chk {
+  font-size: .88rem;
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  cursor: pointer;
+}
+.rp-chk input {
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--rp-pri, var(--_rp-pri));
+}
+.rp-row {
+  display: flex;
+  gap: .45rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+/* Opciones avanzadas: bloques de contenido del informe */
+.rp-adv-toggle {
+  align-self: flex-start;
+  --btn-pad: .2rem .45rem;
+  --btn-font-size: .76rem;
+}
+.rp-layout {
+  display: flex;
+  flex-direction: column;
+  gap: .75rem;
+}
+.rp-side {
+  display: flex;
+  flex-direction: column;
+  gap: .75rem;
+  min-width: 0;
+}
+.rp-layout.is-adv {
+  display: grid;
+  grid-template-columns: minmax(380px, 460px) minmax(0, 1fr);
+  gap: .8rem;
+  align-items: stretch;
+}
+.rp-layout.is-adv .rp-side {
+  max-height: 70vh;
+  overflow-y: auto;
+  padding-right: .2rem;
+}
+.rp-adv {
+  display: flex;
+  flex-direction: column;
+  gap: .45rem;
+  padding-top: .6rem;
+  border-top: 1px dashed var(--rp-border, var(--_rp-bd));
+}
+.rp-pv-main {
+  display: flex;
+  flex-direction: column;
+  gap: .4rem;
+  min-width: 0;
+}
+.rp-pv-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+.rp-pv-status {
+  font-size: .76rem;
+  font-weight: 600;
+  color: var(--rp-muted, var(--_rp-mut));
+}
+.rp-pv-stage {
+  position: relative;
+  height: 66vh;
+  border: 1px solid var(--rp-adv-border, var(--_rp-adv-bd));
+  border-radius: .45rem;
+  background: var(--rp-adv-bg, var(--_rp-adv-bg));
+  overflow: hidden;
+}
+.rp-pv-frame {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+.rp-pv-text {
+  margin: 0;
+  height: 100%;
+  overflow: auto;
+  padding: .7rem .85rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: .74rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--rp-sec, var(--_rp-sec));
+}
+.rp-pv-msg {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  text-align: center;
+  font-size: .82rem;
+  color: var(--rp-muted, var(--_rp-mut));
+  pointer-events: none;
+}
+@media (max-width: 860px) {
+  .rp-layout.is-adv { grid-template-columns: 1fr; }
+  .rp-layout.is-adv .rp-side { max-height: none; }
+  .rp-pv-stage { height: 56vh; }
+}
+.rp-adv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+.rp-adv-title {
+  font-size: .8rem;
+  font-weight: 700;
+  color: var(--rp-sec, var(--_rp-sec));
+}
+.rp-adv-sub {
+  margin-top: .15rem;
+  font-size: .72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .03em;
+  color: var(--rp-muted, var(--_rp-mut));
+}
+.rp-block-list {
+  --cl-gap: .35rem;
+  --cl-list-max-h: none;
+  --cl-item-pad: .34rem .6rem;
+  --cl-mono: inherit;
+  --cl-label-white-space: normal;
+}
+.rp-quick {
+  display: flex;
+  flex-direction: column;
+  gap: .45rem;
+}
+.rp-sheet-head {
+  display: flex;
+  flex-direction: column;
+  gap: .1rem;
+  margin-top: .35rem;
+  padding-top: .55rem;
+  border-top: 1px dashed var(--rp-border, var(--_rp-bd));
+}
+.rp-adv-head + .rp-sheet-head {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.rp-sheet-head .rp-adv-sub {
+  margin-top: 0;
+}

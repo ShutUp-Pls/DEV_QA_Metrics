@@ -1,65 +1,87 @@
-// src/app.js — la aplicación: arranque, flujo del proyecto y coordinación.
-//
-// Es el módulo de entrada (lo carga qa-metricas.html). No implementa lógica de
-// negocio: coordina lo que ya saben hacer los demás módulos.
-//
-// CAPA: aplicación (src/). Los componentes se usan SIEMPRE a través de su capa
-// de composición (js/app.js); nunca se importa de components/, charts/ o runner/.
-//
-//   1 · Datos       — carga y recarga del CSV/.md del par activo.
-//   2 · Proyecto    — pares x-us-yy: detección y selección.
-//   3 · Ruta        — ruta explícita del proyecto, bloqueo y config.json.
-//   4 · Eventos     — cableado de la página.
-//   5 · Arranque    — carga config, hidrata la ruta guardada y arranca.
-//
-// La consola de pytest NO vive aquí: es un componente autónomo en runner/,
-// ya mezclado con UI en js/app.js. Este módulo solo le entrega el contexto de
-// dominio y los callbacks de la aplicación.
-//
-//   src/app.js ──► src/{core,domain,views,editor,export}.js
-//                  js/app.js
-
+// En src/app.js — bloque de imports y variables de módulo completo
 import {
-  CFG, state, $, escapeHtml, SKIP_DIRS, PAIR_RE, IDB, ensurePermission,
-  ServerDirHandle, loadConfig, rgb, defaultRouteName, cleanInputPath
-} from './core.js';
-import {
-  analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
-  filtrarInformePorTests, mdInfoDe, paresValidos, inferUsMarker, testStatusIcon,
-  testScoreLabel, testNeedsAttention, resetMd, resetRegistry,
+  state, analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
+  mdInfoDe, paresValidos, inferUsMarker, resumirHistoriaSinActivar, saludHistoriaSinActivar,
+  upsertDocCampoEnMd, observacionesQaDe, verificarEtiquetas, setEtiquetaSistema, reemplazarEtiquetaSistema, marcaSkipPorEtiquetasDe,
+  testScoreLabel, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
-  addTestCaseToMd, removeTestCaseFromMd, removeTestFromCsvText
+  unregisterAcFromRegistry, acNumDeTest, acNumDeDoc, aplicarAlcanceMetricas,
+  addTestCaseToMd, removeTestCaseFromMd, removeAcFromMd, removeAcTestIndexFromMd, removeTestFromCsvText,
+  asegurarIntegridadMd, detectarEliminacionesEnMd, restaurarEliminacionesCanceladasEnMd, limpiarSubitemsHuerfanosEnMd
 } from './domain.js';
 import {
-  render, showTab, onTabShow, iniciarDetalle,
-  refrescarListaTests, seleccionarTest, moverTest, initDetalle, drawGlobalCharts,
-  destroyAllCharts, openExportDialog, openAddTestDialog, setDocViewMode,
-  sincronizarVistaDesdeMd, guardarMdActualizado
+  render, showTab, initDetailTabs, resetDetalleUiState,
+  refrescarListaTests, seleccionarTest, drawGlobalCharts,
+  destroyAllCharts, openAddTestDialog, openCreateStoryDialog,
+  sincronizarVistaDesdeMd, guardarMdActualizado, notificarMdGuardado,
+  guardarDocCampoEnInforme, anadirCriterioEnInforme,
+  guardarNotaEnInforme, renderCodeReportPanel,
+  metricChartSpec, globalChartSpec
 } from './views.js';
 import {
-  initEditors, getEditorsScroll, restoreEditorsScroll,
-  renderEditorForCurrentTest, autoLoadCodeForCurrentTest,
-  reloadCleanEditorFiles, collectTestsCode, addTestToPyFile, removeTestFromPyFile,
-  renderMdEditorForCurrentTest
-} from './editor.js';
-import { buildPDF, buildMarkdown } from './export.js';
+  initWorkspace, resetWorkspace, flushWorkspaceMdSync,
+  getWorkspaceScroll, restoreWorkspaceScroll, hasUnsavedWorkspaceChanges,
+  autoLoadCodeForCurrentTest, reloadCleanEditorFiles,
+  collectTestsCode, addTestToPyFile, removeTestFromPyFile,
+  asegurarIntegridadPy, detectarEliminacionesEnPy, restaurarEliminacionesCanceladasEnPy,
+  writePyContentToDisk, setTestSkipInPy
+} from './workspace.js';
 import {
-  initRunner, updateContext,
-  createSegmentedSwitch, showToast, copiarAlPortapapeles, descargarBlob
+  $, createSegmentedSwitch, createSelector, createTabs, showToast
 } from '../components/index.js';
+import {
+  CFG, setCFG, loadConfig,
+  CSV_FORMAT,
+  createProjectRoute,
+  isProjectRouteConnected,
+  getProjectDirHandle,
+  getProjectPairs,
+  resolveProjectRoute,
+  ensureCsvIntegrity,
+  createRunner,
+  createReport,
+  createAdmin,
+  ensurePermission,
+  locatePythonTest,
+  verifyTestStepsInPython,
+  QA_OBS_COLUMN,
+  prioridadQaInfo
+} from '../features/index.js';
 
 const TEXT_CSV_COLS = new Set([
   'git_version', 'fecha_ejecucion', 'nombre_caso_prueba', 'resultado_final',
-  'mensaje_error', 'ruta_completa', 'modulo_archivo', 'marcadores'
+  'mensaje_error', 'ruta_completa', 'modulo_archivo', 'marcadores', QA_OBS_COLUMN
 ]);
 const csvDynamicTyping = col => !TEXT_CSV_COLS.has(col);
 
+let topTabsCtrl = null;
+let projectRouteCtrl = null;
+let runnerCtrl = null;
 let refModeSwitch = null;
-let docViewSwitch = null;
-let mdSyncTimer = null;
-let lastAppliedPath = '';
-let lastAttemptedInput = '';
-let skipNextBlur = false;
+let adminCtrl = null;
+
+const RUNNER_TAB_INDICATOR = {
+  idle: ['idle', 'Consola sin ejecuciones'],
+  running: ['run', 'Ejecución en curso'],
+  done: ['ok', 'Última ejecución terminada'],
+  error: ['err', 'Última ejecución terminada con error']
+};
+
+/** Indicador de la pestaña de la consola: nada ejecutado, en curso o terminado. */
+function syncRunnerTabIndicator({ phase = 'idle', exitCode = null } = {}) {
+  const [tone, title] = RUNNER_TAB_INDICATOR[phase] || RUNNER_TAB_INDICATOR.idle;
+  const detail = (phase === 'error' && exitCode != null) ? ` (código ${exitCode})` : '';
+  topTabsCtrl?.setTabIndicator('consola', tone, title + detail);
+}
+
+/** Muestra la fila de selección de tests, salud y referencia (dentro de la pestaña Proyecto, historias y tests). */
+function setTopTestsTabEnabled(enabled) {
+  $('panelTestControls')?.classList.toggle('hidden', !enabled);
+  for (const id of ['btnPdf', 'btnMd']) {
+    const btn = $(id);
+    if (btn) btn.disabled = !enabled;
+  }
+}
 
 /* ══════════════════════════════════════════════════════════════════════
  * 1 · Datos del par activo: carga y recarga
@@ -77,21 +99,32 @@ function parseCsvAsync(csvText) {
   });
 }
 
-/** Reinicia el estado de los editores. `clearFiles` vacía además la caché de archivos abiertos. */
-function resetEditor({ clearFiles = true } = {}) {
-  if (clearFiles) state.editor.files.clear();
-  state.editor.activeKey = null;
-  state.editor.range = null;
-  state.editor.resolution = null;
-  state.editor.diff = false;
-  state.mdEditor.range = null;
-  state.mdEditor.diff = false;
-}
+/**
+ * Verificación de etiquetas del sistema tras cargar o generar un .csv: evalúa solo las etiquetas
+ * que no están escritas en cada caso, guarda en el .md las que correspondan y vuelve a aplicarlas.
+ */
+async function verificarEtiquetasDelInforme() {
+  const R = state.report.data;
+  if (!R || !state.md.raw || state.md.dirty || !isProjectRouteConnected()) return 0;
 
-/** Refleja en la etiqueta el estado de carga del par activo. */
-function setPairStatus(pair) {
-  $('pairStatus').textContent = pair.mdHandle ? '✔ CSV + MD cargados' : '✔ CSV cargado (sin .md)';
-  $('pairStatus').className = `pill ${pair.mdHandle ? 'pill-ok' : 'pill-warn'}`;
+  try {
+    const n = verificarEtiquetas(R);
+    if (!n) return 0;
+    state.md.dirty = true;
+    aplicarAlcanceMetricas();
+    await guardarMdActualizado({ silentToast: true });
+    if (state.md.dirty) return 0;
+
+    render();
+    refrescarListaTests(true, true);
+    drawGlobalCharts();
+    renderCodeReportPanel({ skipMdEditor: true, preserveMdScroll: true, preserveMdFocusRange: true });
+    showToast(`🏷 Etiquetas añadidas en ${n} ${n === 1 ? 'test' : 'tests'} tras verificar`, 'ok');
+    return n;
+  } catch (e) {
+    showToast('No se pudieron verificar las etiquetas: ' + e.message, 'warn');
+    return 0;
+  }
 }
 
 /**
@@ -99,38 +132,39 @@ function setPairStatus(pair) {
  * pestañas, filtros, test seleccionado, filas expandidas, scroll ni consola.
  */
 async function actualizarDatosSinReiniciar() {
-  if (!state.project.dirHandle && !state.pairs.activeKey) {
+  const dirHandle = getProjectDirHandle();
+  if (!dirHandle && !state.pairs.activeKey) {
     return showToast('Primero selecciona la carpeta del proyecto.', 'warn');
   }
 
-  const btn = $('btnRefreshData');
-  if (btn) { btn.disabled = true; btn.textContent = '⏳ Actualizando...'; }
+  projectRouteCtrl?.setRefreshing(true);
 
   const prevPairKey = state.pairs.activeKey;
   const prevTab = state.ui.tab;
-  const prevTestName = state.report.data?.tests?.[state.ui.testIdx]?.name || null;
-  const prevExpanded = new Set(state.ui.expandedTests);
-  const prevReportScroll = $('paneReport')?.scrollTop || 0;
-  const prevEditorScrolls = getEditorsScroll();
+  const prevSpecialIdx = prevTab === 'detalle' && state.ui.testIdx < 0 ? state.ui.testIdx : null;
+  const prevTestName = prevSpecialIdx !== null ? null : (state.report.data?.tests?.[state.ui.testIdx]?.name || null);
+  const prevScroll = getWorkspaceScroll();
 
   try {
-    if (state.project.dirHandle) {
-      const freshMap = new Map();
-      await scanPairsDir(state.project.dirHandle, freshMap);
+    if (dirHandle && projectRouteCtrl) {
+      const scan = await projectRouteCtrl.rescanFiles({ preserveActiveKey: prevPairKey });
+      const freshMap = new Map(scan.pairs.map(p => [p.key, p]));
       const validPairs = paresValidos(freshMap);
 
       if (!validPairs.length) {
-        throw new Error('No se encontraron archivos x-us-yy.csv en la carpeta conectada.');
+        throw new Error('No se encontraron historias con archivos .csv o .md válidos en la carpeta conectada.');
       }
 
       state.pairs.map = freshMap;
-      renderOpcionesPares(validPairs);
-      state.pairs.activeKey = freshMap.has(prevPairKey) ? prevPairKey : validPairs[0].key;
-      $('pairSelect').value = state.pairs.activeKey;
+      state.pairs.activeKey = freshMap.has(scan.activeStoryKey)
+        ? scan.activeStoryKey
+        : (freshMap.has(prevPairKey) ? prevPairKey : validPairs[0].key);
     }
 
     const pair = state.pairs.map.get(state.pairs.activeKey);
-    if (!pair?.csvHandle) throw new Error('No se encontró el CSV del par activo.');
+    if (!pair || (!pair.csvHandle && !pair.mdHandle)) {
+      throw new Error('La historia activa no tiene un archivo .csv ni .md válido.');
+    }
 
     if (!state.md.dirty) {
       resetMd(pair);
@@ -146,13 +180,17 @@ async function actualizarDatosSinReiniciar() {
     $('err').textContent = '';
 
     const validNames = new Set(newReport.tests.map(t => t.name));
-    state.ui.expandedTests = new Set([...prevExpanded].filter(n => validNames.has(n)));
+    $('heat')?.pruneExpandedRows(validNames);
 
-    const sameIdx = prevTestName ? newReport.tests.findIndex(t => t.name === prevTestName) : -1;
-    if (sameIdx >= 0) state.ui.testIdx = sameIdx;
-    else if (state.ui.testIdx >= newReport.tests.length) state.ui.testIdx = 0;
-
-    setPairStatus(pair);
+    if (prevSpecialIdx !== null) {
+      state.ui.testIdx = prevSpecialIdx;
+    } else if (!newReport.tests.length) {
+      state.ui.testIdx = -1;
+    } else {
+      const sameIdx = prevTestName ? newReport.tests.findIndex(t => t.name === prevTestName) : -1;
+      if (sameIdx >= 0) state.ui.testIdx = sameIdx;
+      else if (state.ui.testIdx < 0 || state.ui.testIdx >= newReport.tests.length) state.ui.testIdx = 0;
+    }
 
     await reloadCleanEditorFiles();
     destroyAllCharts();
@@ -162,517 +200,309 @@ async function actualizarDatosSinReiniciar() {
     await refrescarListaTests(true, true);
     if (prevTab === 'detalle') {
       drawGlobalCharts();
-      requestAnimationFrame(() => {
-        if ($('paneReport')) $('paneReport').scrollTop = prevReportScroll;
-        restoreEditorsScroll(prevEditorScrolls);
-      });
+      requestAnimationFrame(() => restoreWorkspaceScroll(prevScroll));
     }
 
+    await verificarEtiquetasDelInforme();
     syncRunner(false);
     showToast('✔ Datos actualizados sin reiniciar la vista', 'ok');
   } catch (e) {
     $('err').textContent = 'Error al actualizar datos: ' + e.message;
     showToast('Error al actualizar: ' + e.message, 'err');
   } finally {
-    if (btn) {
-      btn.disabled = !state.project.dirHandle;
-      btn.textContent = '🔄 Actualizar datos';
-    }
+    projectRouteCtrl?.setRefreshing(false);
   }
 }
 
 /* ══════════════════════════════════════════════════════════════════════
- * 2 · Proyecto: pares x-us-yy
+ * 2 · Proyecto: historias detectadas por formato
  * ══════════════════════════════════════════════════════════════════════ */
 
-const BACKUP_DIRS = new Set(['respaldo', 'respaldo_original', 'backup', 'backups']);
-
-/** Recorre la carpeta buscando archivos "x-us-yy.csv" / "x-us-yy.md". */
-async function scanPairsDir(dirHandle, map, parent = '', depth = 0) {
-  if (depth > 3) return;
-  try {
-    for await (const [name, handle] of dirHandle.entries()) {
-      if (handle.kind === 'file') {
-        const m = name.match(PAIR_RE);
-        if (!m) continue;
-        const key = m[1].toLowerCase(), ext = m[2].toLowerCase();
-        const entry = map.get(key) || {
-          key, label: m[1], dirHandle, folder: parent,
-          csvHandle: null, mdHandle: null, csvName: '', mdName: '',
-          csvDepth: Infinity, mdDepth: Infinity
-        };
-        if (ext === 'csv' && depth < entry.csvDepth) {
-          entry.csvHandle = handle;
-          entry.csvName = name;
-          entry.dirHandle = dirHandle;
-          entry.folder = parent;
-          entry.csvDepth = depth;
-        } else if (ext === 'md' && depth < entry.mdDepth) {
-          entry.mdHandle = handle;
-          entry.mdName = name;
-          entry.mdDepth = depth;
-        }
-        map.set(key, entry);
-      } else if (
-        handle.kind === 'directory' &&
-        !SKIP_DIRS.has(name) &&
-        !BACKUP_DIRS.has(name.toLowerCase()) &&
-        !name.startsWith('.')
-      ) {
-        await scanPairsDir(handle, map, parent ? `${parent}/${name}` : name, depth + 1);
-      }
-    }
-  } catch (_) { /* ignorar carpetas sin permiso */ }
-}
-
-/** Rellena el selector de historias con los pares detectados. */
-function renderOpcionesPares(validPairs) {
-  $('pairSelect').innerHTML = validPairs.map(p => {
-    const tag = p.mdHandle ? 'CSV + MD' : 'solo CSV';
-    const sub = p.folder ? ` [${p.folder}]` : '';
-    return `<option value="${escapeHtml(p.key)}">${escapeHtml(p.label)} (${tag})${escapeHtml(sub)}</option>`;
-  }).join('');
-  $('pairSelectorWrap').classList.remove('hidden');
-}
-
-/** Escanea la carpeta y ofrece el selector de pares. */
-async function cargarCarpetaPares(dirHandle) {
+/** Carga las historias ya detectadas por la feature project-route. */
+async function cargarParesDetectados(pairs = getProjectPairs(), preferredKey = '') {
   $('err').textContent = '';
   state.pairs.map.clear();
-  await scanPairsDir(dirHandle, state.pairs.map);
+  for (const p of (pairs || [])) {
+    state.pairs.map.set(p.key, p);
+  }
 
   const validPairs = paresValidos(state.pairs.map);
 
   if (!validPairs.length) {
-    $('pairSelectorWrap').classList.add('hidden');
     state.pairs.activeKey = '';
     state.report.data = null;
+    resetMd();
+    resetRegistry();
+    resetDetalleUiState({ resetTab: true });
+    resetWorkspace({ clearFiles: true });
     destroyAllCharts();
+    setTopTestsTabEnabled(false);
     $('res').classList.add('hidden');
-    $('err').textContent = 'No se encontraron archivos con formato "x-us-yy.csv" en la carpeta seleccionada.';
+    $('err').textContent = 'No se encontraron historias con archivos .csv o .md con formato QA válido en la carpeta seleccionada.';
+    syncRunner(true);
     return;
   }
 
-  renderOpcionesPares(validPairs);
-
-  state.pairs.activeKey = validPairs[0].key;
-  $('pairSelect').value = state.pairs.activeKey;
-  await cargarParActivo(state.pairs.activeKey);
-  showToast(`Carpeta cargada: ${validPairs.length} par(es) x-us-yy detectado(s).`, 'ok');
+  const targetKey = (preferredKey && state.pairs.map.has(preferredKey))
+    ? preferredKey
+    : validPairs[0].key;
+  await cargarParActivo(targetKey);
+  showToast(`Carpeta cargada: ${validPairs.length} historia(s) detectada(s).`, 'ok');
 }
 
-/** Lee el CSV del par y devuelve el informe completo (admite CSV sin filas si hay tests en .md). */
+/** Lee el CSV de la historia (si existe); si está en blanco devuelve informe sin filas. */
 async function analizarParCsv(pair) {
-  const csvText = await (await pair.csvHandle.getFile()).text();
+  if (!pair?.csvHandle) {
+    return analyze([]);
+  }
+
+  let csvText = await (await pair.csvHandle.getFile()).text();
+  if (!csvText.replace(/^\uFEFF/, '').trim()) {
+    return analyze([]);
+  }
+  const check = ensureCsvIntegrity(csvText);
+  if (check.restored) {
+    csvText = check.content;
+    if (await ensurePermission(pair.csvHandle, true)) {
+      const w = await pair.csvHandle.createWritable();
+      await w.write(csvText);
+      await w.close();
+      showToast(`🛡 Plantilla mínima restaurada en ${pair.csvName} (${check.reason})`, 'warn');
+    }
+  }
+
   const parsed = await parseCsvAsync(csvText);
-  const fields = parsed.meta?.fields || [];
-  const hasGitCol = fields.includes('git_version')
-    || (parsed.data.length > 0 && ('git_version' in parsed.data[0]));
-  if (!hasGitCol) {
-    throw new Error('El CSV no tiene la columna git_version.');
+  const fields = (parsed.meta?.fields || []).map(f => f.trim().toLowerCase());
+  if (!CSV_FORMAT.matchesSchema(fields)) {
+    throw new Error('El CSV no coincide con el esquema de conftest.py (19 columnas, más qa_observacion opcional).');
   }
-  const report = analyze(parsed.data);
-  if (!report.last && !report.tests.length) {
-    throw new Error('El CSV no contiene ningún commit (columna git_version vacía).');
-  }
-  return report;
-}
-
-/** Carga el .md y el .csv del par activo y genera el informe. */
-async function cargarParActivo(key) {
-  const pair = state.pairs.map.get(key);
-  if (!pair || !pair.csvHandle) return;
-  state.pairs.activeKey = key;
-  resetEditor({ clearFiles: false });
-  resetRegistry();
-  state.ui.chartEditCols.clear();
-  state.ui.sessionAjustes.clear();
-  state.ui.heatmapTableState = { sections: {}, inactive: {} };
-  state.ui.detailTableState = { sections: {}, inactive: {} };
-  $('err').textContent = '';
-
-  resetMd(pair);
-  if (pair.mdHandle) {
-    const mdFile = await pair.mdHandle.getFile();
-    parseMd(await mdFile.text(), mdFile.name);
-  }
-
-  try {
-    state.report.data = await analizarParCsv(pair);
-    syncRegistryFromState(state.report.data, { usMarker: inferUsMarker() });
-    state.ui.expandedTests.clear();
-    destroyAllCharts();
-    setPairStatus(pair);
-    render();
-    await iniciarDetalle();
-    showTab(state.ui.tab);
-    syncRunner(true);
-  } catch (x) {
-    $('err').textContent = 'Error al analizar CSV: ' + x.message;
-  }
+  return analyze(parsed.data);
 }
 
 /* ══════════════════════════════════════════════════════════════════════
- * 3 · Ruta del proyecto: conexión, bloqueo y config.json
+ * 3 · Ciclo de vida de conexión del proyecto y cambio de historia/archivos
  * ══════════════════════════════════════════════════════════════════════ */
 
-function updateRoutesUI() {
-  const connected = Boolean(state.project.dirHandle);
-  const locked = Boolean(state.project.locked);
-  const input = $('projPathInput');
-  const bar = $('projPathBar');
-  const btnSelect = $('btnRouteProj');
-  const btnRefresh = $('btnRefreshData');
-  const btnToggle = $('btnToggleRouteLock');
+async function cargarParActivo(key, { preserveView = false, forceReloadMd = true } = {}) {
+  const pair = state.pairs.map.get(key);
+  if (!pair) return;
 
-  $('boxProj').classList.toggle('connected', connected);
+  const prevTab = state.ui.tab;
+  const prevSpecialIdx = (preserveView && prevTab === 'detalle' && state.ui.testIdx < 0)
+    ? state.ui.testIdx
+    : null;
+  const prevTestName = (preserveView && prevSpecialIdx === null)
+    ? (state.report.data?.tests?.[state.ui.testIdx]?.name || null)
+    : null;
+  const prevScroll = preserveView ? getWorkspaceScroll() : null;
 
-  if (input && document.activeElement !== input) {
-    const displayPath = state.project.fullPath || state.project.dirHandle?.name || '';
-    if (displayPath || !connected) {
-      input.value = displayPath;
+  state.pairs.activeKey = key;
+
+  if (!pair.csvHandle && !pair.mdHandle) {
+    state.report.data = null;
+    resetMd(pair);
+    resetRegistry();
+    resetDetalleUiState({ resetTab: true });
+    resetWorkspace({ clearFiles: true });
+    destroyAllCharts();
+    setTopTestsTabEnabled(false);
+    $('res').classList.add('hidden');
+    $('err').textContent = 'La historia seleccionada no tiene un archivo .csv ni .md válido.';
+    syncRunner(true);
+    return;
+  }
+
+  try {
+    if (!preserveView) {
+      resetDetalleUiState({ resetTab: true });
+      resetRegistry();
+      resetWorkspace({ clearFiles: true });
     }
-  }
 
-  if (bar) bar.classList.toggle('locked', locked);
-  if (input) {
-    input.readOnly = locked;
-    input.setAttribute('aria-readonly', String(locked));
-  }
-  if (btnSelect) btnSelect.disabled = locked;
-  if (btnRefresh) btnRefresh.disabled = !connected;
+    if (forceReloadMd || !state.md.dirty) {
+      resetMd(pair);
+      if (pair.mdHandle) {
+        const mdFile = await pair.mdHandle.getFile();
+        parseMd(await mdFile.text(), mdFile.name);
+      }
+    }
 
-  if (btnToggle) {
-    const hasCandidate = connected || Boolean(input?.value.trim());
-    btnToggle.disabled = !locked && !hasCandidate;
-    btnToggle.textContent = locked ? '🔓 Editar Ruta' : '🔒 Establecer Ruta';
-    btnToggle.variant = locked ? 'default' : 'primary';
-    btnToggle.title = locked
-      ? 'Desbloquear para editar o seleccionar otra ruta'
-      : 'Establecer ruta por defecto y bloquear edición';
+    const report = await analizarParCsv(pair);
+    state.report.data = report;
+    syncRegistryFromState(state.report.data, { usMarker: inferUsMarker() });
+    $('err').textContent = '';
+
+    if (preserveView) {
+      const validNames = new Set(report.tests.map(t => t.name));
+      $('heat')?.pruneExpandedRows(validNames);
+      if (prevSpecialIdx !== null) {
+        state.ui.testIdx = prevSpecialIdx;
+      } else if (!report.tests.length) {
+        state.ui.testIdx = -1;
+      } else {
+        const sameIdx = prevTestName ? report.tests.findIndex(t => t.name === prevTestName) : -1;
+        state.ui.testIdx = sameIdx >= 0
+          ? sameIdx
+          : (state.ui.testIdx >= 0 && state.ui.testIdx < report.tests.length ? state.ui.testIdx : 0);
+      }
+    } else {
+      state.ui.testIdx = report.tests.length ? 0 : -1;
+      $('heat')?.resetViewState();
+    }
+
+    destroyAllCharts();
+    setTopTestsTabEnabled(true);
+    render();
+    refrescarListaTests(preserveView, preserveView, false);
+
+    if (preserveView) {
+      showTab(prevTab);
+      if (prevTab === 'detalle' && prevScroll) {
+        requestAnimationFrame(() => restoreWorkspaceScroll(prevScroll));
+      }
+    } else {
+      showTab(report.tests.length ? 'resumen' : 'detalle');
+    }
+
+    await verificarEtiquetasDelInforme();
+    syncRunner(true);
+  } catch (e) {
+    state.report.data = null;
+    destroyAllCharts();
+    setTopTestsTabEnabled(false);
+    $('res').classList.add('hidden');
+    $('err').textContent = 'Error al cargar la historia: ' + e.message;
+    showToast('Error al cargar historia: ' + e.message, 'err');
   }
 }
 
-function desconectarProyecto({ clearInput = true } = {}) {
-  clearTimeout(mdSyncTimer);
-  mdSyncTimer = null;
-  state.project.dirHandle = null;
-  state.project.fullPath = '';
-  state.project.pendingHandle = null;
+async function alConectarProyecto(detail = {}) {
+  await cargarParesDetectados(detail.pairs || getProjectPairs(), detail.activeStoryKey || '');
+}
+
+function alDesconectarProyecto() {
   state.pairs.map.clear();
   state.pairs.activeKey = '';
-  state.md.docs = {};
-  state.md.usTitle = '';
-  state.md.usStory = '';
-  state.md.raw = '';
-  state.md.savedRaw = '';
-  state.md.fileName = '';
-  state.md.dirty = false;
-  extraerRutaDocumentoMd('');
-  resetRegistry();
-  resetEditor();
-  state.ui.chartEditCols.clear();
-  state.ui.sessionAjustes.clear();
-  state.ui.heatmapTableState = { sections: {}, inactive: {} };
-  state.ui.detailTableState = { sections: {}, inactive: {} };
   state.report.data = null;
-  lastAppliedPath = '';
-  lastAttemptedInput = '';
+  resetMd();
+  resetRegistry();
+  resetDetalleUiState({ resetTab: true });
+  resetWorkspace({ clearFiles: true });
   destroyAllCharts();
-  renderEditorForCurrentTest();
-  renderMdEditorForCurrentTest();
-  $('pairSelectorWrap').classList.add('hidden');
-  $('defaultsBanner').classList.add('hidden');
+  setTopTestsTabEnabled(false);
   $('res').classList.add('hidden');
   $('err').textContent = '';
-  if (clearInput && $('projPathInput')) $('projPathInput').value = '';
-  updateRoutesUI();
+  syncRunner(true);
 }
 
-async function conectarHandleProyecto(dirHandle, explicitPath, { silentToast = false } = {}) {
-  state.project.dirHandle = dirHandle;
-  state.project.fullPath = explicitPath || dirHandle.fullPath || dirHandle.name || '';
-  state.project.pendingHandle = null;
-  resetEditor();
-  lastAppliedPath = state.project.fullPath;
-  lastAttemptedInput = state.project.fullPath;
-  $('defaultsBanner').classList.add('hidden');
-  if ($('projPathInput')) $('projPathInput').value = state.project.fullPath;
-
-  if (!dirHandle.isServerHandle && defaultRouteName() && dirHandle.name === defaultRouteName()) {
-    try { await IDB.set('projDir', dirHandle); } catch (_) {}
-  }
-
-  updateRoutesUI();
-  if (!silentToast) showToast('Proyecto conectado: ' + state.project.fullPath, 'ok');
-
-  await cargarCarpetaPares(state.project.dirHandle);
-
-  if (state.report.data && state.ui.tab === 'detalle') {
-    await autoLoadCodeForCurrentTest(true);
-  }
-  syncRunner(false);
-  updateRoutesUI();
+async function alCambiarHistoria(detail = {}) {
+  if (!detail?.key || !detail?.story) return;
+  flushWorkspaceMdSync();
+  state.pairs.map.set(detail.key, detail.story);
+  await cargarParActivo(detail.key, { preserveView: false, forceReloadMd: true });
 }
 
-/** Valida y aplica la ruta escrita o pegada en la entrada de texto. */
-async function aplicarRutaDesdeTexto(rawValue) {
-  const cleaned = cleanInputPath(rawValue);
-  lastAttemptedInput = cleaned;
+async function alCambiarArchivoHistoria(detail = {}) {
+  const story = detail?.story;
+  if (!story?.key) return;
+  flushWorkspaceMdSync();
+  state.pairs.map.set(story.key, story);
 
-  if (!cleaned) {
-    if (state.project.dirHandle || state.project.fullPath) {
-      desconectarProyecto({ clearInput: true });
-      showToast('Ruta borrada', 'ok');
-    } else {
-      updateRoutesUI();
+  if (detail.ext === 'py') {
+    syncRegistryFromState(state.report.data, { usMarker: inferUsMarker() });
+    if (state.ui.tab === 'detalle' && state.report.data) {
+      if (state.ui.testIdx >= 0) await autoLoadCodeForCurrentTest(true);
+      else renderCodeReportPanel({ skipMdEditor: true });
     }
-    return true;
+    return;
   }
 
-  if (cleaned === lastAppliedPath && state.project.dirHandle) {
-    return true;
-  }
-
-  try {
-    const resp = await fetch(`/api/fs/info?path=${encodeURIComponent(cleaned)}`, { cache: 'no-store' });
-    const data = await resp.json();
-    if (!resp.ok || !data.ok) {
-      showToast(data.error || `No se encontró la carpeta: ${cleaned}`, 'err');
-      updateRoutesUI();
-      return false;
-    }
-    const handle = new ServerDirHandle(data.path, data.name);
-    await conectarHandleProyecto(handle, data.path);
-    return true;
-  } catch (_) {
-    showToast('Para cargar una ruta escrita manualmente, inicia la app con "python3 server.py" o usa 📂 Seleccionar.', 'warn');
-    updateRoutesUI();
-    return false;
-  }
+  await cargarParActivo(story.key, { preserveView: true, forceReloadMd: detail.ext === 'md' });
 }
 
-async function seleccionarRutaProyecto() {
-  if (state.project.locked) return;
-
-  // 1) Intentar selector nativo vía server.py para obtener la ruta absoluta real
+/** Crea una nueva Historia de Usuario (.csv en blanco + .md plantilla + .py derivado) y la selecciona como activa. */
+async function crearNuevaHistoria(spec) {
+  if (!projectRouteCtrl || !spec?.ok) return;
   try {
-    const initialDir = state.project.fullPath || cleanInputPath($('projPathInput')?.value);
-    const resp = await fetch('/api/fs/pick-dir', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ initialDir })
+    const res = await projectRouteCtrl.createStoryFiles({
+      csvRelPath: spec.csvRelPath,
+      csvContent: spec.csvContent,
+      mdRelPath: spec.mdRelPath,
+      mdContent: spec.mdContent,
+      pyRelPath: spec.pyRelPath,
+      pyContent: spec.pyContent
     });
-    if (resp.ok) {
-      const data = await resp.json();
-      if (data.ok) {
-        if (data.cancelled || !data.path) return;
-        const handle = new ServerDirHandle(data.path);
-        await conectarHandleProyecto(handle, data.path);
-        return;
-      }
-      // Si el selector nativo no está disponible, continuar con el fallback del navegador
+    if (!res.ok) {
+      showToast(res.error || 'No se pudo crear la historia de usuario.', 'err');
+      return;
     }
-  } catch (_) { /* servidor local no activo; usar fallback del navegador */ }
 
-  // 2) Respaldo: File System Access API del navegador
-  if (!('showDirectoryPicker' in window)) {
-    return showToast('Tu navegador no soporta selección de carpetas (usa Chrome/Edge o inicia con python3 server.py).', 'err');
-  }
-  try {
-    const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
-    await conectarHandleProyecto(handle, handle.name);
+    state.pairs.map = new Map((res.scan?.pairs || []).map(p => [p.key, p]));
+    if (res.story?.key) {
+      await cargarParActivo(res.story.key, { preserveView: false, forceReloadMd: true });
+    }
+    showToast(
+      `✔ Historia "${spec.usCode}: ${spec.cleanName}" creada (${spec.csvRelPath}, ${spec.mdRelPath} y ${spec.pyRelPath})`,
+      'ok'
+    );
   } catch (e) {
-    if (e.name !== 'AbortError') showToast('Error al conectar proyecto: ' + e.message, 'err');
+    $('err').textContent = 'Error al crear historia: ' + e.message;
+    showToast('Error al crear historia: ' + e.message, 'err');
   }
 }
 
-/**
- * Guarda la configuración activa: directo sobre el handle conocido, con el selector
- * de archivos o, en último caso, como descarga.
- * @returns {'direct'|'saved'|'aborted'|'download'}
- */
-async function persistConfigJson() {
-  const jsonText = JSON.stringify(CFG, null, 2) + '\n';
+/** Elimina los archivos exclusivos de la historia seleccionada (.md, .csv, .py) tras confirmar. */
+async function eliminarHistoriaSeleccionada({ key, story, toDelete = [], shared = [] } = {}) {
+  if (!projectRouteCtrl || !story || !toDelete.length) return;
 
-  // 1) Si server.py está activo, guardar directo en config.json sin diálogos
-  try {
-    const resp = await fetch('/api/config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: jsonText
-    });
-    if (resp.ok) {
-      const data = await resp.json();
-      if (data.ok) return 'direct';
-    }
-  } catch (_) { /* servidor local no disponible; usar respaldo del navegador */ }
+  const listDel = toDelete.map(f => `• .${f.ext}: ${f.path}`).join('\n');
+  const listShared = shared.length
+    ? `\n\nSe conservarán (compartidos con otra historia):\n${shared.map(f => `• .${f.ext}: ${f.path}`).join('\n')}`
+    : '';
 
-  const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-
-  if (state.project.configFileHandle && await ensurePermission(state.project.configFileHandle, true)) {
-    const w = await state.project.configFileHandle.createWritable();
-    await w.write(jsonText);
-    await w.close();
-    return 'direct';
-  }
-  if ('showSaveFilePicker' in window) {
-    try {
-      const h = await window.showSaveFilePicker({
-        suggestedName: 'config.json',
-        types: [{ description: 'Configuración JSON', accept: { 'application/json': ['.json'] } }]
-      });
-      const w = await h.createWritable();
-      await w.write(jsonText);
-      await w.close();
-      state.project.configFileHandle = h;
-      await IDB.set('configFile', h);
-      return 'saved';
-    } catch (e) {
-      if (e.name === 'AbortError') return 'aborted';
-    }
-  }
-  descargarBlob(blob, 'config.json');
-  return 'download';
-}
-
-/** Alterna entre editar la ruta (desbloqueado) y establecerla/guardarla (bloqueado). */
-async function toggleBloqueoRuta() {
-  if (state.project.locked) {
-    state.project.locked = false;
-    updateRoutesUI();
-    const input = $('projPathInput');
-    if (input) {
-      input.focus();
-      input.select();
-    }
-    return;
-  }
-
-  // Si hay texto editado aún sin aplicar, aplicarlo antes de bloquear
-  const inputVal = cleanInputPath($('projPathInput')?.value);
-  if (inputVal !== lastAppliedPath) {
-    const ok = await aplicarRutaDesdeTexto(inputVal);
-    if (!ok) return;
-  }
-
-  if (!state.project.dirHandle) {
-    return showToast('Primero ingresa o selecciona una ruta de proyecto válida.', 'warn');
-  }
-
-  const routeToSave = state.project.fullPath || state.project.dirHandle.name;
-  CFG.RUTAS_DEFECTO = { proyecto: routeToSave };
-
-  if (!state.project.dirHandle.isServerHandle) {
-    try {
-      await IDB.set('projDir', state.project.dirHandle);
-      await IDB.del('pairsDir');
-    } catch (_) {}
-  }
-
-  const res = await persistConfigJson();
-  if (res === 'aborted') return showToast('Guardado de config.json cancelado.', 'warn');
-
-  state.project.locked = true;
-  state.project.pendingHandle = null;
-  $('defaultsBanner').classList.add('hidden');
-  updateRoutesUI();
-  showToast(
-    res === 'download'
-      ? '🔒 Ruta establecida (config.json descargado; reemplázalo en la carpeta de la app).'
-      : '🔒 Ruta establecida y guardada en config.json.',
-    'ok'
+  const confirmado = confirm(
+    `¿Eliminar por completo la historia "${story.label}"?\n\n` +
+    `Se borrarán de disco los siguientes archivos:\n${listDel}${listShared}`
   );
-}
-
-async function quitarRutasPorDefecto() {
-  CFG.RUTAS_DEFECTO = { proyecto: '' };
-  try {
-    await IDB.del('projDir');
-    await IDB.del('pairsDir');
-  } catch (_) {}
-
-  const res = await persistConfigJson();
-  if (res === 'aborted') showToast('Se limpió la ruta en memoria; recuerda actualizar config.json.', 'warn');
-
-  state.project.locked = false;
-  desconectarProyecto({ clearInput: true });
-  showToast('Ruta por defecto eliminada.', 'ok');
-}
-
-async function reanudarRutasPorDefecto() {
-  const pending = state.project.pendingHandle;
-  if (!pending) return seleccionarRutaProyecto();
-
-  const granted = await ensurePermission(pending, true);
-  if (!granted) {
-    return showToast('Permiso no concedido. Puedes reintentar o seleccionar la carpeta manualmente.', 'warn');
-  }
-
-  state.project.locked = true;
-  await conectarHandleProyecto(pending, pending.name, { silentToast: true });
-}
-
-/** Recupera la ruta guardada en config.json (vía server.py o IndexedDB) al iniciar. */
-async function hidratarRutasGuardadas() {
-  const defName = defaultRouteName();
-  let savedProj = null;
+  if (!confirmado) return;
 
   try {
-    state.project.configFileHandle = await IDB.get('configFile');
-    savedProj = await IDB.get('projDir');
-  } catch (_) { /* IndexedDB no disponible */ }
+    flushWorkspaceMdSync();
+    const res = await projectRouteCtrl.deleteStoryFiles(
+      key,
+      toDelete.map(f => f.path)
+    );
 
-  if (!defName) return;
+    const freshMap = new Map((res.scan?.pairs || []).map(p => [p.key, p]));
+    state.pairs.map = freshMap;
 
-  // 1) Intentar conectar directamente vía server.py
-  try {
-    const resp = await fetch(`/api/fs/info?path=${encodeURIComponent(defName)}`, { cache: 'no-store' });
-    const data = await resp.json();
-    if (resp.ok && data.ok) {
-      state.project.locked = true;
-      await conectarHandleProyecto(new ServerDirHandle(data.path, data.name), data.path, { silentToast: true });
-      return;
+    if (res.nextStory?.key && freshMap.has(res.nextStory.key)) {
+      await cargarParActivo(res.nextStory.key, { preserveView: false, forceReloadMd: true });
+    } else {
+      state.pairs.activeKey = '';
+      state.report.data = null;
+      resetMd();
+      resetRegistry();
+      resetDetalleUiState({ resetTab: true });
+      resetWorkspace({ clearFiles: true });
+      destroyAllCharts();
+      setTopTestsTabEnabled(false);
+      $('res').classList.add('hidden');
+      $('err').textContent = '';
+      syncRunner(true);
     }
-    // El servidor respondió pero la carpeta ya no existe: mostrar en la barra editable
-    state.project.fullPath = defName;
-    state.project.locked = false;
-    lastAttemptedInput = defName;
-    if ($('projPathInput')) $('projPathInput').value = defName;
-    updateRoutesUI();
-    showToast(`La ruta guardada no existe: ${defName}`, 'warn');
-    return;
-  } catch (_) { /* server.py no disponible; usar flujo del navegador */ }
 
-  // 2) Respaldo navegador (IndexedDB + permisos)
-  let needPrompt = false;
-  if (savedProj && savedProj.name === defName) {
-    if (await ensurePermission(savedProj, false)) {
-      state.project.locked = true;
-      await conectarHandleProyecto(savedProj, savedProj.name, { silentToast: true });
-      return;
+    if (res.failed?.length) {
+      showToast(
+        `Eliminados ${res.deleted.length} archivo(s); no se pudo eliminar: ${res.failed.map(f => f.path).join(', ')}`,
+        'warn'
+      );
+    } else {
+      showToast(`🗑️ Historia "${story.label}" eliminada (${res.deleted.join(', ')})`, 'ok');
     }
-    state.project.pendingHandle = savedProj;
-    needPrompt = true;
-  }
-
-  state.project.fullPath = defName;
-  state.project.locked = false;
-  lastAttemptedInput = defName;
-  if ($('projPathInput')) $('projPathInput').value = defName;
-
-  if (needPrompt) {
-    $('defaultsBannerTxt').textContent =
-      `Ruta por defecto encontrada (${defName}). Haz clic para reactivar los permisos del navegador:`;
-    $('btnResumeDefaults').textContent = '🔗 Reanudar ruta por defecto';
-    $('btnResumeDefaults').classList.remove('hidden');
-    $('defaultsBanner').classList.remove('hidden');
-  } else if (!state.project.dirHandle) {
-    $('defaultsBannerTxt').textContent =
-      `Ruta por defecto declarada (${defName}), pero este navegador aún no tiene permiso sobre ella:`;
-    $('btnResumeDefaults').textContent = `📂 Seleccionar "${defName}"`;
-    $('btnResumeDefaults').classList.remove('hidden');
-    $('defaultsBanner').classList.remove('hidden');
+  } catch (e) {
+    $('err').textContent = 'Error al eliminar historia: ' + e.message;
+    showToast('Error al eliminar historia: ' + e.message, 'err');
   }
 }
 
@@ -690,12 +520,23 @@ async function anadirNuevoTest(spec) {
     const registered = registerTestInRegistry(spec);
 
     // 2) Insertar caso con plantilla mínima en .md y guardar a disco
-    state.md.raw = addTestCaseToMd(state.md.raw, registered, {
-      acTitle: spec.acTitle || '',
-      globalRuta: state.md.ruta || state.registry.ruta || registered.rutaImpl,
-      usTitle: state.md.usTitle || state.registry.usTitle || pair.label,
-      usStory: state.md.usStory || state.registry.usStory
-    });
+    state.md.raw = addTestCaseToMd(
+      state.md.raw,
+      {
+        ...registered,
+        serialStr: spec.serialStr || '',
+        letter: spec.letter || '',
+        token: spec.token || '',
+        titulo: spec.titulo ?? registered.titulo,
+        fromExistingItem: Boolean(spec.fromExistingItem)
+      },
+      {
+        globalRuta: state.md.ruta || state.registry.ruta || registered.rutaImpl,
+        usTitle: state.md.usTitle || state.registry.usTitle || pair.label,
+        storyFields: state.md.storyFields || state.registry.storyFields,
+        overwriteTitle: Boolean(spec.overwriteTitle)
+      }
+    );
     parseMd(state.md.raw, undefined, { markClean: false });
     state.md.dirty = true;
     await guardarMdActualizado({ silentToast: true });
@@ -730,6 +571,164 @@ async function anadirNuevoTest(spec) {
   }
 }
 
+function confirmarEliminacionTest(t, pair, explicitLabelId = '') {
+  if (!t) return false;
+  const info = mdInfoDe(t);
+  const labelId = explicitLabelId || info?.labelId || '';
+  const labelTxt = labelId ? `[${labelId}] ` : '';
+  return confirm(
+    `¿Eliminar por completo el test ${labelTxt}"${t.name}"?\n\n` +
+    `Se borrará toda referencia en:\n` +
+    `• Documentación (.md): ${pair?.mdName || state.md.fileName || '(sin .md)'}\n` +
+    `• Métricas (.csv): ${pair?.csvName || '(sin .csv)'}\n` +
+    `• Código (.py): ${pair?.pyStatus === 'ok' && pair?.pyPath ? pair.pyPath : '(sin .py)'}\n\n` +
+    `Esta acción guarda los cambios en disco.`
+  );
+}
+
+function confirmarEliminacionCriterio(acNum, R) {
+  const linkedTests = (R?.tests || []).filter(t => acNumDeTest(t) === acNum);
+  const linkedDocs = Object.entries(state.md.docs || {}).filter(([id, doc]) => acNumDeDoc(id, doc) === acNum);
+  const linkedReg = [...state.registry.tests.entries()]
+    .filter(([id, spec]) => spec.acNum === acNum || acNumDeDoc(id) === acNum);
+
+  const listedNames = [...new Set([
+    ...linkedTests.map(t => t.name),
+    ...linkedDocs.map(([id, doc]) => doc?.firmaImpl || id.toUpperCase().replace('_', '-')),
+    ...linkedReg.map(([id, spec]) => spec?.testName || spec?.labelId || id.toUpperCase().replace('_', '-'))
+  ])];
+
+  const confirmMsg = listedNames.length
+    ? `¿Eliminar el criterio de aceptación AC${acNum} junto con sus ${listedNames.length} ${listedNames.length === 1 ? 'test asociado' : 'tests asociados'}?\n\n` +
+      `Se borrarán por completo de .md, .csv y .py:\n` +
+      listedNames.map(n => `• ${n}`).join('\n') +
+      `\n\nEsta acción guarda los cambios en disco.`
+    : `¿Eliminar el criterio de aceptación AC${acNum} de la historia?`;
+
+  return confirm(confirmMsg);
+}
+
+function confirmarEliminacionSubcampoAc(acNum, token, R) {
+  const itemId = `ac${acNum}_${token}`;
+  const labelId = `AC${acNum}-${token}`;
+  const linkedTests = (R?.tests || []).filter(t => mdInfoDe(t)?.id === itemId);
+  const linkedDoc = state.md.docs?.[itemId] || null;
+  const linkedReg = state.registry.tests.get(itemId) || null;
+  const listedNames = [...new Set([
+    ...linkedTests.map(t => t.name),
+    ...(linkedDoc ? [linkedDoc.firmaImpl || labelId] : []),
+    ...(linkedReg ? [linkedReg.testName || linkedReg.labelId || labelId] : [])
+  ])];
+
+  const confirmMsg = listedNames.length
+    ? `¿Eliminar [${token}] de AC${acNum} junto con su caso de prueba asociado?\n\n` +
+      `Se borrará por completo de .md, .csv y .py:\n` +
+      listedNames.map(n => `• ${n}`).join('\n') +
+      `\n\nEsta acción guarda los cambios en disco.`
+    : `¿Eliminar el campo [${token}] del criterio AC${acNum}?`;
+
+  return confirm(confirmMsg);
+}
+
+/** Guarda la prioridad (campo Etiqueta QA) y la observación QA del test activo en su caso de prueba del .md. */
+async function guardarObservacionQa({ priority = '', comment = '' } = {}) {
+  const t = state.report.data?.tests?.[state.ui.testIdx];
+  const info = t ? mdInfoDe(t) : null;
+  if (!t || !info) {
+    showToast('El test no tiene ID tipo ACx_yyy en su nombre: no se puede registrar en el .md.', 'warn');
+    return false;
+  }
+
+  const cleanComment = String(comment || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map(l => l.trim())
+    .filter(Boolean)
+    .join('\n');
+  const etiqueta = priority ? prioridadQaInfo(priority).value : '';
+  const doc = (state.md.docs[info.id] ||= {});
+  const base = { labelId: info.labelId, titulo: doc.titulo || t.name, testName: t.name };
+
+  let raw = upsertDocCampoEnMd(state.md.raw, { ...base, campo: 'etiqueta', valor: etiqueta, removeIfEmpty: !etiqueta });
+  raw = upsertDocCampoEnMd(raw, { ...base, campo: 'observacion', valor: cleanComment, removeIfEmpty: !cleanComment });
+  state.md.raw = raw;
+  doc.etiqueta = etiqueta;
+  doc.observacion = cleanComment;
+  aplicarAlcanceMetricas();
+  state.md.dirty = true;
+
+  render();
+  refrescarListaTests(true, true);
+  drawGlobalCharts();
+  await guardarMdActualizado({ silentToast: true });
+  if (state.md.dirty) return false;
+
+  renderCodeReportPanel({ skipMdEditor: true, preserveMdScroll: true, preserveMdFocusRange: true });
+  return true;
+}
+
+/**
+ * Cambia una etiqueta del sistema (sección 8 del caso) del test activo:
+ * 'on' la afirma, 'off' la niega con `!` (la herramienta no la verifica ni la aplica) y '' la quita.
+ */
+async function guardarEtiquetaSistema({ id = '', estado = '' } = {}) {
+  const t = state.report.data?.tests?.[state.ui.testIdx];
+  if (!t || !mdInfoDe(t)?.data) {
+    showToast('El test no tiene caso en el .md: no se pueden escribir sus etiquetas.', 'warn');
+    return false;
+  }
+  const wasSkip = marcaSkipPorEtiquetasDe(t);
+  if (!setEtiquetaSistema(t, id, estado)) return true;
+  const wantSkip = marcaSkipPorEtiquetasDe(t);
+  aplicarAlcanceMetricas();
+  state.md.dirty = true;
+
+  render();
+  refrescarListaTests(true, true);
+  drawGlobalCharts();
+  await guardarMdActualizado({ silentToast: true });
+  if (state.md.dirty) return false;
+
+  // Una etiqueta con `marca_skip` (como omitido) añade o retira @pytest.mark.skip en el código del test
+  if (wantSkip !== wasSkip) {
+    const res = await setTestSkipInPy(t, wantSkip);
+    if (!res.ok) {
+      showToast(`No se pudo ${wantSkip ? 'añadir' : 'quitar'} la marca skip en el .py: ${res.error}`, 'err');
+    } else if (!res.found) {
+      showToast('No se encontró la función del test en el .py: la etiqueta quedó solo en el .md.', 'warn');
+    } else if (res.changed) {
+      showToast(wantSkip ? '⏭ Marca @pytest.mark.skip añadida al código del test.' : 'Marca skip retirada del código del test.', 'ok');
+    }
+  }
+  syncRunner();
+  renderCodeReportPanel({ skipMdEditor: true, preserveMdScroll: true, preserveMdFocusRange: true });
+  return true;
+}
+
+/**
+ * Agrega, edita o quita un ajuste de salud (`<metrica>:sum_N` / `<metrica>:res_N`) en la sección 8 del caso
+ * del test activo. `prev` es el ajuste que se edita ('' para agregar) y `next` el nuevo ('' o estado '' lo quita).
+ */
+async function guardarAjusteSalud({ prev = '', next = '', estado = '' } = {}) {
+  const t = state.report.data?.tests?.[state.ui.testIdx];
+  if (!t || !mdInfoDe(t)?.data) {
+    showToast('El test no tiene caso en el .md: no se pueden escribir sus ajustes de salud.', 'warn');
+    return false;
+  }
+  if (!reemplazarEtiquetaSistema(t, prev, next, estado)) return true;
+  aplicarAlcanceMetricas();
+  state.md.dirty = true;
+
+  render();
+  refrescarListaTests(true, true);
+  drawGlobalCharts();
+  await guardarMdActualizado({ silentToast: true });
+  if (state.md.dirty) return false;
+  syncRunner();
+  renderCodeReportPanel({ skipMdEditor: true, preserveMdScroll: true, preserveMdFocusRange: true });
+  return true;
+}
+
 /** Elimina todas las referencias del test seleccionado en .md, .csv y .py. */
 async function eliminarTestSeleccionado() {
   const R = state.report.data;
@@ -738,16 +737,7 @@ async function eliminarTestSeleccionado() {
   if (!R || !pair || !t) return;
 
   const info = mdInfoDe(t);
-  const labelTxt = info?.labelId ? `[${info.labelId}] ` : '';
-  const confirmado = confirm(
-    `¿Eliminar por completo el test ${labelTxt}"${t.name}"?\n\n` +
-    `Se borrará toda referencia en:\n` +
-    `• Documentación (.md): ${pair.mdName || state.md.fileName || '(sin .md)'}\n` +
-    `• Métricas (.csv): ${pair.csvName}\n` +
-    `• Código (.py): ${t.filePath || state.md.ruta || 'archivo del test'}\n\n` +
-    `Esta acción guarda los cambios en disco.`
-  );
-  if (!confirmado) return;
+  if (!confirmarEliminacionTest(t, pair)) return;
 
   try {
     // 1) Quitar del registro protegido ANTES de guardar para evitar que se restaure
@@ -788,23 +778,18 @@ async function eliminarTestSeleccionado() {
     // 5) Recargar informe desde disco y reajustar vista
     const newReport = await analizarParCsv(pair);
     state.report.data = newReport;
-    state.ui.expandedTests.delete(t.name);
+    $('heat')?.deleteExpandedRow(t.name);
 
     if (!newReport.tests.length) {
-      state.ui.testIdx = 0;
+      state.ui.testIdx = -1;
     } else if (state.ui.testIdx >= newReport.tests.length) {
       state.ui.testIdx = newReport.tests.length - 1;
     }
 
     destroyAllCharts();
     render();
-    if (!newReport.tests.length) {
-      refrescarListaTests(false, false, false);
-      showTab('resumen');
-    } else {
-      refrescarListaTests(true, false, false);
-      showTab('detalle');
-    }
+    refrescarListaTests(true, false, false);
+    showTab('detalle');
     syncRunner(false);
 
     const detalles = [
@@ -825,76 +810,664 @@ async function eliminarTestSeleccionado() {
   }
 }
 
+/** Elimina un criterio de aceptación y todos sus tests asociados en .md, .csv y .py. */
+async function eliminarCriterioSeleccionado(fieldId) {
+  const m = String(fieldId || '').match(/^ac:(\d+)$/);
+  if (!m) return;
+  const acNum = Number(m[1]);
+  const R = state.report.data;
+  const pair = state.pairs.map.get(state.pairs.activeKey);
+  if (!R && !state.md.raw) return;
+
+  flushWorkspaceMdSync();
+
+  const linkedTests = (R?.tests || []).filter(t => acNumDeTest(t) === acNum);
+  const linkedDocs = Object.entries(state.md.docs || {}).filter(([id, doc]) => acNumDeDoc(id, doc) === acNum);
+
+  const listedNames = [...new Set([
+    ...linkedTests.map(t => t.name),
+    ...linkedDocs.map(([id, doc]) => doc?.firmaImpl || id.toUpperCase().replace('_', '-'))
+  ])];
+
+  if (!confirmarEliminacionCriterio(acNum, R)) return;
+
+  try {
+    // 1) Retirar criterio y todos sus tests del registro protegido antes de escribir
+    unregisterAcFromRegistry(acNum);
+    for (const t of linkedTests) {
+      unregisterTestFromRegistry(t);
+    }
+
+    // 2) Eliminar casos asociados y el criterio del .md y guardar a disco
+    let mdCasesRemoved = 0;
+    if (state.md.raw) {
+      for (const t of linkedTests) {
+        const info = mdInfoDe(t);
+        const res = removeTestCaseFromMd(state.md.raw, {
+          labelId: info?.labelId || '',
+          testName: t.nodeFunc || t.name
+        });
+        if (res.removed) {
+          state.md.raw = res.content;
+          mdCasesRemoved++;
+        }
+      }
+      for (const [id, doc] of linkedDocs) {
+        const labelId = id.toUpperCase().replace('_', '-');
+        const res = removeTestCaseFromMd(state.md.raw, {
+          labelId,
+          testName: doc?.firmaImpl || ''
+        });
+        if (res.removed) {
+          state.md.raw = res.content;
+          mdCasesRemoved++;
+        }
+      }
+      state.md.raw = removeAcFromMd(state.md.raw, acNum);
+      parseMd(state.md.raw, undefined, { markClean: false });
+      for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
+      state.md.dirty = true;
+      await guardarMdActualizado({ skipIntegrity: true, silentToast: true });
+    }
+
+    // 3) Eliminar todas las filas de los tests asociados en el .csv
+    let csvRemoved = 0;
+    if (pair?.csvHandle && linkedTests.length) {
+      let csvText = await (await pair.csvHandle.getFile()).text();
+      for (const t of linkedTests) {
+        const csvRes = removeTestFromCsvText(csvText, t.nodeFunc || t.name);
+        csvText = csvRes.content;
+        csvRemoved += csvRes.removedCount;
+      }
+      if (csvRemoved > 0 && await ensurePermission(pair.csvHandle, true)) {
+        const w = await pair.csvHandle.createWritable();
+        await w.write(csvText);
+        await w.close();
+      }
+    }
+
+    // 4) Eliminar las funciones de los tests asociados en sus archivos .py
+    let pyRemovedCount = 0;
+    for (const t of linkedTests) {
+      const pyRes = await removeTestFromPyFile(t);
+      if (pyRes?.removed) pyRemovedCount++;
+    }
+
+    // 5) Reanalizar CSV y mantener la vista en Criterios de Aceptación
+    if (pair) {
+      state.report.data = await analizarParCsv(pair);
+    }
+    for (const t of linkedTests) {
+      $('heat')?.deleteExpandedRow(t.name);
+    }
+    state.ui.testIdx = -1;
+
+    destroyAllCharts();
+    render();
+    refrescarListaTests(true, false, false);
+    showTab('detalle');
+    syncRunner(false);
+
+    if (listedNames.length) {
+      const detalles = [
+        mdCasesRemoved > 0 ? `.md (${mdCasesRemoved})` : '.md',
+        csvRemoved > 0 ? `.csv (${csvRemoved} filas)` : null,
+        pyRemovedCount > 0 ? `.py (${pyRemovedCount})` : null
+      ].filter(Boolean);
+      showToast(
+        `🗑️ Criterio AC${acNum} y ${listedNames.length} ${listedNames.length === 1 ? 'test eliminado' : 'tests eliminados'} (${detalles.join(', ')})`,
+        'ok'
+      );
+    } else {
+      showToast(`🗑️ Criterio AC${acNum} eliminado`, 'ok');
+    }
+  } catch (e) {
+    $('err').textContent = 'Error al eliminar criterio: ' + e.message;
+    showToast('Error al eliminar criterio: ' + e.message, 'err');
+  }
+}
+
+/** Elimina un campo [xxx] de un criterio de aceptación (y su caso de prueba asociado si existe). */
+async function eliminarSubcampoAcSeleccionado(fieldId) {
+  const m = String(fieldId || '').match(/^ac-item:(\d+):(\d+[a-z]?)$/i);
+  if (!m) return;
+  const acNum = Number(m[1]);
+  const token = m[2].toLowerCase();
+  const itemId = `ac${acNum}_${token}`;
+  const labelId = `AC${acNum}-${token}`;
+  const R = state.report.data;
+  const pair = state.pairs.map.get(state.pairs.activeKey);
+  if (!R && !state.md.raw) return;
+
+  flushWorkspaceMdSync();
+
+  const linkedTests = (R?.tests || []).filter(t => mdInfoDe(t)?.id === itemId);
+  const linkedDoc = state.md.docs?.[itemId] || null;
+  const listedNames = [...new Set([
+    ...linkedTests.map(t => t.name),
+    ...(linkedDoc ? [linkedDoc.firmaImpl || labelId] : [])
+  ])];
+
+  if (!confirmarEliminacionSubcampoAc(acNum, token, R)) return;
+
+  try {
+    // 1) Retirar el test asociado del registro protegido antes de escribir
+    for (const t of linkedTests) {
+      unregisterTestFromRegistry(t);
+    }
+    state.registry.tests.delete(itemId);
+
+    // 2) Eliminar caso asociado (si existe) y entrada [xxx] del .md y guardar a disco
+    if (state.md.raw) {
+      for (const t of linkedTests) {
+        const res = removeTestCaseFromMd(state.md.raw, {
+          labelId,
+          testName: t.nodeFunc || t.name
+        });
+        if (res.removed) state.md.raw = res.content;
+      }
+      if (linkedDoc) {
+        const res = removeTestCaseFromMd(state.md.raw, {
+          labelId,
+          testName: linkedDoc.firmaImpl || ''
+        });
+        if (res.removed) state.md.raw = res.content;
+      }
+      const idxRes = removeAcTestIndexFromMd(state.md.raw, { labelId, id: itemId });
+      if (idxRes.removed) state.md.raw = idxRes.content;
+
+      parseMd(state.md.raw, undefined, { markClean: false });
+      state.registry.acs.clear();
+      for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
+      state.md.dirty = true;
+      await guardarMdActualizado({ skipIntegrity: true, silentToast: true });
+    }
+
+    // 3) Eliminar filas del test asociado en el .csv
+    let csvRemoved = 0;
+    if (pair?.csvHandle && linkedTests.length) {
+      let csvText = await (await pair.csvHandle.getFile()).text();
+      for (const t of linkedTests) {
+        const csvRes = removeTestFromCsvText(csvText, t.nodeFunc || t.name);
+        csvText = csvRes.content;
+        csvRemoved += csvRes.removedCount;
+      }
+      if (csvRemoved > 0 && await ensurePermission(pair.csvHandle, true)) {
+        const w = await pair.csvHandle.createWritable();
+        await w.write(csvText);
+        await w.close();
+      }
+    }
+
+    // 4) Eliminar la función del test asociado en su archivo .py
+    let pyRemovedCount = 0;
+    for (const t of linkedTests) {
+      const pyRes = await removeTestFromPyFile(t);
+      if (pyRes?.removed) pyRemovedCount++;
+    }
+
+    // 5) Reanalizar CSV y mantener la vista en Historia de Usuario y Criterios
+    if (pair) {
+      state.report.data = await analizarParCsv(pair);
+    }
+    for (const t of linkedTests) {
+      $('heat')?.deleteExpandedRow(t.name);
+    }
+    state.ui.testIdx = -1;
+
+    destroyAllCharts();
+    render();
+    refrescarListaTests(true, false, false);
+    showTab('detalle');
+    syncRunner(false);
+
+    if (listedNames.length) {
+      const detalles = [
+        '.md',
+        csvRemoved > 0 ? `.csv (${csvRemoved} filas)` : null,
+        pyRemovedCount > 0 ? `.py (${pyRemovedCount})` : null
+      ].filter(Boolean);
+      showToast(
+        `🗑️ Campo [${token}] de AC${acNum} y caso asociado eliminados (${detalles.join(', ')})`,
+        'ok'
+      );
+    } else {
+      showToast(`🗑️ Campo [${token}] eliminado de AC${acNum}`, 'ok');
+    }
+  } catch (e) {
+    $('err').textContent = 'Error al eliminar campo: ' + e.message;
+    showToast('Error al eliminar campo: ' + e.message, 'err');
+  }
+}
+
+function buildEditorDeletionToast(confirmed, deletedTests, { csvRemoved = 0, pyRemovedCount = 0 } = {}) {
+  const detalles = [
+    '.md',
+    csvRemoved > 0 ? `.csv (${csvRemoved} filas)` : null,
+    pyRemovedCount > 0 ? `.py (${pyRemovedCount})` : null
+  ].filter(Boolean);
+
+  if (confirmed.length === 1) {
+    const it = confirmed[0];
+    if (it.kind === 'ac') {
+      return deletedTests.length
+        ? `🗑️ Criterio AC${it.acNum} y ${deletedTests.length} ${deletedTests.length === 1 ? 'test eliminado' : 'tests eliminados'} (${detalles.join(', ')})`
+        : `🗑️ Criterio AC${it.acNum} eliminado`;
+    }
+    if (it.kind === 'ac-item') {
+      return deletedTests.length
+        ? `🗑️ Campo [${it.token}] de AC${it.acNum} y caso asociado eliminados (${detalles.join(', ')})`
+        : `🗑️ Campo [${it.token}] eliminado de AC${it.acNum}`;
+    }
+    if (it.kind === 'test') {
+      return `🗑️ Test "${it.testName}" eliminado de: ${detalles.join(', ')}`;
+    }
+  }
+  return `🗑️ ${confirmed.length} elementos eliminados (${detalles.join(', ')})`;
+}
+
+/**
+ * Intercepta `Ctrl+S` en el editor `.md`: si se eliminaron elementos que disponen de
+ * botón de eliminación (AC, subcampo [xxx] o bloque de test), activa su evento de borrado.
+ */
+async function manejarEliminacionesDesdeEditorMd({ content, savedContent, mode = 'full' } = {}) {
+  const R = state.report.data;
+  const pair = state.pairs.map.get(state.pairs.activeKey);
+  if (!R && !savedContent) return { handled: false };
+
+  const canDeleteTests = Boolean(state.pairs.activeKey && isProjectRouteConnected());
+  const deletions = detectarEliminacionesEnMd(savedContent, content, {
+    canDeleteTests,
+    mode
+  });
+  if (!deletions.length) return { handled: false };
+
+  const confirmed = [];
+  const cancelled = [];
+
+  for (const item of deletions) {
+    let ok = false;
+    if (item.kind === 'ac') {
+      ok = confirmarEliminacionCriterio(item.acNum, R);
+    } else if (item.kind === 'ac-item') {
+      ok = confirmarEliminacionSubcampoAc(item.acNum, item.token, R);
+    } else if (item.kind === 'test') {
+      ok = confirmarEliminacionTest(item.test, pair, item.labelId);
+    }
+    if (ok) confirmed.push(item);
+    else cancelled.push(item);
+  }
+
+  let workingMd = content;
+  if (cancelled.length) {
+    workingMd = restaurarEliminacionesCanceladasEnMd(savedContent, workingMd, cancelled);
+  }
+
+  if (!confirmed.length) {
+    state.md.raw = workingMd;
+    parseMd(state.md.raw, undefined, { markClean: false });
+    state.registry.acs.clear();
+    for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
+    aplicarAlcanceMetricas();
+    return { handled: false, content: workingMd, restored: true };
+  }
+
+  const prevTestIdx = state.ui.testIdx;
+  const prevTestName = prevTestIdx >= 0 ? (R?.tests?.[prevTestIdx]?.name || '') : '';
+  const testsToDelete = new Map();
+  const docIdsToDelete = new Map();
+  const deletedAcNums = [];
+
+  for (const item of confirmed) {
+    if (item.kind === 'ac') {
+      deletedAcNums.push(item.acNum);
+      const linkedTests = (R?.tests || []).filter(t => acNumDeTest(t) === item.acNum);
+      for (const t of linkedTests) testsToDelete.set(t.name.toLowerCase(), t);
+      for (const [id, spec] of [...state.registry.tests.entries()]) {
+        if (spec.acNum === item.acNum || acNumDeDoc(id) === item.acNum) {
+          docIdsToDelete.set(id, {
+            labelId: spec.labelId || id.toUpperCase().replace('_', '-'),
+            testName: spec.testName || ''
+          });
+        }
+      }
+      for (const sub of (item.savedAc?.tests || [])) {
+        if (!docIdsToDelete.has(sub.id)) {
+          docIdsToDelete.set(sub.id, { labelId: sub.labelId, testName: '' });
+        }
+      }
+      unregisterAcFromRegistry(item.acNum);
+      for (const t of linkedTests) unregisterTestFromRegistry(t);
+    } else if (item.kind === 'ac-item') {
+      const itemId = item.id;
+      const linkedTests = (R?.tests || []).filter(t => mdInfoDe(t)?.id === itemId);
+      for (const t of linkedTests) testsToDelete.set(t.name.toLowerCase(), t);
+      const regSpec = state.registry.tests.get(itemId);
+      docIdsToDelete.set(itemId, { labelId: item.labelId, testName: regSpec?.testName || '' });
+      for (const t of linkedTests) unregisterTestFromRegistry(t);
+      state.registry.tests.delete(itemId);
+    } else if (item.kind === 'test') {
+      const t = item.test;
+      if (t) {
+        testsToDelete.set(t.name.toLowerCase(), t);
+        unregisterTestFromRegistry(t);
+      }
+      if (item.id) {
+        docIdsToDelete.set(item.id, { labelId: item.labelId, testName: t?.nodeFunc || t?.name || '' });
+        state.registry.tests.delete(item.id);
+      }
+    }
+  }
+
+  try {
+    for (const t of testsToDelete.values()) {
+      const info = mdInfoDe(t);
+      const res = removeTestCaseFromMd(workingMd, {
+        labelId: info?.labelId || '',
+        testName: t.nodeFunc || t.name
+      });
+      if (res.removed) workingMd = res.content;
+    }
+    for (const { labelId, testName } of docIdsToDelete.values()) {
+      const res = removeTestCaseFromMd(workingMd, { labelId, testName });
+      if (res.removed) workingMd = res.content;
+      const idxRes = removeAcTestIndexFromMd(workingMd, { labelId });
+      if (idxRes.removed) workingMd = idxRes.content;
+    }
+    if (deletedAcNums.length) {
+      workingMd = limpiarSubitemsHuerfanosEnMd(savedContent, workingMd, deletedAcNums);
+      for (const acNum of deletedAcNums) {
+        workingMd = removeAcFromMd(workingMd, acNum);
+      }
+    }
+
+    const check = asegurarIntegridadMd(workingMd, state.registry);
+    workingMd = check.content;
+    state.md.raw = workingMd;
+    parseMd(state.md.raw, undefined, { markClean: false });
+    state.registry.usStory = state.md.usStory;
+    state.registry.storyFields = { ...state.md.storyFields };
+    state.registry.acs.clear();
+    for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
+    state.md.dirty = true;
+    await guardarMdActualizado({ skipIntegrity: true, silentToast: true });
+
+    const deletedTestsList = [...testsToDelete.values()];
+    let csvRemoved = 0;
+    if (pair?.csvHandle && deletedTestsList.length) {
+      let csvText = await (await pair.csvHandle.getFile()).text();
+      for (const t of deletedTestsList) {
+        const csvRes = removeTestFromCsvText(csvText, t.nodeFunc || t.name);
+        csvText = csvRes.content;
+        csvRemoved += csvRes.removedCount;
+      }
+      if (csvRemoved > 0 && await ensurePermission(pair.csvHandle, true)) {
+        const w = await pair.csvHandle.createWritable();
+        await w.write(csvText);
+        await w.close();
+      }
+    }
+
+    let pyRemovedCount = 0;
+    for (const t of deletedTestsList) {
+      const pyRes = await removeTestFromPyFile(t);
+      if (pyRes?.removed) pyRemovedCount++;
+    }
+
+    if (pair) {
+      state.report.data = await analizarParCsv(pair);
+    }
+    for (const t of deletedTestsList) {
+      $('heat')?.deleteExpandedRow(t.name);
+    }
+
+    const nextTests = state.report.data?.tests || [];
+    if (prevTestIdx === -1 || !nextTests.length) {
+      state.ui.testIdx = -1;
+    } else {
+      const sameIdx = prevTestName ? nextTests.findIndex(t => t.name === prevTestName) : -1;
+      if (sameIdx >= 0) state.ui.testIdx = sameIdx;
+      else if (state.ui.testIdx >= nextTests.length) state.ui.testIdx = nextTests.length - 1;
+    }
+
+    destroyAllCharts();
+    render();
+    refrescarListaTests(true, false, false);
+    showTab('detalle');
+    syncRunner(false);
+
+    showToast(
+      buildEditorDeletionToast(confirmed, deletedTestsList, { csvRemoved, pyRemovedCount }),
+      'ok'
+    );
+    return { handled: true, result: { ok: true, deletedFromEditor: true } };
+  } catch (e) {
+    $('err').textContent = 'Error al eliminar desde el editor: ' + e.message;
+    showToast('Error al eliminar: ' + e.message, 'err');
+    return { handled: true, result: { ok: false, error: e.message } };
+  }
+}
+
+/**
+ * Intercepta `Ctrl+S` en el editor `.py`: si se eliminó la definición de un test
+ * protegible y eliminable, activa su confirmación y eliminación completa (.md, .csv, .py).
+ */
+async function manejarEliminacionesDesdeEditorPy({ content, savedContent, path, mode = 'full' } = {}) {
+  const R = state.report.data;
+  const pair = state.pairs.map.get(state.pairs.activeKey);
+  const canDeleteTests = Boolean(R && pair && state.pairs.activeKey && isProjectRouteConnected());
+  if (!canDeleteTests) return { handled: false };
+
+  const deletions = detectarEliminacionesEnPy(savedContent, content, path, {
+    canDeleteTests,
+    mode
+  });
+  if (!deletions.length) return { handled: false };
+
+  const confirmed = [];
+  const cancelled = [];
+
+  for (const item of deletions) {
+    if (confirmarEliminacionTest(item.test, pair, item.labelId)) confirmed.push(item);
+    else cancelled.push(item);
+  }
+
+  let workingPy = content;
+  if (cancelled.length) {
+    workingPy = restaurarEliminacionesCanceladasEnPy(savedContent, workingPy, cancelled);
+  }
+
+  if (!confirmed.length) {
+    return { handled: false, content: workingPy, restored: true };
+  }
+
+  const prevTestIdx = state.ui.testIdx;
+  const prevTestName = prevTestIdx >= 0 ? (R?.tests?.[prevTestIdx]?.name || '') : '';
+  const deletedTests = confirmed.map(i => i.test).filter(Boolean);
+
+  try {
+    for (const t of deletedTests) {
+      unregisterTestFromRegistry(t);
+    }
+
+    let mdRemoved = 0;
+    if (state.md.raw) {
+      let nextMd = state.md.raw;
+      for (const t of deletedTests) {
+        const info = mdInfoDe(t);
+        const mdRes = removeTestCaseFromMd(nextMd, {
+          labelId: info?.labelId || '',
+          testName: t.nodeFunc || t.name
+        });
+        if (mdRes.removed) {
+          nextMd = mdRes.content;
+          mdRemoved++;
+        }
+      }
+      if (mdRemoved > 0) {
+        state.md.raw = nextMd;
+        parseMd(state.md.raw, undefined, { markClean: false });
+        state.registry.acs.clear();
+        for (const ac of state.md.acs) state.registry.acs.set(ac.num, ac);
+        state.md.dirty = true;
+        await guardarMdActualizado({ skipIntegrity: true, silentToast: true });
+      }
+    }
+
+    let csvRemoved = 0;
+    if (pair.csvHandle) {
+      let csvText = await (await pair.csvHandle.getFile()).text();
+      for (const t of deletedTests) {
+        const csvRes = removeTestFromCsvText(csvText, t.nodeFunc || t.name);
+        csvText = csvRes.content;
+        csvRemoved += csvRes.removedCount;
+      }
+      if (csvRemoved > 0 && await ensurePermission(pair.csvHandle, true)) {
+        const w = await pair.csvHandle.createWritable();
+        await w.write(csvText);
+        await w.close();
+      }
+    }
+
+    const pyCheck = asegurarIntegridadPy(workingPy, path);
+    workingPy = pyCheck.content;
+    const pyWriteRes = await writePyContentToDisk(path, workingPy);
+    if (!pyWriteRes?.ok) {
+      throw new Error(pyWriteRes?.error || `No se pudo guardar ${path}`);
+    }
+
+    const newReport = await analizarParCsv(pair);
+    state.report.data = newReport;
+    for (const t of deletedTests) {
+      $('heat')?.deleteExpandedRow(t.name);
+    }
+
+    if (prevTestIdx === -1 || !newReport.tests.length) {
+      state.ui.testIdx = -1;
+    } else {
+      const sameIdx = prevTestName ? newReport.tests.findIndex(t => t.name === prevTestName) : -1;
+      if (sameIdx >= 0) state.ui.testIdx = sameIdx;
+      else if (state.ui.testIdx >= newReport.tests.length) state.ui.testIdx = newReport.tests.length - 1;
+    }
+
+    destroyAllCharts();
+    render();
+    refrescarListaTests(true, false, false);
+    showTab('detalle');
+    syncRunner(false);
+
+    const detalles = [
+      mdRemoved > 0 ? '.md' : null,
+      csvRemoved > 0 ? `.csv (${csvRemoved} filas)` : null,
+      `.py (${path})`
+    ].filter(Boolean);
+    const nombreResumen = deletedTests.length === 1
+      ? `Test "${deletedTests[0].name}" eliminado`
+      : `${deletedTests.length} tests eliminados`;
+    showToast(`🗑️ ${nombreResumen} de: ${detalles.join(', ')}`, 'ok');
+    return { handled: true };
+  } catch (e) {
+    $('err').textContent = 'Error al eliminar test: ' + e.message;
+    showToast('Error al eliminar test: ' + e.message, 'err');
+    return { handled: true };
+  }
+}
+
 /* ══════════════════════════════════════════════════════════════════════
  * 4 · Cableado de los eventos de la página
  * ══════════════════════════════════════════════════════════════════════ */
 
+// En src/app.js — bindEvents() e initApp() completos
 function bindEvents() {
-  // Sincronización en vivo desde el editor .md hacia toda la página
-  const runMdLiveSync = () => {
-    sincronizarVistaDesdeMd();
-    syncRunner(false);
-  };
-  const scheduleMdLiveSync = () => {
-    clearTimeout(mdSyncTimer);
-    mdSyncTimer = setTimeout(() => {
-      mdSyncTimer = null;
-      runMdLiveSync();
-    }, 180);
-  };
-  const flushMdLiveSync = (force = false) => {
-    const hadPending = mdSyncTimer !== null;
-    clearTimeout(mdSyncTimer);
-    mdSyncTimer = null;
-    if (hadPending || force) runMdLiveSync();
-  };
-
-  // Barra de ruta del proyecto
-  const pathInput = $('projPathInput');
-  const btnSelect = $('btnRouteProj');
-  const btnToggleLock = $('btnToggleRouteLock');
-
-  // Evitar que el blur del input compita con el clic en Seleccionar o Establecer Ruta
-  btnSelect.addEventListener('mousedown', () => { skipNextBlur = true; });
-  btnToggleLock.addEventListener('mousedown', () => { skipNextBlur = true; });
-
-  pathInput.addEventListener('input', () => {
-    if (state.project.locked) return;
-    updateRoutesUI();
+  // Contenedores de pestañas (<qa-tabs>)
+  topTabsCtrl = createTabs('topTabs', {
+    theme: 'light',
+    stableSize: true
   });
-  pathInput.addEventListener('keydown', async e => {
-    if (state.project.locked) return;
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      skipNextBlur = true;
-      await aplicarRutaDesdeTexto(pathInput.value);
-      pathInput.blur();
-      skipNextBlur = false;
+  topTabsCtrl.addEventListener('tab-change', ({ detail }) => {
+    if (detail.value === 'admin') adminCtrl?.refresh();
+    if (detail.value === 'consola') runnerCtrl?.setOpen(true, { silent: true });
+  });
+  initDetailTabs();
+
+  // Feature: panel de administración (<qa-admin>)
+  adminCtrl = createAdmin('adminPanel', {
+    theme: 'light',
+    onConfigChange: () => {
+      if (state.pairs.activeKey) actualizarDatosSinReiniciar();
     }
   });
-  pathInput.addEventListener('blur', async () => {
-    if (skipNextBlur) {
-      skipNextBlur = false;
-      return;
+
+  // Feature: ruta del proyecto (<qa-project-route>)
+  projectRouteCtrl = createProjectRoute('projectRoute', {
+    theme: 'light',
+    flat: true,
+    showRefresh: true,
+    onConnect: detail => alConectarProyecto(detail),
+    onDisconnect: () => alDesconectarProyecto(),
+    onRefresh: () => actualizarDatosSinReiniciar(),
+    onStoryChange: detail => alCambiarHistoria(detail),
+    onStoryFileChange: detail => alCambiarArchivoHistoria(detail),
+    onStoryCreateRequest: async detail => {
+      flushWorkspaceMdSync();
+      const projectDirs = await projectRouteCtrl.listProjectDirs();
+      openCreateStoryDialog(
+        {
+          projectRootPath: detail?.fullPath || '',
+          canPickDir: Boolean(detail?.isServerHandle),
+          projectDirs,
+          onPickDir: curDir => projectRouteCtrl.pickProjectSubdirectory(curDir)
+        },
+        spec => crearNuevaHistoria(spec)
+      );
+    },
+    onStoryDeleteRequest: detail => eliminarHistoriaSeleccionada(detail),
+    onConfigChange: ({ config }) => {
+      if (config) setCFG(config);
     }
-    if (state.project.locked) return;
-    const val = cleanInputPath(pathInput.value);
-    if (val === lastAppliedPath || val === lastAttemptedInput) return;
-    await aplicarRutaDesdeTexto(val);
   });
 
-  btnSelect.addEventListener('click', () => {
-    skipNextBlur = false;
-    seleccionarRutaProyecto();
+  // Feature: consola de ejecución (<qa-runner>), pestaña propia ligada a la historia activa
+  runnerCtrl = createRunner('runnerConsole', {
+    theme: 'light',
+    describeStory: key => describirHistoriaParaRunner(key),
+    onRunSuccess: () => actualizarDatosSinReiniciar(),
+    onPhase: detail => syncRunnerTabIndicator(detail)
   });
-  btnToggleLock.addEventListener('click', () => {
-    skipNextBlur = false;
-    toggleBloqueoRuta();
-  });
+  syncRunnerTabIndicator(runnerCtrl?.getPhase());
 
-  $('pairSelect').addEventListener('change', e => cargarParActivo(e.target.value));
-  $('btnBannerClear').addEventListener('click', quitarRutasPorDefecto);
-  $('btnResumeDefaults').addEventListener('click', reanudarRutasPorDefecto);
+  // Feature: espacio de trabajo del test (<qa-workspace>: ficha + editor .md + editor .py)
+  initWorkspace({
+    onBeforeMdSave: payload => manejarEliminacionesDesdeEditorMd(payload),
+    onBeforePySave: payload => manejarEliminacionesDesdeEditorPy(payload),
+    onMdSync: () => {
+      sincronizarVistaDesdeMd();
+      syncRunner(false);
+    },
+    onMdSaved: res => {
+      if (res.source === 'editor') {
+        notificarMdGuardado(res);
+      }
+    },
+    onFieldSave: ({ fieldId, value, name }) => guardarDocCampoEnInforme(fieldId, value, { name }),
+    onFieldAdd: ({ parentId, value, name }) => anadirCriterioEnInforme({ parentId, name, description: value, value }),
+    onFieldDelete: ({ fieldId }) => (
+      String(fieldId || '').startsWith('ac-item:')
+        ? eliminarSubcampoAcSeleccionado(fieldId)
+        : eliminarCriterioSeleccionado(fieldId)
+    ),
+    onNoteSave: ({ value }) => guardarNotaEnInforme(value),
+    onObservationAdd: ({ priority, comment }) => guardarObservacionQa({ priority, comment }),
+    onObservationDelete: ({ index }) => {
+      const t = state.report.data?.tests?.[state.ui.testIdx];
+      const list = t ? observacionesQaDe(t) : [];
+      if (!list[index]) return false;
+      if (!confirm(`¿Eliminar la etiqueta y la observación QA?\n\n[${list[index].priority || 'Sin etiqueta'}] ${list[index].comment}`)) return false;
+      return guardarObservacionQa({ priority: '', comment: '' });
+    },
+    onSystemTagChange: ({ id, estado }) => guardarEtiquetaSistema({ id, estado }),
+    onMetricAdjustChange: ({ prev, next, estado }) => guardarAjusteSalud({ prev, next, estado })
+  });
 
   // Switch de referencia (Mediana / Promedio) — declarado en HTML
   refModeSwitch = createSegmentedSwitch('segRefMode', {
@@ -905,148 +1478,52 @@ function bindEvents() {
       recalcularPuntuaciones(state.report.data, nextMode);
       render();
       refrescarListaTests(true, true);
+      // La salud de las historias en la consola depende también de la referencia
+      syncRunner(false);
+      runnerCtrl?.refreshStories();
       if (state.ui.tab === 'detalle') drawGlobalCharts();
       showToast(`Puntuación recalculada respecto a: ${nextMode === 'promedio' ? 'Promedio' : 'Mediana'}`, 'ok');
     }
   });
 
-  // Switch flotante del panel izquierdo (Ficha / Editor .md) — declarado en HTML
-  docViewSwitch = createSegmentedSwitch('segDocViewMode', {
-    value: state.ui.docViewMode,
-    onChange: nextMode => {
-      flushMdLiveSync();
-      setDocViewMode(nextMode);
+  // Feature: alcance, formato y descarga de informes (<qa-report>)
+  createReport('reportExport', {
+    theme: 'light',
+    triggers: { pdf: 'btnPdf', md: 'btnMd' },
+    getContext: () => reportContext(),
+    getTestDoc: t => mdInfoDe(t)?.data || null,
+    getTestObservations: t => observacionesQaDe(t),
+    getTestSteps: (t, codeInfo) => pasosDeInforme(t, codeInfo),
+    chartSpecs: { metric: metricChartSpec, global: globalChartSpec },
+    collectCode: tests => collectTestsCode(tests),
+    onBeforeOpen: () => {
+      flushWorkspaceMdSync();
+    },
+    onError: msg => {
+      $('err').textContent = msg;
     }
   });
 
-  // Inicializar ambos componentes <qa-editor> (código .py y documentación .md)
-  initEditors({
-    onBeforeMdModeChange: () => flushMdLiveSync(),
-    onMdInput: () => scheduleMdLiveSync(),
-    onMdBlur: () => flushMdLiveSync(),
-    onMdSave: async () => {
-      flushMdLiveSync();
-      await guardarMdActualizado();
+  // Selector unificado de vista / test con navegación, alta y baja (<qa-selector>)
+  createSelector('testSelector', {
+    onChange: async ({ value }) => {
+      flushWorkspaceMdSync();
+      await seleccionarTest(value);
+    },
+    onAdd: () => {
+      if (!state.pairs.activeKey) return;
+      flushWorkspaceMdSync();
+      openAddTestDialog({ usHint: inferUsMarker() }, spec => anadirNuevoTest(spec));
+    },
+    onDelete: async () => {
+      flushWorkspaceMdSync();
+      await eliminarTestSeleccionado();
     }
   });
-
-  // Exportación: menú previo de selección y opción 1 a 1
-  const esperarDescarga = () => new Promise(resolve => setTimeout(resolve, 150));
-
-  const runExport = (format, btnId, idleLabel, builder, { defer = false } = {}) => {
-    const btn = $(btnId);
-    const fmtUpper = format.toUpperCase();
-
-    btn.addEventListener('click', () => {
-      if (!state.report.data) return;
-      flushMdLiveSync();
-
-      openExportDialog(format, ({ mode, indices, includeCharts, includeCode, separateReports }) => {
-        const R = state.report.data;
-        if (separateReports && !indices?.length) {
-          return showToast('Selecciona al menos un test para exportar.', 'warn');
-        }
-        const scopedAll = separateReports ? null : filtrarInformePorTests(R, indices, mode);
-        if (!separateReports && !scopedAll) {
-          return showToast('Selecciona al menos un test para exportar.', 'warn');
-        }
-
-        btn.disabled = true;
-        btn.textContent = separateReports
-          ? `Generando ${fmtUpper} (1/${indices.length})...`
-          : `Generando ${fmtUpper}...`;
-
-        const exec = async () => {
-          try {
-            if (separateReports) {
-              const selectedTests = indices.map(i => R.tests[i]).filter(Boolean);
-              const codeByTest = includeCode ? await collectTestsCode(selectedTests) : null;
-              for (let k = 0; k < indices.length; k++) {
-                btn.textContent = `Generando ${fmtUpper} (${k + 1}/${indices.length})...`;
-                const scoped = filtrarInformePorTests(R, [indices[k]], 'multi');
-                if (!scoped) continue;
-                await builder(scoped, { includeCharts, includeCode, codeByTest });
-                if (k < indices.length - 1) await esperarDescarga();
-              }
-              if (indices.length > 1) {
-                showToast(`✔ ${indices.length} informes ${fmtUpper} descargados por separado.`, 'ok');
-              }
-            } else {
-              const codeByTest = includeCode ? await collectTestsCode(scopedAll.tests) : null;
-              await builder(scopedAll, { includeCharts, includeCode, codeByTest });
-            }
-          } catch (x) {
-            $('err').textContent = `Error ${fmtUpper}: ${x.message}`;
-          } finally {
-            btn.disabled = false;
-            btn.textContent = idleLabel;
-          }
-        };
-
-        if (defer) setTimeout(exec, 30);
-        else exec();
-      });
-    });
-  };
-
-  runExport('pdf', 'btnPdf', 'Descargar informe PDF', buildPDF, { defer: true });
-  runExport('md', 'btnMd', 'Descargar informe MD', buildMarkdown);
-
-  // KPIs: copiar el hash del commit
-  $('kpis').addEventListener('click', e => {
-    const btn = e.target.closest('[data-action="copy-commit"]');
-    if (!btn) return;
-    const hash = btn.dataset.hash;
-    copiarAlPortapapeles(hash, `Commit ${String(hash).slice(0, 7)} copiado`);
-  });
-
-  // Botón actualizar datos sin reiniciar UI
-  $('btnRefreshData').addEventListener('click', () => actualizarDatosSinReiniciar());
-
-  // Navegación del selector de vista / test y alta/baja de tests
-  $('codeTestSel').addEventListener('change', async () => { flushMdLiveSync(); await seleccionarTest(); syncRunner(false); });
-  $('btnPrevTest').addEventListener('click', async () => { flushMdLiveSync(); await moverTest(-1); syncRunner(false); });
-  $('btnNextTest').addEventListener('click', async () => { flushMdLiveSync(); await moverTest(1); syncRunner(false); });
-  $('btnAddTest').addEventListener('click', () => {
-    if (!state.pairs.activeKey) return;
-    flushMdLiveSync();
-    openAddTestDialog({ usHint: inferUsMarker() }, spec => anadirNuevoTest(spec));
-  });
-  $('btnDeleteTest').addEventListener('click', async () => {
-    flushMdLiveSync();
-    await eliminarTestSeleccionado();
-  });
-
-  // Resize del panel dividido (CSS Grid)
-  const handle = $('splitHandle');
-  if (handle) {
-    let dragging = false;
-    handle.addEventListener('mousedown', () => {
-      dragging = true;
-      handle.classList.add('dragging');
-      document.body.style.cursor = 'col-resize';
-      document.body.style.userSelect = 'none';
-    });
-    window.addEventListener('mousemove', e => {
-      if (!dragging) return;
-      const wrap = $('splitWrap');
-      const rect = wrap.getBoundingClientRect();
-      const pct = Math.max(25, Math.min(72, ((e.clientX - rect.left) / rect.width) * 100));
-      wrap.style.gridTemplateColumns = `minmax(300px, ${pct.toFixed(1)}%) 8px minmax(320px, 1fr)`;
-    });
-    window.addEventListener('mouseup', () => {
-      if (!dragging) return;
-      dragging = false;
-      handle.classList.remove('dragging');
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-    });
-  }
 
   // Aviso al salir con cambios sin guardar
   window.addEventListener('beforeunload', e => {
-    const hasUnsavedCode = [...state.editor.files.values()].some(f => f.content !== f.savedContent);
-    if (hasUnsavedCode || state.md.dirty) {
+    if (hasUnsavedWorkspaceChanges()) {
       e.preventDefault();
       e.returnValue = '';
     }
@@ -1054,51 +1531,121 @@ function bindEvents() {
 }
 
 /* ══════════════════════════════════════════════════════════════════════
- * 5 · Contexto del componente runner
+ * 5 · Contexto de la feature runner
  * ══════════════════════════════════════════════════════════════════════ */
 
-/**
- * Datos que la aplicación entrega al componente runner.
- * Es la única vía por la que la consola conoce el estado de la app.
- */
-function runnerContext() {
-  const R = state.report.data;
-  const t = R?.tests?.[state.ui.testIdx] || null;
-  const pair = state.pairs.map.get(state.pairs.activeKey);
-  const presentIdx = t ? new Set(t.xs) : null;
-  const missingHashes = (t && R?.commits)
-    ? R.commits.filter((_, i) => !presentIdx.has(i)).map(c => c.hash)
-    : [];
-
-  const tests = R?.tests?.map(item => {
+/** Descriptores de cada test del informe que consumen los selectores de las features runner y report. */
+function describirTests(R = state.report.data) {
+  return R?.tests?.map(item => {
     const md = mdInfoDe(item);
     return {
       name: item.name,
-      scoreText: testScoreLabel(item, { withDenominator: true }),
-      estado: item.estado,
-      bg: rgb(CFG.COLOR[item.estado]),
-      icon: testStatusIcon(item),
-      failing: item.failing,
-      attention: testNeedsAttention(item),
+      score: {
+        value: (item.skipping || item.unexecuted || item.excluded) ? null : item.score,
+        label: testScoreLabel(item, { withDenominator: true }),
+        title: 'Salud del test en el último commit'
+      },
       searchExtra: `${md?.labelId || ''} ${md?.data?.titulo || ''}`.trim()
     };
   }) || [];
+}
 
+/**
+ * Datos de dominio de la historia activa que la aplicación entrega a la feature runner.
+ * No depende del test elegido en el selector de tests: la consola elige sus propios tests.
+ * Las rutas (`repo`, .csv, .py), la rama y los commits se sincronizan con la historia
+ * activa mediante la interacción `projectRoute:syncContext->runner` en `features/interactions.js`.
+ */
+function runnerContext() {
+  const R = state.report.data;
+  const pair = state.pairs.map.get(state.pairs.activeKey);
   return {
-    tab: state.ui.tab,
-    test: t ? { name: t.name, fixHash: t.fixCommit?.hash || null, missingHashes } : null,
-    tests,
+    storyKey: state.pairs.activeKey || '',
+    tests: describirTests(R).map(({ name, searchExtra }) => ({ name, searchExtra })),
     commits: R?.commits?.map(c => ({ hash: c.hash, fecha: c.fecha })) || [],
-    csvName: pair?.csvName || '',
-    usHint: inferUsMarker(t),
-    pairLabel: pair?.label || '',
-    repo: state.project.dirHandle?.isServerHandle ? state.project.fullPath : ''
+    usHint: inferUsMarker(),
+    health: saludGlobalDe(R),
+    pairLabel: pair?.label || ''
+  };
+}
+
+/** Salud global de un informe (0-100, sin tests omitidos), o null si no hay tests evaluables. */
+function saludGlobalDe(R) {
+  return R?.globalEvaluable ? R.global : null;
+}
+
+/**
+ * Tests, marcador y salud global de cualquier historia para la consola, que arma lotes de
+ * varias historias. La activa sale del informe cargado; las demás se leen de su .csv y .md
+ * sin activarlas.
+ */
+async function describirHistoriaParaRunner(key) {
+  if (key === state.pairs.activeKey && state.report.data) {
+    return {
+      tests: describirTests().map(t => t.name),
+      usHint: inferUsMarker(),
+      health: saludGlobalDe(state.report.data)
+    };
+  }
+  const pair = state.pairs.map.get(key);
+  // La aplicación aún no registró la historia: la consola volverá a preguntar más tarde
+  if (!pair) return null;
+  let rows = [];
+  let esquemaValido = false;
+  if (pair.csvHandle) {
+    const text = await (await pair.csvHandle.getFile()).text();
+    if (text.replace(/^\uFEFF/, '').trim()) {
+      const parsed = await parseCsvAsync(text);
+      rows = parsed.data || [];
+      const fields = (parsed.meta?.fields || []).map(f => f.trim().toLowerCase());
+      esquemaValido = CSV_FORMAT.matchesSchema(fields);
+    }
+  }
+  const mdText = pair.mdHandle ? await (await pair.mdHandle.getFile()).text() : '';
+  return {
+    ...resumirHistoriaSinActivar(rows, mdText, pair),
+    health: esquemaValido ? saludHistoriaSinActivar(rows, mdText, pair.mdName) : null
   };
 }
 
 /** Re-sincroniza la consola con el estado actual de la aplicación. */
 function syncRunner(resetPairDefaults = false) {
-  updateContext(runnerContext(), { resetPairDefaults });
+  runnerCtrl?.updateContext(runnerContext(), { resetPairDefaults });
+}
+
+/** Pasos documentados de un test con su estado (✓ ? ✕) frente al código, para el informe. */
+function pasosDeInforme(t, codeInfo) {
+  const doc = mdInfoDe(t)?.data || {};
+  const fields = ['setup', 'pasos', 'oraculo', 'teardown'].map(id => ({ id, value: doc[id] || '' }));
+  const code = codeInfo?.code || '';
+  const range = code ? locatePythonTest(code, [codeInfo.funcName]) : null;
+  const { byField } = verifyTestStepsInPython(fields, code, range);
+  return Object.fromEntries([...byField].map(([id, entries]) => [
+    id,
+    entries.map(e => ({ text: e.text, status: e.isStep ? e.status : '' }))
+  ]));
+}
+
+/** Datos de dominio que la aplicación entrega a la feature report al abrir el diálogo de descarga. */
+function reportContext() {
+  const R = state.report.data;
+  const actual = (state.ui.tab === 'detalle' && state.ui.testIdx >= 0) ? R?.tests?.[state.ui.testIdx] : null;
+  const report = R && {
+    ...R,
+    perCommit: R.commits.map((_, i) => ({ n: R.tests.filter(t => t.xs.includes(i)).length }))
+  };
+  return {
+    report,
+    tests: describirTests(report),
+    currentIndex: R.tests.indexOf(actual),
+    fileBase: state.pairs.activeKey || 'metricas',
+    story: {
+      title: state.md.usTitle,
+      text: state.md.usStory,
+      fields: state.md.storyFields,
+      acs: state.md.acs
+    }
+  };
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -1107,24 +1654,19 @@ function syncRunner(resetPairDefaults = false) {
 
 async function initApp() {
   bindEvents();
-  initDetalle();
-  onTabShow('resumen', () => syncRunner(false));
-  onTabShow('detalle', () => syncRunner(false));
 
   const cfgRes = await loadConfig();
   state.ui.refMode = CFG.REF_MODE;
   refModeSwitch?.setValue(state.ui.refMode, { silent: true });
 
-  await initRunner({
-    context: runnerContext(),
-    onRunSuccess: () => actualizarDatosSinReiniciar(),
-    onTabShow
-  });
+  await runnerCtrl?.ready();
+  syncRunner(false);
+  runnerCtrl?.checkServer();
+
   if (!cfgRes.ok) {
     $('err').textContent = 'No se pudo cargar config.json (ejecuta la app desde un servidor local como http://localhost).';
   }
-  await hidratarRutasGuardadas();
-  updateRoutesUI();
+  await resolveProjectRoute();
 }
 
 initApp();

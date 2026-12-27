@@ -1,60 +1,23 @@
-// components/chart/chart.js — COMPONENTE NIVEL 1: gráficos (<qa-chart>).
-//
-// Hereda directamente <qa-switch> y <qa-button> (Nivel 0) y consume ../common.js.
-// Por defecto (theme="default" u omitido) usa ./chart.css (placeholder).
-// Con cualquier otro theme (ej. "light", "dark") carga components/themes.css
-// y propaga el tema a sus componentes hijos.
+// components/chart/chart.js — COMPONENTE NIVEL 1: gráfico Chart.js interactivo y editable (<qa-chart>).
+// Hereda <qa-switch>, <qa-button>, <qa-badge> y <qa-score> (Nivel 0).
 
 import {
   escapeHtml,
+  clamp,
+  fmt,
   createStyleManager,
-  resolveHostElement,
+  setupFactory,
   getThemeAttr,
-  setThemeAttr,
-  applyStyleAttr,
-  syncStyleAttrs,
-  applyColorMap
+  setThemeAttr
 } from '../common.js';
 import { createSegmentedSwitch } from '../switch/switch.js';
 import { renderButton } from '../button/button.js';
+import '../badge/badge.js';
+import '../score/score.js';
 
 const TAG_NAME = 'qa-chart';
 const CSS_URL = new URL('./chart.css', import.meta.url).href;
-
-const STYLE_ATTR_MAP = {
-  bg: '--ch-bg',
-  color: '--ch-color',
-  muted: '--ch-muted',
-  'border-color': '--ch-border',
-  accent: '--ch-accent',
-  'accent-hover': '--ch-accent-hover',
-  'chart-bg': '--ch-chart-bg',
-  'panel-bg': '--ch-panel-bg',
-  'custom-bg': '--ch-custom-bg',
-  'custom-border': '--ch-custom-border',
-  'custom-color': '--ch-custom-color',
-  radius: '--ch-radius',
-  height: '--ch-height'
-};
-
-const COLOR_PROP_MAP = {
-  bg: '--ch-bg',
-  color: '--ch-color',
-  muted: '--ch-muted',
-  border: '--ch-border',
-  borderColor: '--ch-border',
-  accent: '--ch-accent',
-  accentHover: '--ch-accent-hover',
-  chartBg: '--ch-chart-bg',
-  panelBg: '--ch-panel-bg',
-  inputBg: '--ch-input-bg',
-  inputBorder: '--ch-input-border',
-  customBg: '--ch-custom-bg',
-  customBorder: '--ch-custom-border',
-  customColor: '--ch-custom-color',
-  radius: '--ch-radius',
-  height: '--ch-height'
-};
+const controllers = new WeakMap();
 
 /* ══════════════════════════════════════════════════════════════════════
  * 1 · Paleta y geometría de bandas
@@ -139,11 +102,13 @@ const lastFailPlugin = {
   id: 'lastFail',
   afterDatasetsDraw(ch, _, o) {
     if (o?.x == null) return;
+    const area = ch.chartArea;
     const px = ch.scales.x.getPixelForValue(o.x), y = ch.scales.y, c = ch.ctx;
+    if (!area || !Number.isFinite(px) || px < area.left || px > area.right) return;
     c.save();
     c.beginPath();
-    c.moveTo(px, y.top);
-    c.lineTo(px, y.bottom);
+    c.moveTo(px, area.top);
+    c.lineTo(px, area.bottom);
     c.lineWidth = 1.5;
     c.strokeStyle = o.color || '#dc2626';
     c.setLineDash([5, 4]);
@@ -201,6 +166,8 @@ const metricBandsPlugin = {
 };
 
 const dragStates = new WeakMap();
+const rawDragLinesOpts = new WeakMap();
+const rawPanZoomOpts = new WeakMap();
 const DRAG_HIT_PX = 7;
 
 function snapDragValue(val, yMin, yMax, step) {
@@ -237,7 +204,7 @@ function fillRoundedRect(ctx, x, y, w, h, r) {
 const dragLinesPlugin = {
   id: 'dragLines',
   afterInit(chart) {
-    const opts = chart.options?.plugins?.dragLines;
+    const opts = rawDragLinesOpts.get(chart.canvas);
     if (!opts?.items?.length) return;
 
     const canvas = chart.canvas;
@@ -298,9 +265,11 @@ const dragLinesPlugin = {
       return v;
     };
 
+    const getYCfg = () => chart.config?.options?.scales?.y || chart.options?.scales?.y;
+
     const lockYScale = () => {
       const yScale = chart.scales?.y;
-      const yCfg = chart.options?.scales?.y;
+      const yCfg = getYCfg();
       if (!yScale || !yCfg || st.lockedY) return;
       st.lockedY = { min: yCfg.min, max: yCfg.max, beginAtZero: yCfg.beginAtZero };
       yCfg.min = yScale.min;
@@ -309,7 +278,7 @@ const dragLinesPlugin = {
     };
 
     const restoreYScale = () => {
-      const yCfg = chart.options?.scales?.y;
+      const yCfg = getYCfg();
       if (!yCfg || !st.lockedY) return;
       yCfg.min = st.lockedY.min;
       yCfg.max = st.lockedY.max;
@@ -317,12 +286,20 @@ const dragLinesPlugin = {
       st.lockedY = null;
     };
 
+    const fillDatasetValue = (ds, val) => {
+      const len = chart.data?.labels?.length || ds.data?.length || 0;
+      const usesXY = Array.isArray(ds.data) && ds.data.some(pt => pt != null && typeof pt === 'object');
+      ds.data = usesXY
+        ? Array.from({ length: len }, (_, i) => ({ x: i, y: val }))
+        : Array(len).fill(val);
+    };
+
     const applyLivePreview = (key, val) => {
       st.values[key] = val;
       const it = st.items.find(x => x.key === key);
       if (it?.datasetIndex != null) {
         const ds = chart.data?.datasets?.[it.datasetIndex];
-        if (ds) ds.data = Array(chart.data.labels.length).fill(val);
+        if (ds) fillDatasetValue(ds, val);
       }
       if (typeof opts.computeBands === 'function' && chart.options?.plugins?.metricBands) {
         chart.options.plugins.metricBands.bands = opts.computeBands({ ...st.values });
@@ -335,7 +312,7 @@ const dragLinesPlugin = {
       for (const it of st.items) {
         if (it.datasetIndex != null) {
           const ds = chart.data?.datasets?.[it.datasetIndex];
-          if (ds) ds.data = Array(chart.data.labels.length).fill(st.origValues[it.key]);
+          if (ds) fillDatasetValue(ds, st.origValues[it.key]);
         }
       }
       if (chart.options?.plugins?.metricBands) {
@@ -346,14 +323,26 @@ const dragLinesPlugin = {
     };
 
     const setIdleCursor = () => {
+      if (chart.$isPanning) {
+        canvas.style.cursor = 'grabbing';
+        return;
+      }
       canvas.style.cursor = st.hoveredKey
         ? 'ns-resize'
-        : (chart.$onPointClick ? 'pointer' : '');
+        : (chart.$canPan ? 'grab' : (chart.$onPointClick ? 'pointer' : ''));
     };
 
     const onPointerDown = e => {
       if (e.button !== 0 || st.busy) return;
       const { x, y } = getPos(e);
+      const prevDown = chart.$lastPointerDown;
+      if (
+        prevDown &&
+        (performance.now() - prevDown.t) <= PAN_DBLCLICK_MS &&
+        Math.hypot(x - prevDown.x, y - prevDown.y) <= PAN_DBLCLICK_PX
+      ) {
+        return;
+      }
       const hit = hitTest(x, y);
       if (!hit) return;
 
@@ -363,6 +352,8 @@ const dragLinesPlugin = {
       st.pointerId = e.pointerId;
       st.startY = y;
       st.moved = false;
+      chart.$isDraggingLine = true;
+      chart.$isHoveringDragLine = true;
       chart.$suppressPointClick = true;
 
       lockYScale();
@@ -392,11 +383,12 @@ const dragLinesPlugin = {
         return;
       }
 
-      if (st.busy) return;
+      if (st.busy || chart.$isPanning) return;
       const hit = hitTest(x, y);
       const nextHover = hit ? hit.key : null;
       if (nextHover !== st.hoveredKey) {
         st.hoveredKey = nextHover;
+        chart.$isHoveringDragLine = Boolean(nextHover);
         setIdleCursor();
         chart.draw();
       }
@@ -413,6 +405,7 @@ const dragLinesPlugin = {
       st.draggingKey = null;
       st.pointerId = null;
       st.moved = false;
+      chart.$isDraggingLine = false;
       if (pid != null) {
         try { canvas.releasePointerCapture?.(pid); } catch (_) {}
       }
@@ -455,6 +448,7 @@ const dragLinesPlugin = {
       if (st.draggingKey) return;
       if (st.hoveredKey) {
         st.hoveredKey = null;
+        chart.$isHoveringDragLine = false;
         setIdleCursor();
         chart.draw();
       }
@@ -479,7 +473,7 @@ const dragLinesPlugin = {
 
   afterDatasetsDraw(chart) {
     const st = dragStates.get(chart);
-    const opts = chart.options?.plugins?.dragLines;
+    const opts = rawDragLinesOpts.get(chart.canvas);
     if (!st || !opts?.items?.length) return;
 
     const area = chart.chartArea;
@@ -564,6 +558,496 @@ const dragLinesPlugin = {
     c.removeEventListener('pointerleave', h.onPointerLeave);
     window.removeEventListener('keydown', h.onKeyDown);
     dragStates.delete(chart);
+    rawDragLinesOpts.delete(c);
+  }
+};
+
+const panZoomStates = new WeakMap();
+const PAN_DRAG_THRESHOLD_PX = 3;
+const PAN_DBLCLICK_MS = 350;
+const PAN_DBLCLICK_PX = 14;
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 20;
+const ZOOM_EPS = 0.005;
+
+function formatAxisCoord(scale, val, fmtFn, indexLabels = null) {
+  if (!scale || !Number.isFinite(val)) return '-';
+  if (scale.type === 'category' || Array.isArray(indexLabels)) {
+    const labels = Array.isArray(indexLabels) ? indexLabels : (scale.getLabels?.() || []);
+    if (labels.length) {
+      const idx = Math.round(val);
+      if (idx >= 0 && idx < labels.length) {
+        const raw = String(labels[idx] ?? idx);
+        return raw.length > 14 ? raw.slice(0, 13) + '…' : raw;
+      }
+    }
+    if (scale.type === 'category') return '-';
+  }
+  return fmtDragVal(val, fmtFn);
+}
+
+function formatAxisOffset(axisBase, pan, fmtFn) {
+  if (!axisBase?.canNav) return '0';
+  const eps = Math.max(1e-9, axisBase.span * 1e-4);
+  if (Math.abs(pan) <= eps) return '0';
+  const sign = pan > 0 ? '+' : '-';
+  if (axisBase.type === 'category' || axisBase.isIndexAxis) {
+    const abs = Math.abs(pan);
+    const num = Math.abs(abs - Math.round(abs)) < 0.05
+      ? String(Math.round(abs))
+      : abs.toFixed(1);
+    return `${sign}${num}`;
+  }
+  return `${sign}${fmtDragVal(Math.abs(pan), fmtFn)}`;
+}
+
+const panZoomPlugin = {
+  id: 'panZoom',
+  afterInit(chart) {
+    const opts = rawPanZoomOpts.get(chart.canvas);
+    if (!opts) return;
+
+    const getScaleCfg = axisKey =>
+      chart.config?.options?.scales?.[axisKey] || chart.options?.scales?.[axisKey];
+
+    const canvas = chart.canvas;
+    const st = {
+      baseCaptured: false,
+      base: { x: null, y: null },
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      panning: false,
+      moved: false,
+      pointerId: null,
+      startX: 0,
+      startY: 0,
+      startPanX: 0,
+      startPanY: 0,
+      startSpanX: 0,
+      startSpanY: 0,
+      startAreaW: 1,
+      startAreaH: 1,
+      startXDir: 1,
+      startYDir: -1,
+      hover: null,
+      handlers: null
+    };
+
+    const getPos = e => {
+      const rect = canvas.getBoundingClientRect();
+      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    };
+
+    const inArea = (x, y) => {
+      const area = chart.chartArea;
+      return Boolean(area && x >= area.left && x <= area.right && y >= area.top && y <= area.bottom);
+    };
+
+    const readAxisBase = (scale, cfg, isIndexAxis = false) => {
+      if (!scale || !cfg) return null;
+      const isCat = scale.type === 'category';
+      const labels = isCat ? (scale.getLabels?.() || []) : null;
+      let min = isCat ? 0 : scale.min;
+      let max = isCat ? Math.max(0, labels.length - 1) : scale.max;
+      if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
+      if (!isCat && max <= min) {
+        min -= 0.5;
+        max += 0.5;
+      }
+      const span = max - min;
+      return {
+        type: scale.type,
+        isIndexAxis,
+        min,
+        max,
+        center: (min + max) / 2,
+        span,
+        canNav: span > 0,
+        origCfg: { min: cfg.min, max: cfg.max, beginAtZero: cfg.beginAtZero }
+      };
+    };
+
+    const ensureBase = () => {
+      if (st.baseCaptured) return true;
+      const area = chart.chartArea;
+      if (!area || area.right - area.left <= 0 || area.bottom - area.top <= 0) return false;
+      const bx = readAxisBase(chart.scales?.x, getScaleCfg('x'), Array.isArray(opts.xLabels));
+      const by = readAxisBase(chart.scales?.y, getScaleCfg('y'), false);
+      if (!bx && !by) return false;
+      st.base.x = bx;
+      st.base.y = by;
+      st.baseCaptured = true;
+      chart.$canPan = Boolean(bx?.canNav || by?.canNav);
+      if (!chart.$isDraggingLine && !chart.$isHoveringDragLine) {
+        canvas.style.cursor = chart.$canPan ? 'grab' : (chart.$onPointClick ? 'pointer' : '');
+      }
+      return true;
+    };
+
+    const getAxisDir = (axisKey, axisBase) => {
+      const scale = chart.scales?.[axisKey];
+      if (!scale || !axisBase?.canNav) return axisKey === 'y' ? -1 : 1;
+      const pMin = scale.getPixelForValue(axisBase.min);
+      const pMax = scale.getPixelForValue(axisBase.max);
+      if (!Number.isFinite(pMin) || !Number.isFinite(pMax) || pMin === pMax) {
+        return axisKey === 'y' ? -1 : 1;
+      }
+      return pMax > pMin ? 1 : -1;
+    };
+
+    const clampPanForAxis = (axisBase, zoom, pan) => {
+      if (!axisBase?.canNav) return 0;
+      if (axisBase.type === 'category') {
+        const curSpan = axisBase.span / zoom;
+        const maxPan = Math.max(0, (axisBase.span - curSpan) / 2);
+        return clamp(pan, -maxPan, maxPan);
+      }
+      const limit = axisBase.span * 50;
+      return clamp(pan, -limit, limit);
+    };
+
+    const applyAxisBounds = (axisKey, axisBase, pan) => {
+      const cfg = getScaleCfg(axisKey);
+      if (!cfg || !axisBase?.canNav) return;
+      const eps = Math.max(1e-9, axisBase.span * 1e-4);
+      const isDefault = Math.abs(st.zoom - 1) <= ZOOM_EPS && Math.abs(pan) <= eps;
+
+      if (isDefault) {
+        cfg.min = axisBase.origCfg.min;
+        cfg.max = axisBase.origCfg.max;
+        cfg.beginAtZero = axisBase.origCfg.beginAtZero;
+        return;
+      }
+
+      const curSpan = axisBase.span / st.zoom;
+      const center = axisBase.center + pan;
+      let nextMin = center - curSpan / 2;
+      let nextMax = center + curSpan / 2;
+
+      if (axisBase.type === 'category') {
+        const visSpan = Math.max(1, Math.min(axisBase.span, Math.round(curSpan)));
+        nextMin = clamp(Math.round(center - visSpan / 2), axisBase.min, Math.max(axisBase.min, axisBase.max - visSpan));
+        nextMax = Math.min(axisBase.max, nextMin + visSpan);
+      }
+
+      cfg.min = nextMin;
+      cfg.max = nextMax;
+      cfg.beginAtZero = false;
+    };
+
+    const getViewInfo = () => {
+      const bx = st.base.x;
+      const by = st.base.y;
+      const epsX = bx?.canNav ? Math.max(1e-9, bx.span * 1e-4) : 1;
+      const epsY = by?.canNav ? Math.max(1e-9, by.span * 1e-4) : 1;
+      const isZoomed = Math.abs(st.zoom - 1) > ZOOM_EPS;
+      const isPanned = Boolean(
+        (bx?.canNav && Math.abs(st.panX) > epsX) ||
+        (by?.canNav && Math.abs(st.panY) > epsY)
+      );
+      const canZoom = Boolean(bx?.canNav || by?.canNav);
+      return {
+        zoom: st.zoom,
+        zoomPct: Math.round(st.zoom * 100),
+        isZoomed,
+        isPanned,
+        canZoom,
+        canZoomIn: canZoom && st.zoom < MAX_ZOOM - ZOOM_EPS,
+        canZoomOut: canZoom && st.zoom > MIN_ZOOM + ZOOM_EPS,
+        panXText: formatAxisOffset(bx, st.panX, opts.formatValue),
+        panYText: formatAxisOffset(by, st.panY, opts.formatValue),
+        hover: st.hover,
+        isPanning: st.panning
+      };
+    };
+
+    const notify = () => opts.onChange?.(getViewInfo());
+
+    const applyViewport = () => {
+      if (!ensureBase()) return;
+      applyAxisBounds('x', st.base.x, st.panX);
+      applyAxisBounds('y', st.base.y, st.panY);
+      if (chart.ctx) chart.update('none');
+      notify();
+    };
+
+    const setCursor = () => {
+      if (chart.$isDraggingLine || chart.$isHoveringDragLine) {
+        canvas.style.cursor = 'ns-resize';
+      } else if (st.panning) {
+        canvas.style.cursor = 'grabbing';
+      } else {
+        canvas.style.cursor = chart.$canPan ? 'grab' : (chart.$onPointClick ? 'pointer' : '');
+      }
+    };
+
+    const zoomAt = (targetZoom, px = null, py = null) => {
+      if (!ensureBase()) return;
+      const bx = st.base.x;
+      const by = st.base.y;
+      if (!bx?.canNav && !by?.canNav) return;
+
+      let nextZoom = clamp(targetZoom, MIN_ZOOM, MAX_ZOOM);
+      if (Math.abs(nextZoom - 1) < 0.015) nextZoom = 1;
+      if (Math.abs(nextZoom - st.zoom) <= 1e-6) return;
+
+      const oldZoom = st.zoom;
+      const area = chart.chartArea;
+      const areaW = area ? Math.max(1, area.right - area.left) : 1;
+      const areaH = area ? Math.max(1, area.bottom - area.top) : 1;
+
+      if (bx?.canNav) {
+        const xDir = getAxisDir('x', bx);
+        const fx = (px != null && area)
+          ? clamp(xDir > 0 ? (px - area.left) / areaW : (area.right - px) / areaW, 0, 1)
+          : 0.5;
+        const curSpan = bx.span / oldZoom;
+        const curMin = (bx.center + st.panX) - curSpan / 2;
+        const uX = curMin + fx * curSpan;
+        const newSpan = bx.span / nextZoom;
+        const newCenter = (uX - fx * newSpan) + newSpan / 2;
+        st.panX = clampPanForAxis(bx, nextZoom, newCenter - bx.center);
+      }
+
+      if (by?.canNav) {
+        const yDir = getAxisDir('y', by);
+        const fy = (py != null && area)
+          ? clamp(yDir > 0 ? (py - area.top) / areaH : (area.bottom - py) / areaH, 0, 1)
+          : 0.5;
+        const curSpan = by.span / oldZoom;
+        const curMin = (by.center + st.panY) - curSpan / 2;
+        const uY = curMin + fy * curSpan;
+        const newSpan = by.span / nextZoom;
+        const newCenter = (uY - fy * newSpan) + newSpan / 2;
+        st.panY = clampPanForAxis(by, nextZoom, newCenter - by.center);
+      }
+
+      st.zoom = nextZoom;
+      applyViewport();
+    };
+
+    const zoomBy = factor => {
+      if (!ensureBase()) return;
+      zoomAt(st.zoom * factor);
+    };
+
+    const resetZoom = () => {
+      if (!ensureBase()) return;
+      st.zoom = 1;
+      st.panX = clampPanForAxis(st.base.x, 1, st.panX);
+      st.panY = clampPanForAxis(st.base.y, 1, st.panY);
+      applyViewport();
+    };
+
+    const resetPan = () => {
+      if (!ensureBase()) return;
+      st.panX = 0;
+      st.panY = 0;
+      applyViewport();
+    };
+
+    const onWheel = e => {
+      if (opts.isDisabled?.() || chart.$isDraggingLine) return;
+      const { x, y } = getPos(e);
+      if (!inArea(x, y)) return;
+      if (!ensureBase() || !chart.$canPan) return;
+
+      if (e.deltaY > 0 && st.zoom <= MIN_ZOOM + ZOOM_EPS && !e.ctrlKey) return;
+
+      e.preventDefault();
+      const normDelta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 120 : e.deltaY;
+      const clamped = clamp(normDelta, -180, 180);
+      const factor = Math.exp(-clamped * 0.0022);
+      zoomAt(st.zoom * factor, x, y);
+    };
+
+    const onWindowPanMove = e => {
+      if (!st.panning || (st.pointerId != null && e.pointerId !== st.pointerId)) return;
+      const { x, y } = getPos(e);
+      const dx = x - st.startX;
+      const dy = y - st.startY;
+      if (!st.moved && Math.hypot(dx, dy) >= PAN_DRAG_THRESHOLD_PX) {
+        st.moved = true;
+        chart.$suppressPointClick = true;
+        chart.setActiveElements?.([]);
+        chart.tooltip?.setActiveElements?.([], { x: 0, y: 0 });
+      }
+      if (!st.moved) return;
+
+      if (st.base.x?.canNav) {
+        const deltaX = -st.startXDir * (dx / st.startAreaW) * st.startSpanX;
+        st.panX = clampPanForAxis(st.base.x, st.zoom, st.startPanX + deltaX);
+      }
+      if (st.base.y?.canNav) {
+        const deltaY = -st.startYDir * (dy / st.startAreaH) * st.startSpanY;
+        st.panY = clampPanForAxis(st.base.y, st.zoom, st.startPanY + deltaY);
+      }
+      applyViewport();
+    };
+
+    const finishPan = commit => {
+      if (!st.panning) return;
+      const moved = st.moved;
+      const pid = st.pointerId;
+      st.panning = false;
+      st.moved = false;
+      st.pointerId = null;
+      chart.$isPanning = false;
+
+      window.removeEventListener('pointermove', onWindowPanMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+
+      if (pid != null) {
+        try { canvas.releasePointerCapture?.(pid); } catch (_) {}
+      }
+      if (!commit && moved) {
+        st.panX = st.startPanX;
+        st.panY = st.startPanY;
+        applyViewport();
+      } else {
+        notify();
+      }
+      setCursor();
+      if (moved) {
+        setTimeout(() => { chart.$suppressPointClick = false; }, 0);
+      }
+    };
+
+    const onPointerUp = e => {
+      if (st.pointerId != null && e?.pointerId != null && e.pointerId !== st.pointerId) return;
+      finishPan(true);
+    };
+    const onPointerCancel = e => {
+      if (st.pointerId != null && e?.pointerId != null && e.pointerId !== st.pointerId) return;
+      finishPan(true);
+    };
+
+    const onPointerDown = e => {
+      if (e.button !== 0 || e.isPrimary === false || opts.isDisabled?.()) return;
+      const { x, y } = getPos(e);
+      if (!inArea(x, y)) return;
+
+      const now = performance.now();
+      const prevDown = chart.$lastPointerDown;
+      const isDoubleDown = Boolean(
+        prevDown &&
+        (now - prevDown.t) <= PAN_DBLCLICK_MS &&
+        Math.hypot(x - prevDown.x, y - prevDown.y) <= PAN_DBLCLICK_PX
+      );
+      chart.$lastPointerDown = isDoubleDown ? null : { t: now, x, y };
+
+      if (chart.$isDraggingLine) return;
+      if (!ensureBase() || !chart.$canPan) return;
+
+      e.preventDefault();
+      const area = chart.chartArea;
+      st.panning = true;
+      st.moved = isDoubleDown;
+      st.pointerId = e.pointerId;
+      if (isDoubleDown) {
+        chart.$suppressPointClick = true;
+        chart.setActiveElements?.([]);
+        chart.tooltip?.setActiveElements?.([], { x: 0, y: 0 });
+      }
+      st.startX = x;
+      st.startY = y;
+      st.startPanX = st.panX;
+      st.startPanY = st.panY;
+      st.startSpanX = st.base.x?.canNav ? st.base.x.span / st.zoom : 0;
+      st.startSpanY = st.base.y?.canNav ? st.base.y.span / st.zoom : 0;
+      st.startAreaW = Math.max(1, area.right - area.left);
+      st.startAreaH = Math.max(1, area.bottom - area.top);
+      st.startXDir = getAxisDir('x', st.base.x);
+      st.startYDir = getAxisDir('y', st.base.y);
+      st.hover = null;
+      chart.$isPanning = true;
+
+      try { canvas.setPointerCapture?.(e.pointerId); } catch (_) {}
+      window.addEventListener('pointermove', onWindowPanMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerCancel);
+      setCursor();
+      notify();
+    };
+
+    const onPointerMove = e => {
+      if (st.panning || chart.$isDraggingLine || !ensureBase()) return;
+      const { x, y } = getPos(e);
+      if (inArea(x, y)) {
+        const xScale = chart.scales?.x;
+        const yScale = chart.scales?.y;
+        const xText = formatAxisCoord(xScale, xScale?.getValueForPixel(x), opts.formatValue, opts.xLabels);
+        const yText = formatAxisCoord(yScale, yScale?.getValueForPixel(y), opts.formatValue);
+        if (!st.hover || st.hover.xText !== xText || st.hover.yText !== yText) {
+          st.hover = { xText, yText };
+          notify();
+        }
+      } else if (st.hover) {
+        st.hover = null;
+        notify();
+      }
+    };
+
+    const onPointerLeave = () => {
+      if (st.panning) return;
+      if (st.hover) {
+        st.hover = null;
+        notify();
+      }
+    };
+    const onKeyDown = e => {
+      if (e.key === 'Escape' && st.panning) {
+        e.preventDefault();
+        finishPan(false);
+      }
+    };
+
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('pointerleave', onPointerLeave);
+    window.addEventListener('keydown', onKeyDown);
+
+    st.handlers = {
+      onWheel,
+      onPointerDown,
+      onPointerMove,
+      onWindowPanMove,
+      onPointerUp,
+      onPointerCancel,
+      onPointerLeave,
+      onKeyDown
+    };
+    st.ensureBase = ensureBase;
+    st.notify = notify;
+    chart.$panZoom = { zoomBy, resetZoom, resetPan, getViewInfo };
+    panZoomStates.set(chart, st);
+  },
+
+  afterLayout(chart) {
+    const st = panZoomStates.get(chart);
+    if (!st || st.baseCaptured) return;
+    if (st.ensureBase()) st.notify();
+  },
+
+  beforeDestroy(chart) {
+    const st = panZoomStates.get(chart);
+    if (!st?.handlers) return;
+    const c = chart.canvas;
+    const h = st.handlers;
+    c.removeEventListener('wheel', h.onWheel);
+    c.removeEventListener('pointerdown', h.onPointerDown);
+    c.removeEventListener('pointermove', h.onPointerMove);
+    c.removeEventListener('pointerleave', h.onPointerLeave);
+    window.removeEventListener('pointermove', h.onWindowPanMove);
+    window.removeEventListener('pointerup', h.onPointerUp);
+    window.removeEventListener('pointercancel', h.onPointerCancel);
+    window.removeEventListener('keydown', h.onKeyDown);
+    delete chart.$panZoom;
+    panZoomStates.delete(chart);
+    rawPanZoomOpts.delete(c);
   }
 };
 
@@ -614,13 +1098,18 @@ if (window.Chart?.register) {
  * 3 · Renderizadores Chart.js de bajo nivel (canvas puro)
  * ══════════════════════════════════════════════════════════════════════ */
 
-function mkChart(cv, cfg, size, onPointClick) {
-  if (!window.Chart || !cv) return null;
-  if (!size) window.Chart.getChart?.(cv)?.destroy();
-  const prevFontSize = Chart.defaults.font.size;
-  Chart.defaults.font.size = size ? 10 : 12;
+function mkChart(cv, cfg, size, onPointClick, rawOpts = {}) {
+  const ChartCtor = window.Chart;
+  if (!ChartCtor || !cv) return null;
+  if (!size) ChartCtor.getChart?.(cv)?.destroy();
+  if (!size && rawOpts.dragLines) rawDragLinesOpts.set(cv, rawOpts.dragLines);
+  else rawDragLinesOpts.delete(cv);
+  if (!size && rawOpts.panZoom) rawPanZoomOpts.set(cv, rawOpts.panZoom);
+  else rawPanZoomOpts.delete(cv);
+  const prevFontSize = ChartCtor.defaults.font.size;
+  ChartCtor.defaults.font.size = size ? 14 : 12;
   if (size) { cv.width = size.w; cv.height = size.h; }
-  cfg.plugins = [bgPlugin, metricBandsPlugin, lastFailPlugin, dragLinesPlugin];
+  cfg.plugins = [bgPlugin, metricBandsPlugin, lastFailPlugin, dragLinesPlugin, panZoomPlugin];
   cfg.options = {
     animation: false,
     responsive: !size,
@@ -630,12 +1119,12 @@ function mkChart(cv, cfg, size, onPointClick) {
   };
   let ch;
   try {
-    ch = new Chart(cv, cfg);
+    ch = new ChartCtor(cv, cfg);
   } finally {
-    if (size) Chart.defaults.font.size = prevFontSize;
+    if (size) ChartCtor.defaults.font.size = prevFontSize;
   }
   ch.$onPointClick = onPointClick || null;
-  if (!size && onPointClick) cv.style.cursor = 'pointer';
+  if (!size) cv.style.cursor = ch.$canPan ? 'grab' : (onPointClick ? 'pointer' : '');
   return ch;
 }
 
@@ -643,11 +1132,21 @@ function renderLineOnCanvas(canvas, cfg = {}) {
   const {
     labels = [], datasets = [], bands = [], actualY = null,
     actualLineColor, lastFailIndex = null, lastFailColor,
-    draggableLines = null,
+    draggableLines = null, panZoom = null,
     title = '', subtitle = '', legend = false,
     yMin = 0, yMax = null, xTicksLimit = 7, size = null, onPointClick = null,
     bgColor = '#ffffff', subtitleColor = '#4b5563', titleColor, tickColor, gridColor
   } = cfg;
+
+  const useLinearX = Boolean(!size && panZoom && labels.length > 0);
+  const mappedDatasets = useLinearX
+    ? datasets.map(ds => ({
+        ...ds,
+        data: Array.isArray(ds.data)
+          ? ds.data.map((v, i) => (v != null && typeof v === 'object' ? v : { x: i, y: v }))
+          : ds.data
+      }))
+    : datasets;
 
   const yScale = {
     beginAtZero: yMin === 0,
@@ -656,39 +1155,78 @@ function renderLineOnCanvas(canvas, cfg = {}) {
     ...(tickColor ? { ticks: { color: tickColor } } : {}),
     ...(gridColor ? { grid: { color: gridColor } } : {})
   };
-  const xScale = {
-    ticks: { maxTicksLimit: xTicksLimit, ...(tickColor ? { color: tickColor } : {}) },
-    ...(gridColor ? { grid: { color: gridColor } } : {})
-  };
+  const xScale = useLinearX
+    ? {
+        type: 'linear',
+        min: labels.length > 1 ? 0 : -0.5,
+        max: labels.length > 1 ? labels.length - 1 : 0.5,
+        ticks: {
+          maxTicksLimit: xTicksLimit,
+          precision: 0,
+          callback(val) {
+            if (!Number.isFinite(val)) return '';
+            const idx = Math.round(val);
+            if (Math.abs(val - idx) > 1e-6) return '';
+            return labels[idx] ?? '';
+          },
+          ...(tickColor ? { color: tickColor } : {})
+        },
+        ...(gridColor ? { grid: { color: gridColor } } : {})
+      }
+    : {
+        ticks: { maxTicksLimit: xTicksLimit, ...(tickColor ? { color: tickColor } : {}) },
+        ...(gridColor ? { grid: { color: gridColor } } : {})
+      };
+
+  const panZoomOpts = size || !panZoom
+    ? null
+    : (useLinearX ? { ...panZoom, xLabels: labels } : panZoom);
 
   return mkChart(canvas, {
     type: 'line',
-    data: { labels, datasets },
+    data: { labels, datasets: mappedDatasets },
     options: {
       plugins: {
         bg: { color: bgColor },
         legend: { display: legend, ...(tickColor ? { labels: { color: tickColor } } : {}) },
+        ...(useLinearX
+          ? {
+              tooltip: {
+                callbacks: {
+                  title(items) {
+                    const it = items?.[0];
+                    if (!it) return '';
+                    const idx = it.parsed?.x != null ? Math.round(it.parsed.x) : it.dataIndex;
+                    return labels[idx] ?? String(idx);
+                  }
+                }
+              }
+            }
+          : {}),
         metricBands: { bands, actualY, actualLineColor },
         lastFail: { x: lastFailIndex, color: lastFailColor },
-        dragLines: size ? null : draggableLines,
         title: { display: Boolean(title), text: title, ...(titleColor ? { color: titleColor } : {}) },
         subtitle: {
           display: Boolean(subtitle),
           text: subtitle,
           color: subtitleColor,
-          font: { size: size ? 8.5 : 10, weight: 'normal' },
+          font: { size: size ? 12 : 10, weight: 'normal' },
           padding: { bottom: 4 }
         }
       },
       scales: { y: yScale, x: xScale }
     }
-  }, size, onPointClick);
+  }, size, onPointClick, {
+    dragLines: size ? null : draggableLines,
+    panZoom: panZoomOpts
+  });
 }
 
 function renderBarOnCanvas(canvas, cfg = {}) {
   const {
     labels = [], values = [], colors = [], title = '',
     horizontal = false, min = 0, max = null, size = null, onPointClick = null,
+    panZoom = null,
     bgColor = '#ffffff', titleColor, tickColor, gridColor
   } = cfg;
 
@@ -722,7 +1260,9 @@ function renderBarOnCanvas(canvas, cfg = {}) {
       },
       scales: horizontal ? { x: valScale, y: catScale } : { y: valScale, x: catScale }
     }
-  }, size, onPointClick);
+  }, size, onPointClick, {
+    panZoom: size ? null : panZoom
+  });
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -737,31 +1277,13 @@ function fmtInputNum(v) {
   return String(Number(v.toPrecision(6)));
 }
 
-function parseListAttr(raw, numeric = false) {
-  const s = String(raw ?? '').trim();
-  if (!s) return [];
-  let arr;
-  if (s.startsWith('[')) {
-    try { arr = JSON.parse(s); } catch (_) { arr = []; }
-  } else {
-    arr = s.split('|').map(x => x.trim()).filter(Boolean);
-  }
-  if (!Array.isArray(arr)) return [];
-  return numeric ? arr.map(Number).filter(Number.isFinite) : arr;
-}
-
 /* ══════════════════════════════════════════════════════════════════════
  * 5 · Custom Element <qa-chart>
  * ══════════════════════════════════════════════════════════════════════ */
 
 export class QaChart extends HTMLElement {
   static get observedAttributes() {
-    return [
-      'type', 'mode', 'editable', 'title', 'subtitle', 'theme', 'disabled',
-      'chart-label', 'edit-label',
-      'labels', 'values', 'colors',
-      ...Object.keys(STYLE_ATTR_MAP)
-    ];
+    return ['type', 'mode', 'editable', 'title', 'subtitle', 'theme', 'disabled', 'height', 'chart-label', 'edit-label'];
   }
 
   constructor() {
@@ -770,7 +1292,7 @@ export class QaChart extends HTMLElement {
     this._type = 'line';
     this._mode = 'chart';
     this._title = '';
-    this._badge = null;
+    this._score = null;
     this._customBadge = null;
     this._chartCfg = null;
     this._stats = [];
@@ -778,8 +1300,8 @@ export class QaChart extends HTMLElement {
     this._reason = null;
     this._hasCustom = false;
     this._callbacks = { onModeChange: null, onApply: null, onReset: null, onPointClick: null };
-    this._canvasThemeOverride = {};
     this._chartInst = null;
+    this._navInfo = null;
     this._busy = false;
     this._reflecting = false;
 
@@ -798,8 +1320,8 @@ export class QaChart extends HTMLElement {
     head.innerHTML = `
       <div class="ch-title-wrap">
         <span class="ch-title" part="title"></span>
-        <span class="ch-status-pill hidden" part="badge"></span>
-        <span class="ch-manual-badge hidden" part="custom-badge"></span>
+        <qa-score class="ch-status-pill hidden" part="score" pill size="sm"></qa-score>
+        <qa-badge class="ch-manual-badge hidden" part="custom-badge" pill bordered size="xs"></qa-badge>
       </div>
       <div class="ch-mode-wrap hidden" part="mode-switch"></div>
     `;
@@ -811,6 +1333,14 @@ export class QaChart extends HTMLElement {
       <div class="ch-chart-wrap" part="chart-wrap">
         <canvas part="canvas"></canvas>
       </div>
+      <div class="ch-nav-bar" part="nav-bar">
+        <div class="ch-nav-group">
+          <qa-button class="ch-nav-step" data-ref="zoomOut" size="xs" variant="ghost" title="Alejar (−)" aria-label="Alejar zoom">−</qa-button>
+          <button type="button" class="ch-nav-ind" data-ref="zoomInd" part="zoom-indicator" title="Zoom: 100%. Clic para restablecer el zoom al 100%">🔍 100%</button>
+          <qa-button class="ch-nav-step" data-ref="zoomIn" size="xs" variant="ghost" title="Acercar (+)" aria-label="Acercar zoom">+</qa-button>
+        </div>
+        <button type="button" class="ch-nav-ind ch-nav-coord" data-ref="coordInd" part="coord-indicator" title="Posición predeterminada (0, 0). Arrastra sobre el gráfico para navegar; clic para restablecer el arrastre">⌖ (0, 0)</button>
+      </div>
       <div class="ch-edit-wrap hidden" part="edit-wrap"></div>
     `;
 
@@ -818,12 +1348,22 @@ export class QaChart extends HTMLElement {
 
     this._head = head;
     this._titleEl = head.querySelector('.ch-title');
-    this._badgeEl = head.querySelector('.ch-status-pill');
+    this._scoreEl = head.querySelector('.ch-status-pill');
     this._customBadgeEl = head.querySelector('.ch-manual-badge');
     this._modeWrap = head.querySelector('.ch-mode-wrap');
     this._chartWrap = body.querySelector('.ch-chart-wrap');
     this._canvas = body.querySelector('canvas');
+    this._navBar = body.querySelector('.ch-nav-bar');
+    this._zoomOutBtn = body.querySelector('[data-ref="zoomOut"]');
+    this._zoomInd = body.querySelector('[data-ref="zoomInd"]');
+    this._zoomInBtn = body.querySelector('[data-ref="zoomIn"]');
+    this._coordInd = body.querySelector('[data-ref="coordInd"]');
     this._editWrap = body.querySelector('.ch-edit-wrap');
+
+    this._zoomOutBtn.addEventListener('click', () => this.zoomBy(1 / 1.25));
+    this._zoomInBtn.addEventListener('click', () => this.zoomBy(1.25));
+    this._zoomInd.addEventListener('click', () => this.resetZoom());
+    this._coordInd.addEventListener('click', () => this.resetPan());
 
     // Herencia directa de <qa-switch> (Nivel 0)
     this._modeSwitch = createSegmentedSwitch(this._modeWrap, {
@@ -844,12 +1384,11 @@ export class QaChart extends HTMLElement {
 
   connectedCallback() {
     this._syncTheme();
-    syncStyleAttrs(this, STYLE_ATTR_MAP);
+    this._syncHeight();
     if (this.hasAttribute('type')) this._type = this.getAttribute('type') === 'bar' ? 'bar' : 'line';
-    if (this.hasAttribute('mode')) this._mode = this.getAttribute('mode') === 'edit' ? 'edit' : 'chart';
+    if (this.hasAttribute('mode')) this._mode = (this.getAttribute('mode') === 'edit' && this.editable) ? 'edit' : 'chart';
     if (this.hasAttribute('title') && !this._title) this._title = this.getAttribute('title') || '';
 
-    this._syncDeclarativeData();
     this._renderHeader();
     this._renderEditForm();
     this._applyModeVisual(this._mode, { focus: false });
@@ -861,68 +1400,37 @@ export class QaChart extends HTMLElement {
 
   attributeChangedCallback(name, oldVal, newVal) {
     if (oldVal === newVal) return;
-
-    if (name === 'theme') {
-      this._syncTheme();
-      return;
-    }
-
-    if (name in STYLE_ATTR_MAP) {
-      applyStyleAttr(this, STYLE_ATTR_MAP, name, newVal);
-      if ((name === 'chart-bg' || name === 'muted') && this._chartInst && this._mode === 'chart') {
-        this._mountChart();
-      }
-      return;
-    }
-
+    if (name === 'theme') return void this._syncTheme();
+    if (name === 'height') return void this._syncHeight();
     if (name === 'type') {
       this._type = newVal === 'bar' ? 'bar' : 'line';
       if (this.isConnected && this._mode === 'chart' && this._chartCfg) this._mountChart();
       return;
     }
-
     if (name === 'mode' && !this._reflecting) {
-      this.setMode(newVal === 'edit' ? 'edit' : 'chart', { silent: true });
-      return;
+      return void this.setMode(newVal === 'edit' ? 'edit' : 'chart', { silent: true });
     }
-
     if (name === 'editable') {
       this._renderHeader();
-      if (!this.editable && this._mode === 'edit') {
-        this._applyModeVisual('chart', { focus: false });
-      }
+      if (!this.editable && this._mode === 'edit') this._applyModeVisual('chart', { focus: false });
       return;
     }
-
     if (name === 'title') {
       this._title = newVal || '';
       this._renderHeader();
       return;
     }
-
-    if (name === 'subtitle') {
-      if (this._chartCfg) {
-        this._chartCfg = { ...this._chartCfg, subtitle: newVal || '' };
-        if (this.isConnected && this._mode === 'chart') this._mountChart();
-      }
+    if (name === 'subtitle' && this._chartCfg) {
+      this._chartCfg = { ...this._chartCfg, subtitle: newVal || '' };
+      if (this.isConnected && this._mode === 'chart') this._mountChart();
       return;
     }
-
     if (name === 'chart-label' || name === 'edit-label') {
       this._modeSwitch?.setOptions(this._getModeOptions());
       this._syncModeControl(this._mode);
       return;
     }
-
-    if (name === 'disabled') {
-      this._syncModeControl(this._mode);
-      return;
-    }
-
-    if (name === 'labels' || name === 'values' || name === 'colors') {
-      this._syncDeclarativeData();
-      if (this.isConnected && this._mode === 'chart') this._mountChart();
-    }
+    if (name === 'disabled') this._syncModeControl(this._mode);
   }
 
   /* ── Propiedades públicas ── */
@@ -957,15 +1465,14 @@ export class QaChart extends HTMLElement {
     if (cfg.type !== undefined) this._type = cfg.type === 'bar' ? 'bar' : 'line';
     if (cfg.editable !== undefined) this.toggleAttribute('editable', Boolean(cfg.editable));
     if (cfg.title !== undefined) this._title = String(cfg.title ?? '');
-    if (cfg.badge !== undefined) this._badge = cfg.badge;
+    if (cfg.score !== undefined) this._score = cfg.score;
     if (cfg.customBadge !== undefined) this._customBadge = cfg.customBadge;
     if (cfg.stats !== undefined) this._stats = Array.isArray(cfg.stats) ? cfg.stats : [];
     if (cfg.params !== undefined) this._params = Array.isArray(cfg.params) ? cfg.params : [];
     if (cfg.reason !== undefined) this._reason = cfg.reason;
     if (cfg.hasCustom !== undefined) this._hasCustom = Boolean(cfg.hasCustom);
     if (cfg.theme !== undefined) this.theme = cfg.theme;
-    if (cfg.height !== undefined) this.setColors({ height: cfg.height });
-    if (cfg.colors !== undefined) this.setColors(cfg.colors);
+    if (cfg.height !== undefined) this.setAttribute('height', String(cfg.height));
     if (cfg.modeLabels) {
       if (cfg.modeLabels.chart) this.setAttribute('chart-label', cfg.modeLabels.chart);
       if (cfg.modeLabels.edit) this.setAttribute('edit-label', cfg.modeLabels.edit);
@@ -1018,28 +1525,11 @@ export class QaChart extends HTMLElement {
     }
   }
 
-  setColors(colors = {}) {
-    if (!colors) return;
-    const rest = {};
-    for (const [k, v] of Object.entries(colors)) {
-      if (k === 'tickColor' || k === 'gridColor' || k === 'titleColor' || k === 'subtitleColor') {
-        this._canvasThemeOverride[k] = v;
-      } else {
-        rest[k] = v;
-      }
-    }
-    applyColorMap(this, COLOR_PROP_MAP, rest);
-    if (this.isConnected && this._mode === 'chart' && this._chartCfg) {
-      this._mountChart();
-    }
-  }
-
   getChart() { return this._chartInst; }
   getCanvas() { return this._canvas; }
-
-  destroy() {
-    this._destroyChart();
-  }
+  zoomBy(factor = 1.25) { if (!this.disabled) this._chartInst?.$panZoom?.zoomBy(factor); }
+  resetZoom() { if (!this.disabled) this._chartInst?.$panZoom?.resetZoom(); }
+  resetPan() { if (!this.disabled) this._chartInst?.$panZoom?.resetPan(); }
 
   /* ── Internos: tema y canvas ── */
 
@@ -1050,10 +1540,25 @@ export class QaChart extends HTMLElement {
     ];
   }
 
+  _onDestroy() {
+    this._destroyChart();
+    this._modeSwitch?.destroy?.();
+  }
+
+  _syncHeight() {
+    const h = this.getAttribute('height');
+    if (h) this.style.setProperty('--ch-height', h);
+    else this.style.removeProperty('--ch-height');
+  }
+
   _syncTheme() {
     const t = this.theme;
     this._styles.setTheme(t);
-    this._modeSwitch?.setTheme(t);
+    if (this._modeSwitch) this._modeSwitch.theme = t;
+    if (this._scoreEl) this._scoreEl.theme = t;
+    if (this._customBadgeEl) this._customBadgeEl.theme = t;
+    if (this._zoomOutBtn) this._zoomOutBtn.theme = t;
+    if (this._zoomInBtn) this._zoomInBtn.theme = t;
     this._editWrap?.querySelectorAll('qa-button').forEach(b => { b.theme = t; });
   }
 
@@ -1061,64 +1566,33 @@ export class QaChart extends HTMLElement {
     const cs = getComputedStyle(this);
     const read = name => cs.getPropertyValue(name).trim();
     const dark = this.theme === 'dark';
-
     return {
       bgColor: read('--ch-chart-bg') || read('--_ch-chart-bg') || (dark ? '#18181b' : '#ffffff'),
-      titleColor: this._canvasThemeOverride.titleColor || read('--ch-color') || read('--_ch-color') || (dark ? '#f3f4f6' : '#111827'),
-      subtitleColor: this._canvasThemeOverride.subtitleColor || read('--ch-muted') || read('--_ch-muted') || (dark ? '#9ca3af' : '#4b5563'),
-      tickColor: this._canvasThemeOverride.tickColor || (dark ? '#cbd5e1' : undefined),
-      gridColor: this._canvasThemeOverride.gridColor || (dark ? 'rgba(148, 163, 184, 0.16)' : undefined)
+      titleColor: read('--ch-color') || read('--_ch-color') || (dark ? '#f3f4f6' : '#111827'),
+      subtitleColor: read('--ch-muted') || read('--_ch-muted') || (dark ? '#9ca3af' : '#4b5563'),
+      tickColor: dark ? '#cbd5e1' : undefined,
+      gridColor: dark ? 'rgba(148, 163, 184, 0.16)' : undefined
     };
-  }
-
-  _syncDeclarativeData() {
-    if (this._chartCfg) return;
-    const labels = parseListAttr(this.getAttribute('labels'), false);
-    const values = parseListAttr(this.getAttribute('values'), true);
-    if (!labels.length && !values.length) return;
-    const colors = parseListAttr(this.getAttribute('colors'), false);
-
-    if (this._type === 'bar') {
-      this._chartCfg = {
-        type: 'bar',
-        labels,
-        values,
-        colors,
-        title: this.editable ? '' : this._title
-      };
-    } else {
-      this._chartCfg = {
-        type: 'line',
-        labels,
-        datasets: [{
-          label: this._title || 'Serie',
-          data: values,
-          borderColor: colors[0] || this.getAttribute('accent') || '#2563eb',
-          tension: 0.2,
-          borderWidth: 2
-        }],
-        title: this.editable ? '' : this._title,
-        subtitle: this.getAttribute('subtitle') || ''
-      };
-    }
   }
 
   /* ── Internos: header y switch heredado ── */
 
   _renderHeader() {
-    const showHead = Boolean(this.editable || this._title || this._badge || this._customBadge);
+    const showHead = Boolean(this.editable || this._title || this._score || this._customBadge);
     this._head.classList.toggle('hidden', !showHead);
-
     this._titleEl.textContent = this._title || '';
     this._titleEl.title = this._title || '';
 
-    if (this._badge) {
-      this._badgeEl.textContent = this._badge.text || '';
-      this._badgeEl.style.background = this._badge.bg || '';
-      this._badgeEl.title = this._badge.title || '';
-      this._badgeEl.classList.remove('hidden');
+    if (this._score) {
+      this._scoreEl.value = this._score.value ?? null;
+      this._scoreEl.min = this._score.min ?? 0;
+      this._scoreEl.max = this._score.max ?? 100;
+      this._scoreEl.label = this._score.label ?? '';
+      this._scoreEl.color = this._score.color || '';
+      this._scoreEl.title = this._score.title || '';
+      this._scoreEl.classList.remove('hidden');
     } else {
-      this._badgeEl.classList.add('hidden');
+      this._scoreEl.classList.add('hidden');
     }
 
     if (this._customBadge) {
@@ -1130,14 +1604,16 @@ export class QaChart extends HTMLElement {
     }
 
     this._modeWrap.classList.toggle('hidden', !this.editable);
-    this._modeSwitch?.el.setAttribute('aria-label', `Modo de vista para ${this._title || 'gráfico'}`);
+    this._modeSwitch?.setAttribute('aria-label', `Modo de vista para ${this._title || 'gráfico'}`);
     this._syncModeControl(this._mode);
   }
 
   _syncModeControl(mode) {
-    if (!this._modeSwitch) return;
-    this._modeSwitch.setValue(mode, { silent: true });
-    this._modeSwitch.setDisabled(this.disabled);
+    if (this._modeSwitch) {
+      this._modeSwitch.setValue(mode, { silent: true });
+      this._modeSwitch.setDisabled(this.disabled);
+    }
+    this._syncNavIndicators(this._navInfo);
   }
 
   _reflectModeAttr() {
@@ -1165,12 +1641,47 @@ export class QaChart extends HTMLElement {
       this._chartInst.destroy();
       this._chartInst = null;
     }
+    this._navInfo = null;
+  }
+
+  _syncNavIndicators(info = null) {
+    this._navInfo = info;
+    if (!this._navBar) return;
+
+    const disabled = this.disabled;
+    const canZoom = Boolean(info?.canZoom);
+    const zoomPct = info?.zoomPct ?? 100;
+    const isZoomed = Boolean(info?.isZoomed);
+    const isPanned = Boolean(info?.isPanned);
+    const panXText = info?.panXText ?? '0';
+    const panYText = info?.panYText ?? '0';
+    const hover = info?.hover || null;
+
+    this._zoomOutBtn.disabled = disabled || !info?.canZoomOut;
+    this._zoomInBtn.disabled = disabled || !info?.canZoomIn;
+
+    this._zoomInd.disabled = disabled || !canZoom;
+    this._zoomInd.textContent = `🔍 ${zoomPct}%`;
+    this._zoomInd.classList.toggle('is-active', isZoomed);
+    this._zoomInd.title = isZoomed
+      ? `Zoom actual: ${zoomPct}%. Clic para restablecer el zoom al 100%`
+      : 'Zoom: 100% (predeterminado). Usa la rueda del ratón o +/− para hacer zoom';
+
+    this._coordInd.disabled = disabled || !canZoom;
+    this._coordInd.textContent = hover && !info?.isPanning
+      ? `⌖ ${hover.xText}, ${hover.yText}`
+      : `⌖ (${panXText}, ${panYText})`;
+    this._coordInd.classList.toggle('is-active', isPanned);
+    this._coordInd.title = isPanned
+      ? `Desplazamiento: (${panXText}, ${panYText}). Clic para restablecer el arrastre a (0, 0)`
+      : 'Posición predeterminada (0, 0). Arrastra sobre el gráfico para navegar';
   }
 
   _mountChart() {
     this._destroyChart();
     if (!this._canvas || !this._chartCfg) return;
 
+    this._syncNavIndicators(null);
     const themeCols = this._resolveCanvasColors();
     const userOnPointClick = this._chartCfg.onPointClick || this._callbacks.onPointClick;
     const onPointClick = index => {
@@ -1182,9 +1693,25 @@ export class QaChart extends HTMLElement {
       }));
     };
 
+    const userPanZoom = this._chartCfg.panZoom;
+    const panZoom = userPanZoom === false
+      ? null
+      : {
+          formatValue: fmt,
+          ...(typeof userPanZoom === 'object' && userPanZoom ? userPanZoom : {}),
+          isDisabled: () => this.disabled,
+          onChange: info => {
+            this._syncNavIndicators(info);
+            userPanZoom?.onChange?.(info);
+          }
+        };
+
+    this._navBar?.classList.toggle('hidden', !panZoom || (this._mode === 'edit' && this.editable));
+
     const merged = {
       ...themeCols,
       ...this._chartCfg,
+      panZoom,
       onPointClick: userOnPointClick ? onPointClick : null
     };
 
@@ -1341,6 +1868,7 @@ export class QaChart extends HTMLElement {
     this._mode = mode;
     const isEdit = mode === 'edit' && this.editable;
     this._chartWrap.classList.toggle('hidden', isEdit);
+    this._navBar?.classList.toggle('hidden', isEdit || this._chartCfg?.panZoom === false);
     this._editWrap.classList.toggle('hidden', !isEdit);
     this._syncModeControl(mode);
 
@@ -1364,24 +1892,13 @@ export class QaChart extends HTMLElement {
       return false;
     }
     if (!st.changed) {
-      const prev = this._mode;
-      this._applyModeVisual('chart', { focus: false });
-      this._reflectModeAttr();
-      if (prev !== 'chart') this._emitModeChange('chart', prev);
+      this.setMode('chart');
       return true;
     }
 
-    this.dispatchEvent(new CustomEvent('apply', {
-      bubbles: true,
-      composed: true,
-      detail: st
-    }));
-
+    this.dispatchEvent(new CustomEvent('apply', { bubbles: true, composed: true, detail: st }));
     if (typeof this._callbacks.onApply !== 'function') {
-      const prev = this._mode;
-      this._applyModeVisual('chart', { focus: false });
-      this._reflectModeAttr();
-      if (prev !== 'chart') this._emitModeChange('chart', prev);
+      this.setMode('chart');
       return true;
     }
 
@@ -1389,21 +1906,12 @@ export class QaChart extends HTMLElement {
     this._setError('');
     try {
       const res = await this._callbacks.onApply(st);
-      if (res === false) {
+      if (res === false || (typeof res === 'string' && res)) {
+        if (typeof res === 'string') this._setError(res);
         this._syncModeControl('edit');
         return false;
       }
-      if (typeof res === 'string' && res) {
-        this._setError(res);
-        this._syncModeControl('edit');
-        return false;
-      }
-      if (this.isConnected && this._mode === 'edit') {
-        const prev = this._mode;
-        this._applyModeVisual('chart', { focus: false });
-        this._reflectModeAttr();
-        this._emitModeChange('chart', prev);
-      }
+      if (this.isConnected && this._mode === 'edit') this.setMode('chart');
       return true;
     } finally {
       this._busy = false;
@@ -1413,16 +1921,11 @@ export class QaChart extends HTMLElement {
   async _handleReset() {
     if (this._busy) return;
     this.dispatchEvent(new CustomEvent('reset', { bubbles: true, composed: true }));
-
     if (typeof this._callbacks.onReset !== 'function') {
       this._resetFormInputsToInitial();
-      const prev = this._mode;
-      this._applyModeVisual('chart', { focus: false });
-      this._reflectModeAttr();
-      if (prev !== 'chart') this._emitModeChange('chart', prev);
+      this.setMode('chart');
       return;
     }
-
     this._busy = true;
     this._setError('');
     try {
@@ -1434,15 +1937,26 @@ export class QaChart extends HTMLElement {
 
   async _handleModeSwitchRequest(nextMode) {
     if (nextMode === this._mode) return;
-    if (nextMode === 'edit') {
-      const prev = this._mode;
-      this._applyModeVisual('edit', { focus: true });
-      this._reflectModeAttr();
-      this._emitModeChange('edit', prev);
-      return;
-    }
+    if (nextMode === 'edit') return void this.setMode('edit');
     const ok = await this._handleApply();
     if (!ok) this._syncModeControl('edit');
+  }
+
+  _handleCancel() {
+    if (this._busy) return;
+    this._resetFormInputsToInitial();
+    const prev = this._mode;
+    this._applyModeVisual('chart', { focus: false });
+    this._reflectModeAttr();
+    if (prev !== 'chart') this._emitModeChange('chart', prev);
+  }
+
+  _syncResetAllButton() {
+    const resetAllBtn = this._editWrap.querySelector('[data-ch-action="reset"]');
+    if (!resetAllBtn) return;
+    const anyDiff = this._hasCustom || [...this._editWrap.querySelectorAll('input[data-ch-key]')]
+      .some(x => x.value.trim() !== (x.dataset.default ?? ''));
+    resetAllBtn.disabled = !anyDiff;
   }
 
   _bindEditEvents() {
@@ -1457,12 +1971,7 @@ export class QaChart extends HTMLElement {
         const rBtn = wrap?.querySelector('.ch-field-reset');
         if (rBtn) rBtn.disabled = !isDiff;
       }
-      const resetAllBtn = this._editWrap.querySelector('[data-ch-action="reset"]');
-      if (resetAllBtn) {
-        const anyDiff = this._hasCustom || [...this._editWrap.querySelectorAll('input[data-ch-key]')]
-          .some(x => x.value.trim() !== (x.dataset.default ?? ''));
-        resetAllBtn.disabled = !anyDiff;
-      }
+      this._syncResetAllButton();
     });
 
     this._editWrap.addEventListener('click', e => {
@@ -1476,6 +1985,7 @@ export class QaChart extends HTMLElement {
           inp.closest('.ch-field')?.classList.remove('is-custom');
           fieldReset.disabled = true;
           this._setError('');
+          this._syncResetAllButton();
         }
         return;
       }
@@ -1489,14 +1999,9 @@ export class QaChart extends HTMLElement {
         case 'reset':
           this._handleReset();
           break;
-        case 'cancel': {
-          this._resetFormInputsToInitial();
-          const prev = this._mode;
-          this._applyModeVisual('chart', { focus: false });
-          this._reflectModeAttr();
-          if (prev !== 'chart') this._emitModeChange('chart', prev);
+        case 'cancel':
+          this._handleCancel();
           break;
-        }
       }
     });
 
@@ -1506,11 +2011,7 @@ export class QaChart extends HTMLElement {
         this._handleApply();
       } else if (e.key === 'Escape') {
         e.preventDefault();
-        this._resetFormInputsToInitial();
-        const prev = this._mode;
-        this._applyModeVisual('chart', { focus: false });
-        this._reflectModeAttr();
-        if (prev !== 'chart') this._emitModeChange('chart', prev);
+        this._handleCancel();
       }
     });
   }
@@ -1524,48 +2025,25 @@ if (!customElements.get(TAG_NAME)) {
  * 6 · Fábricas JS (compatibles con <qa-chart>, contenedores y <canvas>)
  * ══════════════════════════════════════════════════════════════════════ */
 
-function makeController(el, mountedInside) {
-  return {
-    el,
-    setMode: (m, opts) => el.setMode(m, opts),
-    setChart: c => el.setChart(c),
-    setTheme: next => { el.theme = next; },
-    setColors: map => el.setColors(map),
-    getChart: () => el.getChart(),
-    destroy() {
-      el.destroy();
-      if (mountedInside) el.remove();
-    }
-  };
-}
-
 export function createChart(target = null, cfg = {}) {
-  const { el, mountedInside, notFound } = resolveHostElement(target, TAG_NAME);
-  if (notFound) return null;
+  const el = setupFactory(target, TAG_NAME, {}, controllers);
+  if (!el) return null;
   el.configure(cfg);
-  return makeController(el, mountedInside);
+  return el;
 }
 
 export function createLineChart(target, cfg = {}) {
-  if (target instanceof HTMLCanvasElement) {
-    return renderLineOnCanvas(target, cfg);
-  }
+  if (target instanceof HTMLCanvasElement) return renderLineOnCanvas(target, cfg);
   return createChart(target, { type: 'line', editable: false, chart: cfg });
 }
 
 export function createBarChart(target, cfg = {}) {
-  if (target instanceof HTMLCanvasElement) {
-    return renderBarOnCanvas(target, cfg);
-  }
+  if (target instanceof HTMLCanvasElement) return renderBarOnCanvas(target, cfg);
   return createChart(target, { type: 'bar', editable: false, chart: cfg });
 }
 
 export function createEditableLineChart(target = null, cfg = {}) {
-  return createChart(target, {
-    ...cfg,
-    type: 'line',
-    editable: true
-  });
+  return createChart(target, { ...cfg, type: 'line', editable: true });
 }
 
 export const chartToPng = (canvasOrEl, chart) => {
