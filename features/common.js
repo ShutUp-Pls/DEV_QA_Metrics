@@ -164,6 +164,10 @@ export const FALLBACK_CFG = {
   ESCALA_RELATIVA: { default: 0.5 },
   // Commits exitosos seguidos que debe mantenerse una bajada para fijar un mínimo especial (y un escalón para informarse)
   MIN_ESPECIAL_PERSISTENCIA: 2,
+  // Con menos commits exitosos que estos, el informe avisa que el objetivo de un test aún no se asentó (0 = sin aviso)
+  OBJETIVO_MIN_COMMITS: 5,
+  // Aviso cuando las consultas se multiplican o dividen por este factor o más entre dos commits exitosos (0 = sin aviso)
+  AVISO_SALTO_CONSULTAS: 3,
   ETIQUETAS: [
     {
       id: 'sin_db',

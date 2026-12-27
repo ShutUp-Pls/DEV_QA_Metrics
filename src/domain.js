@@ -130,13 +130,29 @@ function puntajeEvolutivo(v, target, lim0, fl, col) {
   return Math.round(clamp(100 * (lim0 - v) / (lim0 - desde), 0, 100));
 }
 
+/** Commits exitosos seguidos que exige una bajada (mínimo especial) o una subida (escalón) para contar. */
+const persistenciaMinima = () => Math.max(1, Math.round(Number(CFG.MIN_ESPECIAL_PERSISTENCIA) || 1));
+
+/**
+ * ¿Dejó de ser el nivel de la métrica? Un nivel caduca cuando la serie lo abandonó (quedó sobre él más
+ * la tolerancia) y lleva fuera, sin volver, al menos tantos commits exitosos como los que estuvo en él
+ * (y nunca menos que la persistencia). Así una regresión sobre una mejora asentada sigue restando el
+ * mismo tiempo que duró la mejora, y una bajada antigua que otro commit revirtió deja de penalizar.
+ */
+function nivelCaducado(passVals, nivel, fl, persist) {
+  const dentro = y => y <= nivel + fl;
+  const fuera = passVals.length - 1 - passVals.findLastIndex(dentro);
+  return fuera >= Math.max(persist, passVals.filter(dentro).length);
+}
+
 /**
  * Mínimo especial: tras alcanzar la referencia, una bajada que supera la tolerancia y se mantiene
  * MIN_ESPECIAL_PERSISTENCIA commits exitosos seguidos fija el nivel alcanzado (el mayor valor de esa
- * racha) como objetivo. Una bajada de un solo commit (ruido, o un commit ajeno que se revirtió) no cuenta.
+ * racha) como objetivo. Una bajada de un solo commit (ruido, o un commit ajeno que se revirtió) no
+ * cuenta, y un nivel caducado (`nivelCaducado`) tampoco.
  */
 function minimoEspecialDe(passVals, refVal, fl) {
-  const persist = Math.max(1, Math.round(Number(CFG.MIN_ESPECIAL_PERSISTENCIA) || 1));
+  const persist = persistenciaMinima();
   let reached = false;
   let out = null;
   for (let k = 0; k < passVals.length; k++) {
@@ -147,29 +163,32 @@ function minimoEspecialDe(passVals, refVal, fl) {
     if (racha.length < persist) break;
     if (racha.every(z => refVal - z > fl)) {
       const nivel = Math.max(...racha);
-      if (out === null || nivel < out) out = nivel;
+      if ((out === null || nivel < out) && !nivelCaducado(passVals, nivel, fl, persist)) out = nivel;
     }
   }
   return out;
 }
 
 /**
- * Escalón persistente: la subida más grande entre dos commits exitosos consecutivos que supera la
- * tolerancia y que ningún commit posterior deshace (todos quedan sobre el valor de antes + tolerancia),
- * con al menos MIN_ESPECIAL_PERSISTENCIA commits desde la subida. Se informa aunque el puntaje sea 100,
- * porque la mediana puede absorberlo. Devuelve { i (índice en `vals`), desde, hasta, delta } o null.
+ * Escalón persistente: la subida que más se conserva hasta hoy. Su tamaño es lo que persiste, no el salto
+ * del commit: el mínimo de los valores posteriores menos el nivel de antes, que es el mayor de los
+ * MIN_ESPECIAL_PERSISTENCIA commits exitosos anteriores (así ni un pico que se revirtió ni una bajada de
+ * un solo commit cuentan como escalón). Exige superar la tolerancia y al menos esa misma cantidad de
+ * commits desde la subida. Si más de la mitad del salto se revirtió, ese commit fue sobre todo un pico y
+ * se informa el primero en que la serie ya bajó de él. Se informa aunque el puntaje sea 100, porque la
+ * mediana puede absorberlo.
+ * Devuelve { i (índice en `vals`), desde, hasta, delta } o null.
  */
 function escalonPersistenteDe(vals, ok, fl) {
-  const persist = Math.max(1, Math.round(Number(CFG.MIN_ESPECIAL_PERSISTENCIA) || 1));
+  const persist = persistenciaMinima();
   const idx = vals.flatMap((_, k) => (!ok || ok[k] ? [k] : []));
   let best = null;
-  for (let p = 1; p < idx.length; p++) {
-    const antes = vals[idx[p - 1]];
-    const despues = idx.slice(p).map(k => vals[k]);
-    if (despues.length < persist) break;
-    const delta = vals[idx[p]] - antes;
-    if (!(delta > fl) || !(Math.min(...despues) > antes + fl)) continue;
-    if (!best || delta > best.delta) best = { i: idx[p], desde: antes, hasta: vals[idx[p]], delta };
+  for (let p = 1; p + persist <= idx.length; p++) {
+    const desde = Math.max(...idx.slice(Math.max(0, p - persist), p).map(k => vals[k]));
+    const hasta = Math.min(...idx.slice(p).map(k => vals[k]));
+    const delta = hasta - desde;
+    if (!(delta > fl) || (best && delta <= best.delta)) continue;
+    best = { i: idx.slice(p).find(k => vals[k] - desde <= 2 * delta), desde, hasta, delta };
   }
   return best;
 }
@@ -224,7 +243,9 @@ function absMetric(vals, col, ok, refMode = state.ui.refMode) {
  *  - Referencia elegida (mediana por defecto, o promedio) sobre esos commits.
  *  - Mínimo especial: si tras haber alcanzado/superado la referencia la métrica
  *    logró bajar por debajo de ella sin fallar, ese mínimo se vuelve el objetivo
- *    de 100 puntos; en caso contrario el objetivo es la referencia.
+ *    de 100 puntos mientras no caduque; en caso contrario el objetivo es la referencia.
+ * Si el último commit no pasó, `aplicarAlcanceMetricas` deja la salud en 0: sus valores son
+ * los de una corrida fallida y no se comparan con el objetivo.
  */
 function scoreMetric(vals, col, ok, refMode = state.ui.refMode) {
   const mode = normRefMode(refMode);
@@ -375,6 +396,7 @@ export function recalcularPuntuaciones(R = state.report.data, refMode = state.ui
       t.metrics[c] = next;
     }
   }
+  contarEscalonesComunes(R);
   aplicarAlcanceMetricas(R);
 }
 
@@ -556,8 +578,95 @@ export function analyze(rows, refMode = state.ui.refMode) {
     dupTests: 0,
     perCommit: commits.map((_, i) => ({ n: tests.filter(t => t.xs.includes(i)).length }))
   };
+  contarEscalonesComunes(R);
   aplicarAlcanceMetricas(R);
   return R;
+}
+
+/**
+ * Avisos de la medición de un test: lo que el puntaje no dice y conviene comprobar. No cambian la salud,
+ * salvo `no_pasa`, que explica por qué es 0. Cada uno es { id, corto, texto }.
+ *  - no_pasa: pasó en algún commit, pero no en el último.
+ *  - sin_asentar: con menos de OBJETIVO_MIN_COMMITS commits exitosos el objetivo sale de esos mismos
+ *    valores, así que un 100 no dice nada todavía. Si el test no pasa, basta con `no_pasa`.
+ *  - salto_consultas: las consultas se multiplicaron o dividieron por AVISO_SALTO_CONSULTAS o más entre dos
+ *    commits exitosos seguidos; el test puede haber pasado sin llegar al código que prueba.
+ */
+function avisosDe(t, R) {
+  if (t.unexecuted || t.skipping || t.excluded) return [];
+  const hash = k => String(R.commits[t.xs[k]]?.hash || '').slice(0, 7);
+  const idx = t.ok.flatMap((ok, k) => (ok ? [k] : []));
+  if (!idx.length) return [];
+  const out = [];
+
+  if (t.failing) {
+    const ult = idx.at(-1);
+    out.push({
+      id: 'no_pasa',
+      corto: 'No pasa',
+      texto: `No pasa en el último commit: falla desde ${hash(ult + 1)} (la última vez que pasó fue en ${hash(ult)}). Su salud es 0 y las medidas mostradas son de una corrida fallida.`
+    });
+  }
+
+  const minCommits = Math.round(Number(CFG.OBJETIVO_MIN_COMMITS) || 0);
+  if (!t.failing && idx.length < minCommits) {
+    out.push({
+      id: 'sin_asentar',
+      corto: 'Sin asentar',
+      texto: `Objetivo sin asentar: pasa en ${idx.length} ${idx.length === 1 ? 'commit' : 'commits'} (se piden ${minCommits}). El objetivo sale de esos mismos valores, así que la salud todavía no dice si el costo es alto.`
+    });
+  }
+
+  const factor = Number(CFG.AVISO_SALTO_CONSULTAS) || 0;
+  const consultas = t.metrics.consultas_db;
+  if (factor > 1 && consultas && !consultas.ignored) {
+    let salto = null;
+    for (let p = 1; p < idx.length; p++) {
+      const a = consultas.vals[idx[p - 1]];
+      const b = consultas.vals[idx[p]];
+      const veces = Math.max(a, b) / Math.max(1, Math.min(a, b));
+      if (veces >= factor && (!salto || veces > salto.veces)) salto = { a, b, veces, k: idx[p] };
+    }
+    if (salto) {
+      out.push({
+        id: 'salto_consultas',
+        corto: 'Salto de consultas',
+        texto: `Las consultas pasan de ${fmt(salto.a)} a ${fmt(salto.b)} en ${hash(salto.k)} sin que cambie el resultado: comprobar que el test llega al código que prueba en los dos tramos (por ejemplo, que no lo redirigen al ingreso).`
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Completa cada escalón con cuántos tests de la historia suben en esa métrica en el mismo commit
+ * (`suben` de `medidos`, los que pasan en ese commit y en su commit exitoso anterior). Si suben casi
+ * todos, la causa es común (una dependencia, el middleware, una vista compartida) y no propia del test.
+ */
+function contarEscalonesComunes(R) {
+  for (const c of R.cols) {
+    if (ABSOLUTE.has(c)) continue;
+    const porCommit = new Map();
+    for (const t of R.tests) {
+      const m = t.metrics[c];
+      if (t.unexecuted || m.noise == null) continue;
+      let prev = null;
+      t.ok.forEach((ok, k) => {
+        if (!ok) return;
+        if (prev !== null) {
+          const n = porCommit.get(t.xs[k]) || { suben: 0, medidos: 0 };
+          n.medidos++;
+          if (m.vals[k] - m.vals[prev] > m.noise) n.suben++;
+          porCommit.set(t.xs[k], n);
+        }
+        prev = k;
+      });
+    }
+    for (const t of R.tests) {
+      const e = t.metrics[c].escalon;
+      if (e) Object.assign(e, porCommit.get(t.xs[e.i]));
+    }
+  }
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -1104,6 +1213,8 @@ export function aplicarAlcanceMetricas(R = state.report.data) {
     t.excludedShort = excl ? String(excl.corto || 'EXCL').trim() : '';
     t.excludedBadge = excl ? String(excl.badge || 'Excluido').trim() : '';
     t.resaltada = resaltadoPorEtiquetasDe(t);
+    // Un test que no pasa en su último commit vale 0, sin ajustes: sus medidas son de una corrida fallida
+    t.failing = !t.unexecuted && !t.ok.at(-1);
     const ign = metricasIgnoradasPorEtiquetasDe(t, R.cols);
     const aj = ajustesDe(t, R.cols);
     const ajSalud = ajustesSaludDe(t, R.cols).filter(a => a.estado === 'on');
@@ -1120,17 +1231,19 @@ export function aplicarAlcanceMetricas(R = state.report.data) {
           for (const a of propios) m.score = aplicarAjusteSaludAPuntaje(m.score, a.modo, a.pct);
           m.ajustesSalud = propios.map(a => ({ id: a.id, modo: a.modo, pct: a.pct }));
         }
+        if (t.failing && !m.abs) m.score = 0;
       }
       m.ignored = ign.has(c);
       m.ignoredReason = ign.get(c)?.motivo || '';
     }
+    t.avisos = avisosDe(t, R);
     if (t.unexecuted || t.excluded) {
       t.score = 0;
       t.dup = 0;
       continue;
     }
     const sc = R.cols.filter(c => !ABSOLUTE.has(c) && !ign.has(c));
-    let score = sc.length ? Math.round(sc.reduce((s, c) => s + t.metrics[c].score, 0) / sc.length) : 100;
+    let score = t.failing ? 0 : sc.length ? Math.round(sc.reduce((s, c) => s + t.metrics[c].score, 0) / sc.length) : 100;
     t.score = score;
     t.dup = (!ign.has(DUP) && t.metrics[DUP]?.v) || 0;
   }

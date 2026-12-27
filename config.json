@@ -1,6 +1,6 @@
 {
   "RUTAS_DEFECTO": {
-    "proyecto": "/home/shutuppls/Documentos/Desarrollo Github/oev-sala-grabacion"
+    "proyecto": "/home/shutuppls/Documentos/01 - Desarrollo Github/oev-sala-grabacion"
   },
   "ETIQUETAS": [
     {
@@ -124,6 +124,8 @@
     "consulta_mas_lenta_s": 1
   },
   "MIN_ESPECIAL_PERSISTENCIA": 2,
+  "OBJETIVO_MIN_COMMITS": 5,
+  "AVISO_SALTO_CONSULTAS": 3,
   "METODOLOGIA": [
     {
       "title": "1. Datos y alcance",
@@ -132,7 +134,8 @@
         "Los commits conservan el orden de la rama git. La fecha de cada commit es la del commit en git (la de su último cambio); la fecha en que se ejecutaron sus tests se muestra aparte, como «Ejecución de sus tests». Cada test se analiza por separado: no se promedian métricas entre tests.",
         "Valor de una métrica en un commit = mínimo de las repeticiones PASSED para métricas de tiempo (filtrando picos externos del sistema) y mediana para métricas de conteo y memoria. Cuando el runner corre menos repeticiones y copia una fila del commit anterior (mensaje «Muestra copiada de …»), esa fila no se mezcla con las medidas propias en las métricas de conteo y memoria: solo cuenta si el commit no tiene ninguna repetición propia. Un commit sin ninguna repetición PASSED no aporta a los puntos de referencia de la salud.",
         "Métricas no aplicables: se definen con las etiquetas del sistema escritas en la sección \"8. Etiquetas\" de cada caso del .md: con la etiqueta sin_db se marcan como no aplicables las métricas de BD. Al cargar o generar un .csv, la herramienta verifica solo las etiquetas que no están escritas (ni afirmadas ni negadas con \"!\") y añade sin_db si consultas_db y tiempo_db_total_s valen 0 en todas las repeticiones PASSED. La aplicación solo lee la etiqueta, y escribir \"!sin_db\" evita tanto la verificación como la aplicación. Las métricas no aplicables se muestran en gris como \"—\", no generan gráfico y no entran en ningún cálculo de salud, duplicadas ni ranking.",
-        "Memoria: se mide en la fase de Ejecución con el recolector de basura desactivado, para que la medición sea determinista. memoria_peak_mb es el pico de la memoria viva más la basura con ciclos que creó la Ejecución (un costo real, que en producción el recolector tiene que recorrer); memoria_final_mb es lo que queda retenido después de recolectar.",
+        "Memoria: se mide en la fase de Ejecución con el recolector de basura desactivado, para que la medición sea determinista. memoria_peak_mb es el pico de la memoria viva más la basura con ciclos que creó la Ejecución (un costo real, que en producción el recolector tiene que recorrer); memoria_final_mb es lo que queda retenido después de recolectar. Un test que guarda la respuesta retiene también su HTML y el contexto de sus plantillas, que el cliente de pruebas de Django copia en ella, y el registro de sus consultas SQL: una memoria final alta no es por sí sola una fuga.",
+        "Repetibilidad de la memoria: se mide en una sola repetición por commit. Dos corridas seguidas del mismo commit difieren 0,35 KB de mediana y 2,65 KB como máximo, por debajo de la tolerancia mínima de 8 KB. Antes del primer test, el runner hace crecer la tabla de cadenas internadas de CPython (qa_memoria.py): si crece durante una Ejecución, le suma 1,88 MB que no son del test. Los CSV medidos antes de ese cambio (2026-12-27) pueden tener ese pico.",
         "Todas las métricas numéricas del CSV se analizan; menor valor se asume como mejor (tiempos, consultas, memoria)."
       ]
     },
@@ -141,12 +144,14 @@
       "items": [
         "Los puntos de referencia se calculan únicamente sobre las repeticiones PASSED de cada commit; un commit sin ninguna repetición PASSED no aporta a esos puntos.",
         "Referencia: la mediana (por defecto) o el promedio de los valores exitosos.",
-        "Objetivo de 100 puntos: por defecto es la referencia. Si después de haber alcanzado la referencia la métrica bajó más que la tolerancia y se mantuvo abajo MIN_ESPECIAL_PERSISTENCIA commits exitosos seguidos (2), el nivel alcanzado (el mayor valor de esa racha) es un mínimo especial y pasa a ser el objetivo. Una bajada de un solo commit, como la de un commit ajeno que se revirtió, no cuenta. Las métricas de tiempo no usan mínimo especial.",
+        "Objetivo de 100 puntos: por defecto es la referencia. Si después de haber alcanzado la referencia la métrica bajó más que la tolerancia y se mantuvo abajo MIN_ESPECIAL_PERSISTENCIA commits exitosos seguidos (2), el nivel alcanzado (el mayor valor de esa racha) es un mínimo especial y pasa a ser el objetivo. Una bajada de un solo commit, como la de un commit ajeno que se revirtió, no cuenta. El mínimo especial caduca cuando la métrica lleva fuera de ese nivel (sobre él más la tolerancia, sin volver) al menos tantos commits exitosos como los que estuvo en él, y el objetivo vuelve a la referencia: una regresión sobre una mejora asentada resta puntos tanto tiempo como duró la mejora, y una bajada antigua que otro commit revirtió deja de penalizar. Las métricas de tiempo no usan mínimo especial.",
+        "Último commit sin PASSED: la salud del test y de todas sus métricas evolutivas es 0, sin aplicar ajustes de salud. Sus medidas son de una corrida fallida (que puede haber terminado antes) y no se comparan con el objetivo de las exitosas.",
         "Límite de 0 puntos (escala relativa, ESCALA_SALUD = \"relativa\"): objetivo + tolerancia + r·máx(|objetivo|, unidad), con r de ESCALA_RELATIVA (0,5 por defecto, 0,25 en memoria y 1 en tiempos) y unidad = PISO de la métrica (1 en los conteos). La salud es 100 hasta objetivo + tolerancia y baja de forma lineal hasta 0 en ese límite: mide cuánto empeoró la métrica respecto del objetivo, no si el valor es el máximo de la historia. Con ESCALA_SALUD = \"historica\" el límite de 0 puntos es el máximo histórico exitoso.",
         "Tolerancia de ruido: se estima por métrica desde su propio historial (2σ, con σ obtenida de la mediana de los saltos entre commits exitosos consecutivos) y queda entre TOLERANCIA_MIN (piso) y PISO (tope). El piso hace falta porque la mayoría de los commits no toca el código de un test, la mediana de sus saltos tiende a 0 y sin él la tolerancia quedaría por debajo del ruido real de la medición (en memoria, 8 KB). Con menos de 3 commits exitosos se usa el PISO. Las métricas de tiempo usan el PISO fijo. Las métricas de conteo no tienen PISO y su tolerancia es su TOLERANCIA_MIN (0 por defecto): son deterministas.",
-        "Escalón: si la métrica subió más que la tolerancia entre dos commits exitosos y ningún commit posterior la devolvió (con al menos MIN_ESPECIAL_PERSISTENCIA commits desde la subida), la herramienta lo marca con ⤴ y lo informa en el gráfico con el commit, aunque la salud sea 100, porque la mediana puede absorberlo.",
+        "Escalón: si la métrica subió más que la tolerancia y ningún commit posterior la devolvió (con al menos MIN_ESPECIAL_PERSISTENCIA commits desde la subida), la herramienta lo marca con ⤴ y lo informa en el gráfico y en la tabla de métricas de los informes, aunque la salud sea 100, porque la mediana puede absorberlo. Su tamaño es lo que persiste (el mínimo posterior menos el nivel anterior), no el salto del commit: un pico que se revirtió no cuenta. Junto al commit se indica cuántos tests de la historia suben en él; si son casi todos, la causa es común (una dependencia, el middleware, una vista compartida) y no propia del test.",
         "Ajuste de salud: la etiqueta del sistema <metrica>:sum_N sube la salud de la métrica un N % de lo que le falta para 100, y <metrica>:res_N la baja un N % de lo que tiene (por ejemplo, sum_50 deja un 78 en 89). Se usa para una métrica penalizada o favorecida injustamente, como un costo que la medición atribuye al test pero no es suyo; el motivo va en las Notas del caso. Escrita con \"!\" delante queda en el .md sin aplicarse. La salud ajustada siempre queda entre 0 y 100, y la métrica se marca con ±.",
-        "Ajustes de gráficos: el objetivo y el límite de 0 puntos de una métrica se pueden fijar a mano por test (sección 5 del .md)."
+        "Ajustes de gráficos: el objetivo y el límite de 0 puntos de una métrica se pueden fijar a mano por test (sección 5 del .md).",
+        "Avisos de la medición: no cambian la salud y se muestran en el mapa de calor, en la ficha de métricas y en los informes. «No pasa»: el test pasó en algún commit, pero no en el último. «Sin asentar»: pasa en menos de OBJETIVO_MIN_COMMITS commits (5), así que el objetivo sale de esos mismos valores y un 100 no dice nada todavía. «Salto de consultas»: las consultas se multiplican o dividen por AVISO_SALTO_CONSULTAS (3) o más entre dos commits exitosos seguidos; el test puede haber pasado sin llegar al código que prueba, por ejemplo por una redirección al ingreso."
       ]
     },
     {
@@ -223,12 +228,13 @@
   "REPORT_PREFS": {
     "blocks": [
       "info",
-      "story",
       "states",
+      "duplicates",
       "commitHistory",
       "qaObservations",
       "testHeader",
       "testError",
+      "testMetrics",
       "testObservations",
       "testHistory"
     ],

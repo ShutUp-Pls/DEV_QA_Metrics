@@ -161,6 +161,7 @@ export function heatmapTableSpec(R = state.report.data) {
         title: 'No apareció en el último commit; métricas tomadas de su última ejecución'
       });
     }
+    for (const a of t.avisos || []) badges.push({ text: a.corto, tone: 'neutral', title: a.texto });
     const cells = {};
     for (const c of R.cols) {
       const m = t.metrics[c];
@@ -618,6 +619,9 @@ function commitCorto(R, t, i) {
   return c?.hash ? String(c.hash).slice(0, 7) : `el commit ${i + 1}`;
 }
 
+/** Cuántos tests de la historia suben en el mismo commit que un escalón (vacío si solo sube este). */
+const escalonComunTxt = e => (e.suben > 1 ? ` En ese commit suben ${e.suben} de los ${e.medidos} tests medidos de la historia.` : '');
+
 /** Prepara el descriptor de la tabla de métricas por secciones para `<qa-table>`. */
 export function metricsTableSpec(t, R = state.report.data) {
   const colSections = agruparColumnasPorSeccion(R.cols);
@@ -648,11 +652,13 @@ export function metricsTableSpec(t, R = state.report.data) {
       const scoreTitle = m.ignored
         ? m.ignoredReason
         : [
-            m.ajustesSalud?.length
+            t.failing && !m.abs
+              ? 'El test no pasa en el último commit: su salud es 0 y este valor es de una corrida fallida.'
+              : m.ajustesSalud?.length
               ? `Ajuste de salud (${m.ajustesSalud.map(a => a.id).join(', ')}): ${m.scoreSinAjuste} → ${m.score}. El motivo está en las Notas del caso.`
               : '',
             !m.abs && m.escalon
-              ? `Escalón persistente desde ${commitCorto(R, t, m.escalon.i)}: ${fmt(m.escalon.desde)} → ${fmt(m.escalon.hasta)} (+${fmt(m.escalon.delta)}), aunque la salud no lo muestre.`
+              ? `Escalón persistente desde ${commitCorto(R, t, m.escalon.i)}: ${fmt(m.escalon.desde)} → ${fmt(m.escalon.hasta)} (+${fmt(m.escalon.delta)}), aunque la salud no lo muestre.${escalonComunTxt(m.escalon)}`
               : ''
           ].filter(Boolean).join(' ');
 
@@ -763,6 +769,9 @@ export function renderTestMetricsTable() {
       notices.push(
         `<div class="metrics-notice skip"><b>⚠ Ausente en el último commit:</b> este test no figura en el último commit del CSV; las métricas corresponden a su última ejecución registrada.</div>`
       );
+    }
+    for (const a of t.avisos || []) {
+      notices.push(`<div class="metrics-notice skip"><b>⚠</b> ${escapeHtml(a.texto)}</div>`);
     }
     noticesEl.innerHTML = notices.join('');
   }

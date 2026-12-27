@@ -263,6 +263,14 @@ const targetKindLbl = m =>
   : m.targetKind === 'mediana' ? 'Mediana'
   : '-';
 
+/** Escalón persistente (⤴) de una métrica: cuánto subió, desde qué commit y cuántos tests subieron a la vez. */
+function escalonLbl(R, t, m, sinDato = '-') {
+  const e = m.abs || metricaOculta(t, m) ? null : m.escalon;
+  if (!e) return sinDato;
+  const hash = String(R.commits[t.xs[e.i]]?.hash || '').slice(0, 7);
+  return `+${fmt(e.delta)} en ${hash}${e.suben > 1 ? ` (suben ${e.suben} de ${e.medidos} tests)` : ''}`;
+}
+
 /** Aplica a la celda del PDF el color indicado en su propiedad `fill` ([r, g, b]). */
 const colorCell = d => { const c = d.cell.raw?.fill; if (c) d.cell.styles.fillColor = c; };
 
@@ -545,6 +553,21 @@ function pdfSheetTitle(td, text, y, W) {
   return y + 13 + (lines.length - 1) * 8;
 }
 
+/** Filas con la cantidad de tests por aviso de medición; la de objetivos sin asentar dice además la salud sin ellos. */
+function avisosRows(R) {
+  const con = id => R.tests.filter(t => t.avisos?.some(a => a.id === id));
+  const noPasan = con('no_pasa');
+  const sinAsentar = con('sin_asentar');
+  const saltos = con('salto_consultas');
+  const resto = R.tests.filter(t => !t.skipping && !t.unexecuted && !t.excluded && !sinAsentar.includes(t));
+  const saludResto = resto.length ? `${Math.round(resto.reduce((s, t) => s + t.score, 0) / resto.length)}/100` : '-';
+  return [
+    ...(noPasan.length ? [['Pasaban y ya no pasan (salud 0)', String(noPasan.length)]] : []),
+    ...(sinAsentar.length ? [['Objetivo sin asentar', `${sinAsentar.length} (salud global sin ellos: ${saludResto})`]] : []),
+    ...(saltos.length ? [['Con salto de consultas por revisar', String(saltos.length)]] : [])
+  ];
+}
+
 /** Pares campo/valor de la información introductoria de la hoja general (sin repetir la hoja introductoria). */
 function generalIntroRows(R, withTotal = true) {
   const cntOf = fn => String(R.tests.filter(fn).length);
@@ -553,7 +576,8 @@ function generalIntroRows(R, withTotal = true) {
     ...(withTotal ? [['Tests totales', String(R.tests.length)]] : []),
     ['Omitidos', cntOf(t => t.skipping && !t.unexecuted && !t.excluded)],
     ['Excluidos por etiqueta', cntOf(t => t.excluded)],
-    ['Sin ejecuciones', cntOf(t => t.unexecuted && !t.excluded)]
+    ['Sin ejecuciones', cntOf(t => t.unexecuted && !t.excluded)],
+    ...avisosRows(R)
   ];
 }
 
@@ -580,6 +604,7 @@ function testIntroRows(R, t, story, dData) {
     ['Primer commit PASSED', commitTxt(firstPassC)],
     ['Repeticiones PASSED (última ejecución)', t.unexecuted ? '-' : (t.passRatios.at(-1) || '-')],
     ['Caso de prueba', caseId ? `[${caseId}]` : '-'],
+    ...(t.avisos?.length ? [['Avisos de la medición', t.avisos.map(a => a.texto).join('\n'), true]] : []),
     ['Archivo de implementación', t.filePath || '-', true],
     ['Criterio de aceptación', acTxt, true],
     ['Descripción del criterio', acDesc || '-', true],
@@ -904,7 +929,7 @@ async function buildPdf(R, {
       if (!on('testMetrics')) return;
       td.autoTable({
         startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 8, cellPadding: 1.8 }, headStyles: { fillColor: [55, 65, 81], halign: 'center' },
-        head: [tableTitle('Métricas del último commit', 9), ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score']],
+        head: [tableTitle('Métricas del último commit', 10), ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Escalón', 'Score']],
         body: R.cols.map(c => {
           const m = t.metrics[c];
           const hide = metricaOculta(t, m);
@@ -917,13 +942,14 @@ async function buildPdf(R, {
             m.abs ? `<=${fmt(m.ok ?? CFG.DUP_OK)}` : fmt(m.target),
             targetKindLbl(m),
             fmt(m.hMax),
+            escalonLbl(R, t, m),
             { content: hide ? (m.ignored ? 'No aplica' : 'Omitido') : m.score, fill: colorMetrica(t, m) }
           ];
         }),
         didParseCell: d => {
           if (d.section !== 'body') return;
           colorCell(d);
-          if (d.column.index > 0 && d.column.index < 9) d.cell.styles.halign = 'center';
+          if (d.column.index > 0 && d.column.index < 10) d.cell.styles.halign = 'center';
         }
       });
       y = td.lastAutoTable.finalY + 4;
@@ -1187,7 +1213,7 @@ async function buildMarkdown(R, {
     if (on('testError') && t.errMsg) out.push(`\`\`\`text\n${t.errMsg}\n\`\`\``);
     rec.mark('testMetrics');
     if (on('testMetrics')) out.push(tbl(
-      ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score'],
+      ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Escalón ⤴', 'Score'],
       R.cols.map(c => {
         const m = t.metrics[c];
         const hide = metricaOculta(t, m);
@@ -1200,6 +1226,7 @@ async function buildMarkdown(R, {
           m.abs ? `≤${fmt(m.ok ?? CFG.DUP_OK)}` : fmt(m.target),
           targetKindLbl(m),
           fmt(m.hMax),
+          escalonLbl(R, t, m, '—'),
           hide ? (m.ignored ? 'No aplica' : 'Omitido') : m.score
         ];
       })

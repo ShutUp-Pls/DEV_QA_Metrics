@@ -149,12 +149,24 @@ class QaAdmin extends HTMLElement {
         }),
         this._row({
           name: 'Objetivo de 100 puntos',
-          desc: 'Es la referencia; si tras alcanzarla la métrica bajó de ella sin fallar, superando la tolerancia, y se mantuvo abajo los commits exitosos seguidos que pide la persistencia, ese nivel (mínimo especial) pasa a ser el objetivo. Una bajada de un solo commit no cuenta.'
+          desc: 'Es la referencia; si tras alcanzarla la métrica bajó de ella sin fallar, superando la tolerancia, y se mantuvo abajo los commits exitosos seguidos que pide la persistencia, ese nivel (mínimo especial) pasa a ser el objetivo. Una bajada de un solo commit no cuenta, y el nivel caduca (el objetivo vuelve a la referencia) cuando la métrica lleva fuera de él al menos tantos commits exitosos como los que estuvo en él.'
         }),
         this._row({
           name: 'Persistencia del mínimo especial y de los escalones',
           desc: 'Commits exitosos seguidos que debe mantenerse una bajada para fijar un mínimo especial, o una subida para informarse como escalón persistente aunque la salud siga en 100.',
           control: this._num('MIN_ESPECIAL_PERSISTENCIA', 'Persistencia', { min: 1, step: '1' }),
+          kind: 'config'
+        }),
+        this._row({
+          name: 'Commits exitosos para un objetivo asentado',
+          desc: 'Con menos commits exitosos que estos, el test lleva el aviso «Objetivo sin asentar»: su objetivo sale de esos mismos valores y un 100 no dice nada todavía. No cambia la salud. 0 = sin aviso.',
+          control: this._num('OBJETIVO_MIN_COMMITS', 'Commits para un objetivo asentado', { step: '1' }),
+          kind: 'config'
+        }),
+        this._row({
+          name: 'Factor del aviso de salto de consultas',
+          desc: 'Avisa cuando las consultas de un test se multiplican o dividen por este factor o más entre dos commits exitosos seguidos: puede haber pasado sin llegar al código que prueba. No cambia la salud. 0 = sin aviso.',
+          control: this._num('AVISO_SALTO_CONSULTAS', 'Factor del aviso de consultas'),
           kind: 'config'
         }),
         this._row({
@@ -165,7 +177,7 @@ class QaAdmin extends HTMLElement {
           control: escapeHtml(relativa ? 'Relativa' : 'Histórica'),
           kind: 'config'
         }),
-        this._row({ name: 'Salud del test y global', desc: 'Test: promedio de sus métricas evaluadas por evolución, sin las no aplicables. Global: promedio de los tests, sin los omitidos por el QA, los excluidos por etiqueta ni los sin ejecuciones.' }),
+        this._row({ name: 'Salud del test y global', desc: 'Test: promedio de sus métricas evaluadas por evolución, sin las no aplicables. Global: promedio de los tests, sin los omitidos por el QA, los excluidos por etiqueta ni los sin ejecuciones. Un test que no pasa en su último commit vale 0, sin ajustes: sus medidas son de una corrida fallida.' }),
         this._row({ name: 'Colores', desc: 'Verde especial en 100, rojo especial en 0, degradado continuo de verde a rojo pasando por amarillo en 50; gris para omitidos, sin ejecuciones y métricas no aplicables.' })
       ]
     ));
