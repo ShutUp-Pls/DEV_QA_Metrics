@@ -202,6 +202,9 @@ done
 (( TEST_POR_PROCESO == 1 )) || { SERVIDOR_FORK=0; REDUCIR_POR_TEST=0; }
 # Los plugins del runner (qa_bd, qa_fork, qa_deps) solo actúan si reciben sus variables
 export PYTHONPATH="$DIR_RUNNER_QA${PYTHONPATH:+:$PYTHONPATH}"
+# qa_memoria actúa siempre: hace crecer la tabla de cadenas de CPython antes del
+# primer test, para que su crecimiento (1,88 MB) no caiga en la Ejecución de ninguno
+PYTEST_ARGS+=(-p qa_memoria)
 (( BD_PLANTILLA == 1 )) && PYTEST_ARGS+=(-p qa_bd)
 # Cargado en todas las repeticiones (no solo en la que registra) para que todas
 # ejecuten exactamente lo mismo
