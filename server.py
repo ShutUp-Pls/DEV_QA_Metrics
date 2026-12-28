@@ -413,6 +413,13 @@ class RunnerManager:
                 return False, "Ya hay una ejecución en curso."
             return self._launch_locked(argv, env, self._meta_of(payload), "No se pudo iniciar el proceso")
 
+    def command_for(self, payload):
+        """(True, comando) tal como se lanzaría el payload, o (False, mensaje). No ejecuta nada."""
+        built = self._build_run(payload)
+        if not built[0]:
+            return built
+        return True, " ".join(shlex.quote(a) for a in built[1])
+
     def enqueue(self, payload):
         """Añade una corrida a la cola; si no hay nada en curso ni la cola está en pausa, la lanza."""
         built = self._build_run(payload)
@@ -562,7 +569,10 @@ class RunnerManager:
         return h.get("logs", []), False, h.get("exit_code")
 
     def _build_run(self, payload):
-        """Valida el payload y arma (True, argv, env) o (False, mensaje)."""
+        """Valida el payload y arma (True, argv, env) o (False, mensaje).
+
+        Todo lo que decide la corrida va en argv: es el comando que se muestra y se copia, y
+        pegado en una terminal debe hacer lo mismo que aquí. No añadir nada a env."""
         if not os.path.isfile(self.script_path):
             return False, f"No se encontró el script en: {self.script_path}"
 
@@ -572,10 +582,8 @@ class RunnerManager:
         if not os.path.isdir(repo):
             return False, f"La ruta del proyecto no existe: {repo}"
 
-        argv = ["bash", self.script_path]
+        argv = ["bash", self.script_path, "--repo", repo]
         env = os.environ.copy()
-        env["PYTHONUNBUFFERED"] = "1"
-        env["REPO"] = repo
 
         us = str(payload.get("us") or "").strip()
         csv_rel = _normalize_rel_path(payload.get("csv") or "")
@@ -584,7 +592,6 @@ class RunnerManager:
         commits = str(payload.get("commits") or "").strip()
         replace = bool(payload.get("replace", False))
         extra = str(payload.get("extra") or "").strip()
-        strict_test = str(payload.get("strictTest") or "").strip()
 
         branch = str(payload.get("branch") or "").strip()
         fuente = str(payload.get("fuente") or "").strip()
@@ -592,11 +599,16 @@ class RunnerManager:
         execs = payload.get("execs")
         timeout = payload.get("timeout")
 
-        if strict_test:
-            if not csv_rel:
-                return False, "Modo detallado estricto requiere un CSV objetivo (--csv)."
-            tests = strict_test
-
+        if branch:
+            argv += ["--rama", branch]
+        if execs is not None and str(execs).isdigit() and int(execs) >= 1:
+            argv += ["--ejecuciones", str(int(execs))]
+        if fuente in ("worktree", "rama"):
+            argv += ["--fuente", fuente]
+        if venv:
+            argv += ["--venv", venv]
+        if timeout is not None and str(timeout).isdigit():
+            argv += ["--timeout", str(int(timeout))]
         if us:
             argv += ["--us", us]
         if csv_rel:
@@ -605,24 +617,10 @@ class RunnerManager:
             argv += ["--py", py_rel]
         if tests:
             argv += ["--test", tests]
-        if strict_test:
-            argv.append("--estricto")
-            env["SOLO_TEST_ESTRICTO"] = strict_test
         if commits:
             argv += ["--commit", commits]
         if replace:
             argv.append("--reemplazar")
-
-        if branch:
-            env["RAMA"] = branch
-        if fuente in ("worktree", "rama"):
-            env["FUENTE"] = fuente
-        if venv:
-            env["VENV"] = venv
-        if execs is not None and str(execs).isdigit() and int(execs) >= 1:
-            env["EJECUCIONES"] = str(int(execs))
-        if timeout is not None and str(timeout).isdigit():
-            env["TIMEOUT"] = str(int(timeout))
 
         if extra:
             try:
@@ -956,6 +954,16 @@ def make_handler(runner: RunnerManager):
                     status = HTTPStatus.CONFLICT if "en curso" in str(info) else HTTPStatus.BAD_REQUEST
                     return self._send_json({"ok": False, "error": info}, status)
                 return self._send_json({"ok": True, **info})
+
+            if parsed.path == "/api/runner/command":
+                try:
+                    payload = self._read_json_body()
+                except json.JSONDecodeError:
+                    return self._send_json({"ok": False, "error": "JSON inválido"}, HTTPStatus.BAD_REQUEST)
+                ok, info = runner.command_for(payload)
+                if not ok:
+                    return self._send_json({"ok": False, "error": info}, HTTPStatus.BAD_REQUEST)
+                return self._send_json({"ok": True, "command": info})
 
             if parsed.path == "/api/runner/queue":
                 try:

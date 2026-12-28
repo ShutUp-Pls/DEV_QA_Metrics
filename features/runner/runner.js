@@ -40,18 +40,12 @@ const controllers = new WeakMap();
 registerFeatureState(FEATURE_NAME, RUNNER_INITIAL_STATE);
 
 const DEFAULT_CONFIG = Object.freeze({
-  script: 'features/runner/pytest_history_oev.sh',
   rama: 'main',
   ejecuciones: 7,
   fuente: 'worktree',
   venv: '',
   timeout: 0
 });
-
-function shellQuote(arg) {
-  const s = String(arg);
-  return /^[a-zA-Z0-9_./:@=^,+~-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
-}
 
 function loadPrefs() {
   try { return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}'); }
@@ -91,6 +85,9 @@ export class QaRunner extends HTMLElement {
     this._eventSource = null;
     this._consolePinned = true;
     this._configLoaded = false;
+    this._cmdId = null;             // selección del comando mostrado; null = hay que volver a pedirlo
+    this._cmdSeq = 0;
+    this._cmdPending = null;
     this._readyPromise = null;
     this._config = { ...DEFAULT_CONFIG };
     this._linkedRepo = '';
@@ -193,7 +190,7 @@ export class QaRunner extends HTMLElement {
       <div class="rn-term" part="terminal">
         <div class="rn-term-bar">
           <span class="rn-prompt">$</span>
-          <code data-ref="cmdPreview">./features/runner/pytest_history_oev.sh</code>
+          <code data-ref="cmdPreview"></code>
           <div class="rn-row">
             <qa-button data-ref="btnCopyCmd" size="xs" title="Copiar comandos del lote">📋 Copiar</qa-button>
             <qa-button data-ref="btnRun" variant="primary" size="xs">▶ Ejecutar</qa-button>
@@ -459,11 +456,17 @@ export class QaRunner extends HTMLElement {
   }
 
   getCommand() {
-    return this._buildBatchPreview();
+    return this._cmdPreview.textContent;
   }
 
-  copyCommand() {
-    copiarAlPortapapeles(this._buildBatchPreview(), 'Comandos copiados al portapapeles');
+  async copyCommand() {
+    const text = await this._renderCommandPreview();
+    const lines = text.split('\n');
+    if (lines.every(l => l.startsWith('#'))) {
+      showToast(lines[0].slice(2), 'warn');
+      return;
+    }
+    copiarAlPortapapeles(text, 'Comandos copiados al portapapeles');
   }
 
   clearConsole() {
@@ -512,6 +515,7 @@ export class QaRunner extends HTMLElement {
         : null;
       if (data.running && data.progress) this._progress = { runId: data.runId, ...data.progress };
       this._applyQueueStatus(data);
+      if (this._cmdId === null) this._renderCommandPreview();
 
       if (data.scriptFound) {
         this._setServerVisual(data.running ? 'run' : 'ok', data.running ? 'Ejecutando...' : 'Servidor listo');
@@ -539,7 +543,7 @@ export class QaRunner extends HTMLElement {
       });
     } catch (_) {
       this._serverAvailable = false;
-      this._setServerVisual('warn', 'Solo copiar comando (inicia con: python3 server.py)');
+      this._setServerVisual('warn', 'Sin conexión (inicia con: python3 server.py)');
       this._setRunning(false);
       this._publishState({
         serverAvailable: false,
@@ -997,8 +1001,6 @@ export class QaRunner extends HTMLElement {
       csv,
       py,
       tests,
-      // Tests concretos: solo se tocan sus filas (--estricto), nunca las de otros tests
-      strict: Boolean(tests),
       commits,
       replace: st.allCommits || !specific,
       execs,
@@ -1015,45 +1017,50 @@ export class QaRunner extends HTMLElement {
     };
   }
 
-  _scriptCommand() {
-    const scriptName = this._config.script || DEFAULT_CONFIG.script;
-    if (scriptName.startsWith('/')) return scriptName;
-    return `./${scriptName.replace(/^\.\//, '')}`;
+  /**
+   * Comandos del lote (o de la historia que se ve, si está vacío), uno por línea. Los arma
+   * server.py con el mismo payload que ejecuta: lo que se copia es lo que corre la app.
+   * Lo que la app no ejecutaría sale como comentario de shell, para que pegarlo no haga nada.
+   */
+  async _fetchCommands(entries) {
+    if (!entries.length) return '# Elige una historia para ver su comando';
+    const lines = await Promise.all(entries.map(async ({ label, problem, payload }) => {
+      if (problem) return `# ${label}: ${problem}`;
+      const resp = await fetch('/api/runner/command', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.status === 404 || resp.status === 501) throw new Error('reinicia server.py: el que está abierto es anterior');
+      const data = await resp.json();
+      return data.ok ? data.command : `# ${label}: ${data.error}`;
+    }));
+    return lines.join('\n');
   }
 
-  _buildCliPreview(p) {
-    const parts = [];
-    if (p.repo) parts.push(`REPO=${shellQuote(p.repo)}`);
-    if (p.branch && p.branch !== 'main') parts.push(`RAMA=${shellQuote(p.branch)}`);
-    if (p.execs !== 7) parts.push(`EJECUCIONES=${p.execs}`);
-    if (p.fuente && p.fuente !== 'worktree') parts.push(`FUENTE=${shellQuote(p.fuente)}`);
-    if (p.venv) parts.push(`VENV=${shellQuote(p.venv)}`);
-    if (p.timeout > 0) parts.push(`TIMEOUT=${p.timeout}`);
-
-    parts.push(this._scriptCommand());
-
-    if (p.us) parts.push('--us', shellQuote(p.us));
-    if (p.csv) parts.push('--csv', shellQuote(p.csv));
-    if (p.py) parts.push('--py', shellQuote(p.py));
-    if (p.commits) parts.push('--commit', shellQuote(p.commits));
-    if (p.tests) parts.push('--test', shellQuote(p.tests));
-    if (p.strict) parts.push('--estricto');
-    if (p.replace) parts.push('--reemplazar');
-
-    return parts.join(' ');
-  }
-
-  /** Un comando por historia del lote (o el de la historia que se ve, si el lote está vacío). */
-  _buildBatchPreview() {
+  /** Actualiza el comando mostrado y devuelve su texto; solo consulta si cambió la selección. */
+  _renderCommandPreview() {
     const keys = this.getBatch();
     const active = getProjectRouteActiveStory()?.key;
-    const list = keys.length ? keys : (active ? [active] : []);
-    if (!list.length) return this._scriptCommand();
-    return list.map(k => this._buildCliPreview(this._buildStoryPayload(k))).join('\n');
-  }
-
-  _renderCommandPreview() {
-    this._cmdPreview.textContent = this._buildBatchPreview();
+    const entries = (keys.length ? keys : (active ? [active] : [])).map(k => ({
+      label: this._storyLabel(k),
+      problem: this._storyProblem(k),
+      payload: this._buildStoryPayload(k)
+    }));
+    const id = JSON.stringify(entries);
+    if (id === this._cmdId) return this._cmdPending;
+    this._cmdId = id;
+    const seq = ++this._cmdSeq;
+    this._cmdPending = this._fetchCommands(entries)
+      .catch(e => {
+        if (seq === this._cmdSeq) this._cmdId = null;   // se reintenta en la próxima consulta de estado
+        return `# No se pudo obtener el comando (${e instanceof TypeError ? 'inicia la app con: python3 server.py' : e.message})`;
+      })
+      .then(text => {
+        if (seq === this._cmdSeq) this._cmdPreview.textContent = text;
+        return text;
+      });
+    return this._cmdPending;
   }
 
   /* ── Internos: cola de ejecución ── */

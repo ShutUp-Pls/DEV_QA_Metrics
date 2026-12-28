@@ -43,6 +43,9 @@
 # =============================================================================
 set -uo pipefail
 
+# Igual para toda corrida, la lance server.py o una terminal
+export PYTHONUNBUFFERED=1
+
 # ============================ AISLAMIENTO ====================================
 # Toda ejecución que mide pasa por aislar.sh: el script se relanza a través de
 # la copia instalada (sudo bash features/runner/aislar.sh --instalar).
