@@ -147,7 +147,8 @@ export async function ensurePermission(handle, ask = false) {
 }
 
 /* ══════════════════════════════════════════════════════════════════════
- * 5 · Configuración del proyecto (config.json): defaults, lectura y escritura
+ * 5 · Configuración (config.json + config.local.json): defaults, lectura y escritura.
+ *     server.py los une al leer y, al guardar, deja en config.local.json (fuera de git) lo propio del equipo.
  * ══════════════════════════════════════════════════════════════════════ */
 
 export const FALLBACK_CFG = {
@@ -271,13 +272,15 @@ export function setCFG(cfg = {}) {
 
 let lastConfigSnapshot = null;
 
-/** Lee config.json desde la raíz del proyecto sin depender de src/. */
+/** Lee la configuración ya unida (config.json + config.local.json) vía server.py. */
 export async function readConfigJson() {
-  const url = new URL('../config.json', import.meta.url).href;
+  const url = '/api/config';
   try {
     const resp = await fetch(url, { cache: 'no-store' });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status} al cargar ${url}`);
-    const data = await resp.json();
+    if (resp.status === 404) throw new Error('server.py es de una versión anterior: reinícialo');
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok || !body.config) throw new Error(body.error || `HTTP ${resp.status} al leer la configuración`);
+    const data = body.config;
     lastConfigSnapshot = structuredClone(data);
     return { ok: true, data, url };
   } catch (e) {
@@ -289,18 +292,18 @@ export async function readConfigJson() {
   }
 }
 
-/** Carga config.json e hidrata `CFG` en memoria. */
+/** Carga la configuración e hidrata `CFG` en memoria. */
 export async function loadConfig() {
   const res = await readConfigJson();
   if (res.ok && res.data) {
     setCFG(res.data);
     return { ok: true, url: res.url, data: CFG };
   }
-  console.warn('[config] No se pudo cargar config.json, usando valores por defecto:', res.error);
+  console.warn('[config] No se pudo cargar la configuración, usando valores por defecto:', res.error);
   return { ok: false, error: res.error, data: CFG };
 }
 
-/** Escribe un objeto completo en config.json vía server.py. */
+/** Guarda la configuración completa vía server.py, que la reparte entre los dos archivos. */
 export async function writeConfigJson(cfgData) {
   const jsonText = JSON.stringify(cfgData, null, 2) + '\n';
   try {
@@ -311,22 +314,26 @@ export async function writeConfigJson(cfgData) {
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || !data.ok) {
-      return { ok: false, mode: 'error', error: data.error || `HTTP ${resp.status} al guardar config.json` };
+      return { ok: false, mode: 'error', error: data.error || `HTTP ${resp.status} al guardar la configuración` };
     }
     lastConfigSnapshot = structuredClone(cfgData);
     return { ok: true, mode: 'direct' };
   } catch (e) {
-    return { ok: false, mode: 'error', error: e?.message || 'No se pudo conectar con server.py para guardar config.json.' };
+    return { ok: false, mode: 'error', error: e?.message || 'No se pudo conectar con server.py para guardar la configuración.' };
   }
 }
 
 /**
- * Lee el config.json actual, aplica una transformación parcial sin perder el resto
- * de las secciones, persiste el resultado y sincroniza `CFG`.
+ * Lee la configuración actual, aplica una transformación parcial sin perder el resto
+ * de las secciones, persiste el resultado y sincroniza `CFG`. Si no se puede leer, no
+ * guarda nada: escribir sobre los valores por defecto borraría las demás secciones.
  */
 export async function updateConfigJson(updater) {
   const readRes = await readConfigJson();
-  const base = readRes.data || structuredClone(CFG);
+  if (!readRes.ok) {
+    return { ok: false, mode: 'error', error: `No se pudo leer la configuración: ${readRes.error?.message || readRes.error}`, config: CFG };
+  }
+  const base = readRes.data;
   const next = typeof updater === 'function' ? updater(structuredClone(base)) : { ...base, ...updater };
   const writeRes = await writeConfigJson(next);
   if (writeRes.ok) setCFG(next);

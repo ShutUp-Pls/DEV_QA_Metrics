@@ -225,6 +225,7 @@ __marimo__/
 *.patch
 
 # Archivos locales
+config.local.json
 usu*_v*.txt
 
 # Documentación interna del ciclo QA (no se publica)

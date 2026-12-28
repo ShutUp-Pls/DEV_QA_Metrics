@@ -1,7 +1,4 @@
 {
-  "RUTAS_DEFECTO": {
-    "proyecto": "/home/shutuppls/Documentos/01 - Desarrollo Github/oev-sala-grabacion"
-  },
   "ETIQUETAS": [
     {
       "id": "sin_db",
@@ -177,7 +174,7 @@
         "Por historia de usuario (todo el proyecto) tiene también tres: (1) portada con los datos del proyecto y sus historias; (2) resumen del proyecto con la salud por historia y los tops de métricas débiles y consultas duplicadas de todas ellas; (3) una hoja por cada historia, con el mismo resumen y las mismas opciones que la hoja general del informe por test. La salud del proyecto es la media de todos sus tests evaluables, no la media de las historias: una historia con más tests pesa más. Cada historia se mide en su propio último commit, que puede no ser el mismo en todas.",
         "Las tablas se pueden recortar: una tabla recortada indica en su título cuántas filas muestra del total. En el mapa de calor, las métricas de un test y la salud por historia quedan las filas de menor salud; en los históricos, los commits más recientes. La salud y los totales se calculan siempre con todos los datos, no con las filas visibles. Una tabla también se puede repartir en varias columnas, una al lado de la otra: es la misma tabla y se lee cada columna de arriba abajo.",
         "En PDF, la altura de cada hoja se ajusta al alto de su contenido para evitar cortes de texto en saltos de página.",
-        "Las opciones de contenido del último informe descargado se recuerdan en config.json (REPORT_PREFS), por separado para cada tipo de informe, y se aplican en la siguiente descarga.",
+        "Las opciones de contenido del último informe descargado se recuerdan en config.local.json (REPORT_PREFS), propio de cada equipo, por separado para cada tipo de informe, y se aplican en la siguiente descarga.",
         "Ajustes de gráficos (parámetros manuales): si el usuario modifica por teclado el objetivo, máximo, mínimo o los umbrales de una métrica, los cambios se guardan individualmente por test en la sección \"5. Ajustes de gráficos (Parámetros manuales)\" del .md junto con su motivo opcional. Al restablecer los valores por defecto, la entrada y la sección se eliminan automáticamente del .md."
       ]
     },
@@ -226,44 +223,5 @@
     "ℹ": "(i)",
     "⤷": "->",
     "↳": "->"
-  },
-  "REPORT_PREFS": {
-    "blocks": [
-      "info",
-      "states",
-      "duplicates",
-      "commitHistory",
-      "qaObservations",
-      "testHeader",
-      "testError",
-      "testMetrics",
-      "testObservations",
-      "testHistory"
-    ],
-    "order": [
-      "info",
-      "story",
-      "criteria",
-      "states",
-      "heatmap",
-      "weakest",
-      "duplicates",
-      "qaObservations",
-      "commitHistory",
-      "globalCharts",
-      "methodology",
-      "testHeader",
-      "testMetrics",
-      "testError",
-      "testDocs",
-      "testObservations",
-      "testCharts",
-      "testCode",
-      "testHistory"
-    ],
-    "inline": [
-      "testMetrics",
-      "duplicates"
-    ]
   }
 }

@@ -26,6 +26,65 @@ from urllib.parse import parse_qs, urlparse
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
+CONFIG_PATH = os.path.join(APP_DIR, "config.json")
+CONFIG_LOCAL_PATH = os.path.join(APP_DIR, "config.local.json")
+# Lo propio de cada equipo: va en config.local.json, que git ignora. El resto, en config.json, es de todos.
+CONFIG_LOCAL_KEYS = ("RUTAS_DEFECTO", "REPORT_PREFS")
+_config_lock = threading.Lock()
+
+
+def _read_json_file(path):
+    """Objeto JSON de un archivo ({} si no existe). Lanza ValueError si no es válido."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except ValueError as e:
+        raise ValueError(f"{os.path.basename(path)} no es un JSON válido: {e}") from e
+    if not isinstance(data, dict):
+        raise ValueError(f"{os.path.basename(path)} debe contener un objeto JSON")
+    return data
+
+
+def _write_json_file(path, data):
+    fd, tmp_path = tempfile.mkstemp(prefix=".qa_cfg_", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
+def read_config():
+    """config.json con lo de config.local.json encima."""
+    with _config_lock:
+        shared = _read_json_file(CONFIG_PATH)
+        if not shared:
+            raise ValueError("No se encontró config.json o está vacío")
+        return {**shared, **_read_json_file(CONFIG_LOCAL_PATH)}
+
+
+def write_config(cfg):
+    """
+    Reparte la configuración completa entre config.local.json (CONFIG_LOCAL_KEYS) y config.json. Solo escribe
+    el archivo que cambia: guardar la ruta o las preferencias no toca el que está en git.
+    """
+    if not isinstance(cfg, dict) or not any(k not in CONFIG_LOCAL_KEYS for k in cfg):
+        raise ValueError("Configuración incompleta: no se guardó nada")
+    shared = {k: v for k, v in cfg.items() if k not in CONFIG_LOCAL_KEYS}
+    with _config_lock:
+        prev_local = _read_json_file(CONFIG_LOCAL_PATH)
+        local = {**prev_local, **{k: cfg[k] for k in CONFIG_LOCAL_KEYS if k in cfg}}
+        # Primero el local: si falla, config.json conserva las claves que aún tuviera de antes
+        if local != prev_local:
+            _write_json_file(CONFIG_LOCAL_PATH, local)
+        if shared != _read_json_file(CONFIG_PATH):
+            _write_json_file(CONFIG_PATH, shared)
+
 
 def _strip_outer_quotes(raw):
     s = str(raw or "").strip()
@@ -672,6 +731,12 @@ def make_handler(runner: RunnerManager):
             parsed = urlparse(self.path)
             qs = parse_qs(parsed.query)
 
+            if parsed.path == "/api/config":
+                try:
+                    return self._send_json({"ok": True, "config": read_config()})
+                except (OSError, ValueError) as e:
+                    return self._send_json({"ok": False, "error": str(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
             if parsed.path == "/api/runner/status":
                 return self._send_json(runner.status())
 
@@ -874,20 +939,11 @@ def make_handler(runner: RunnerManager):
                     cfg_data = self._read_json_body()
                 except json.JSONDecodeError:
                     return self._send_json({"ok": False, "error": "JSON inválido"}, HTTPStatus.BAD_REQUEST)
-                cfg_path = os.path.join(APP_DIR, "config.json")
                 try:
-                    fd, tmp_path = tempfile.mkstemp(prefix=".qa_cfg_", dir=APP_DIR)
-                    try:
-                        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-                            f.write(json.dumps(cfg_data, indent=2, ensure_ascii=False) + "\n")
-                        os.replace(tmp_path, cfg_path)
-                    except Exception:
-                        if os.path.exists(tmp_path):
-                            os.unlink(tmp_path)
-                        raise
+                    write_config(cfg_data)
                 except Exception as e:
                     return self._send_json({"ok": False, "error": str(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
-                return self._send_json({"ok": True, "path": cfg_path})
+                return self._send_json({"ok": True})
 
             if parsed.path == "/api/runner/run":
                 try:

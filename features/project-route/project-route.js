@@ -1153,7 +1153,7 @@ registerFeatureState(FEATURE_NAME, {
 });
 setFeatureState(FEATURE_NAME, { formats: PROJECT_FORMATS });
 
-/** Única función del software autorizada a interpretar RUTAS_DEFECTO desde config.json. */
+/** Única función del software autorizada a interpretar RUTAS_DEFECTO (config.local.json). */
 function extractDefaultProjectRoute(cfg = {}) {
   return String(cfg?.RUTAS_DEFECTO?.proyecto || '').trim();
 }
@@ -1931,7 +1931,7 @@ export class QaProjectRoute extends HTMLElement {
     return true;
   }
 
-  /** Alterna entre editar la ruta y establecerla/guardarla en config.json. */
+  /** Alterna entre editar la ruta y establecerla/guardarla en config.local.json. */
   async toggleLock() {
     if (this.disabled) return false;
 
@@ -1964,7 +1964,7 @@ export class QaProjectRoute extends HTMLElement {
     }));
 
     if (!res.ok) {
-      showToast(res.error || 'No se pudo guardar config.json en el servidor.', 'err');
+      showToast(res.error || 'No se pudo guardar la ruta en el servidor.', 'err');
       return false;
     }
 
@@ -1976,11 +1976,11 @@ export class QaProjectRoute extends HTMLElement {
     this._emit('project-config-change', { config: res.config, route: routeToSave, mode: res.mode });
     this._emit('project-lock-change', { locked: true, path: routeToSave });
 
-    showToast('🔒 Ruta establecida y guardada en config.json.', 'ok');
+    showToast('🔒 Ruta establecida y guardada en este equipo.', 'ok');
     return true;
   }
 
-  /** Elimina la ruta por defecto de config.json y desconecta. */
+  /** Elimina la ruta por defecto de config.local.json y desconecta. */
   async clearDefaultRoute() {
     const res = await updateConfigJson(cfg => ({
       ...cfg,
@@ -1988,7 +1988,7 @@ export class QaProjectRoute extends HTMLElement {
     }));
 
     if (!res.ok) {
-      showToast(res.error || 'No se pudo actualizar config.json en el servidor.', 'err');
+      showToast(res.error || 'No se pudo eliminar la ruta en el servidor.', 'err');
       return false;
     }
 
@@ -2002,7 +2002,7 @@ export class QaProjectRoute extends HTMLElement {
   }
 
   /**
-   * Hidrata la ruta por defecto leyendo config.json (exclusivo de esta feature)
+   * Hidrata la ruta por defecto leyendo la configuración (exclusivo de esta feature)
    * y conectando vía server.py. Evita ejecuciones paralelas duplicadas.
    */
   async hydrateFromConfig() {
@@ -2633,7 +2633,7 @@ export function syncActiveProjectStory(story) {
 }
 
 /**
- * Punto único para obtener la ruta del proyecto consultando config.json
+ * Punto único para obtener la ruta del proyecto consultando la configuración
  * (exclusivamente desde esta feature) si aún no se ha hidratado.
  */
 export async function resolveProjectRoute() {

@@ -2435,7 +2435,7 @@ export class QaReport extends HTMLElement {
     });
   }
 
-  /* ── Internos: preferencias persistidas en config.json ── */
+  /* ── Internos: preferencias persistidas en config.local.json ── */
 
   /** Carga (una vez) el contenido usado en el último informe descargado de cada tipo. */
   _loadPrefs() {
@@ -2467,7 +2467,7 @@ export class QaReport extends HTMLElement {
     if (next.size) prefs.blocks = next;
   }
 
-  /** Guarda en config.json el contenido del informe recién descargado, sin tocar el del otro tipo. */
+  /** Guarda en config.local.json el contenido del informe recién descargado, sin tocar el del otro tipo. */
   async _savePrefs(mode, { blocks, order, inline, titles, rows, cols }) {
     const own = id => modeGroups(mode).includes(BLOCK_GROUP.get(id));
     const ids = DEFAULT_ORDER.filter(id => own(id) && blocks.has(id));

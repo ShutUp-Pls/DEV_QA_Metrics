@@ -1721,7 +1721,7 @@ async function initApp() {
   runnerCtrl?.checkServer();
 
   if (!cfgRes.ok) {
-    $('err').textContent = 'No se pudo cargar config.json (ejecuta la app desde un servidor local como http://localhost).';
+    $('err').textContent = `No se pudo cargar la configuración: ${cfgRes.error?.message || cfgRes.error}. La app necesita server.py (python3 server.py).`;
   }
   await resolveProjectRoute();
 }
