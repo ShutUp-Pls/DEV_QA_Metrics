@@ -3162,23 +3162,55 @@ export function inferUsMarker(preferredTest = null) {
 }
 
 /**
- * Salud global (0-100, sin tests omitidos) de una historia que no es la activa, o null si no
- * hay tests evaluables. Usa el mismo motor que la historia activa: interpreta su .md en
- * `state.md` el tiempo justo de analizar su CSV y lo deja como estaba. Es síncrona, así que
- * nada puede leer el estado prestado mientras dura.
+ * Interpreta en `state.md` el .md de una historia que no es la activa el tiempo justo de ejecutar
+ * `fn` y deja la documentación activa como estaba. `fn` debe ser síncrona, así que nada puede leer
+ * el estado prestado mientras dura.
  */
-export function saludHistoriaSinActivar(rows, mdText, mdName = '') {
-  if (!rows?.length) return null;
+function conMdPrestado(mdText, mdName, fn) {
   const guardado = { ...state.md };
   try {
     resetMd();
     if (mdText) parseMd(mdText, mdName || 'documentacion.md');
-    const R = analyze(rows);
-    return R.globalEvaluable ? R.global : null;
-  } catch (_) {
-    return null;
+    return fn();
   } finally {
     Object.assign(state.md, guardado);
+  }
+}
+
+/** Historia de usuario y observaciones QA (por nombre de test) del .md en memoria, para los informes. */
+export function documentacionDeInforme(R) {
+  return {
+    story: {
+      title: state.md.usTitle,
+      text: state.md.usStory,
+      fields: state.md.storyFields,
+      acs: state.md.acs
+    },
+    observations: new Map((R?.tests || [])
+      .map(t => [t.name, observacionesQaDe(t)])
+      .filter(([, list]) => list.length))
+  };
+}
+
+/**
+ * Informe completo de una historia que no es la activa, con el mismo motor que la activa:
+ * `{ report, story, observations }`. Lanza si no se puede analizar.
+ */
+export function informeHistoriaSinActivar(rows, mdText, mdName = '') {
+  return conMdPrestado(mdText, mdName, () => {
+    const report = analyze(rows || []);
+    return { report, ...documentacionDeInforme(report) };
+  });
+}
+
+/** Salud global (0-100, sin tests omitidos) de una historia que no es la activa, o null si no hay tests evaluables. */
+export function saludHistoriaSinActivar(rows, mdText, mdName = '') {
+  if (!rows?.length) return null;
+  try {
+    const { report } = informeHistoriaSinActivar(rows, mdText, mdName);
+    return report.globalEvaluable ? report.global : null;
+  } catch (_) {
+    return null;
   }
 }
 

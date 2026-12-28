@@ -173,9 +173,10 @@
     {
       "title": "5. Contenido del informe y gráficos",
       "items": [
-        "El informe tiene tres tipos de hoja: (1) hoja introductoria con el título, los datos del informe y la Historia de Usuario; (2) hoja general con salud global, top 10 métricas débiles, duplicadas, evolución por commit, observaciones QA, mapa de calor y esta metodología; (3) una hoja por cada test con métricas, documentación, histórico de métricas por commit y gráficos.",
+        "El informe se puede organizar por test o por historia de usuario. Por test (historia activa) tiene tres tipos de hoja: (1) hoja introductoria con el título, los datos del informe y la Historia de Usuario; (2) hoja general con salud global, top 10 métricas débiles, duplicadas, evolución por commit, observaciones QA, mapa de calor y esta metodología; (3) una hoja por cada test con métricas, documentación, histórico de métricas por commit y gráficos.",
+        "Por historia de usuario (todo el proyecto) tiene también tres: (1) portada con los datos del proyecto y sus historias; (2) resumen del proyecto con la salud por historia y los top 10 de métricas débiles y consultas duplicadas de todas ellas; (3) una hoja por cada historia, con el mismo resumen y las mismas opciones que la hoja general del informe por test. La salud del proyecto es la media de todos sus tests evaluables, no la media de las historias: una historia con más tests pesa más. Cada historia se mide en su propio último commit, que puede no ser el mismo en todas.",
         "En PDF, la altura de cada hoja se ajusta al alto de su contenido para evitar cortes de texto en saltos de página.",
-        "Las opciones de contenido del último informe descargado se recuerdan en config.json (REPORT_PREFS) y se aplican en la siguiente descarga.",
+        "Las opciones de contenido del último informe descargado se recuerdan en config.json (REPORT_PREFS), por separado para cada tipo de informe, y se aplican en la siguiente descarga.",
         "Ajustes de gráficos (parámetros manuales): si el usuario modifica por teclado el objetivo, máximo, mínimo o los umbrales de una métrica, los cambios se guardan individualmente por test en la sección \"5. Ajustes de gráficos (Parámetros manuales)\" del .md junto con su motivo opcional. Al restablecer los valores por defecto, la entrada y la sección se eliminan automáticamente del .md."
       ]
     },

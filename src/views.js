@@ -34,7 +34,7 @@ import {
 } from '../components/index.js';
 import {
   CFG, label, metricaOculta, prioridadQaInfo, isProjectRouteConnected, syncActiveProjectStory,
-  colorTest, colorMetrica, locatePythonTest, verifyTestStepsInPython,
+  colorSalud, colorTest, colorMetrica, locatePythonTest, verifyTestStepsInPython,
   getProjectCsvFiles, getProjectMdFiles, getProjectPyFiles, getProjectPairs
 } from '../features/index.js';
 
@@ -1510,6 +1510,21 @@ export function globalChartSpec(kind, report = state.report.data) {
       const commit = R.commits[i];
       if (commit?.hash) copiarAlPortapapeles(commit.hash, `Commit ${commit.hash.slice(0, 7)} copiado`);
     }
+  };
+}
+
+/** Salud de cada historia del proyecto (0-100) para el informe por historia de usuario. */
+export function projectChartSpec(stories) {
+  const salud = R => (R.globalEvaluable ? R.global : null);
+  return {
+    type: 'bar',
+    labels: stories.map(s => s.short),
+    values: stories.map(s => salud(s.report) ?? 0),
+    colors: stories.map(s => rgb(colorSalud(salud(s.report), { solid: true }))),
+    title: 'Salud por historia de usuario (0-100) en su último commit',
+    horizontal: true,
+    min: 0,
+    max: 100
   };
 }
 

@@ -5,11 +5,11 @@
 //   · Bebe solo de ../common.js, ../interactions.js y ../../components/index.js.
 //   · Nunca importa de src/, de features/index.js ni de otras features.
 //   · Única fuente de verdad del formato y la descarga de informes: los datos del dominio
-//     llegan mediante hooks (getContext, getTestDoc, chartSpecs, collectCode).
+//     llegan mediante hooks (getContext, getProject, getTestDoc, chartSpecs, collectCode).
 //   · Administra el estado global `report` en ../interactions.js.
 
 import {
-  CFG, label, DUP, ABSOLUTE, metricaOculta, prioridadQaInfo,
+  CFG, label, piso, DUP, ABSOLUTE, metricaOculta, prioridadQaInfo,
   colorSalud, colorTest, colorMetrica,
   readConfigJson, updateConfigJson
 } from '../common.js';
@@ -29,6 +29,7 @@ import {
   getThemeAttr,
   setThemeAttr,
   createModal,
+  createContextMenu,
   createChecklist,
   showToast,
   descargarBlob,
@@ -41,7 +42,7 @@ const TAG_NAME = 'qa-report';
 const FEATURE_NAME = 'report';
 const CSS_URL = new URL('./report.css', import.meta.url).href;
 const DOWNLOAD_GAP_MS = 150;
-const PREVIEW_MAX_TESTS = 3;
+const PREVIEW_MAX = 3;
 const OBS_TOP = 5;
 const PREVIEW_DEBOUNCE_MS = 450;
 const PREFS_KEY = 'REPORT_PREFS';
@@ -58,8 +59,12 @@ registerFeatureState(FEATURE_NAME, REPORT_INITIAL_STATE);
  * Catálogo de bloques de contenido del informe (única fuente de verdad de lo que puede activarse).
  *   · group: tipo de hoja donde aparece el bloque:
  *       'intro'   (hoja introductoria: título, datos del informe e Historia de Usuario),
- *       'general' (hoja general: información de todos los tests),
- *       'test'    (una hoja por cada test seleccionado).
+ *       'general' (resumen de una historia de usuario: información de todos sus tests),
+ *       'test'    (una hoja por cada test seleccionado),
+ *       'projIntro' (portada del proyecto) y 'project' (resumen del proyecto).
+ *     Qué hojas lleva cada informe lo decide REPORT_MODES. 'general' está en los dos: el informe por
+ *     test lo usa una vez y el informe por historia lo repite en cada historia, con el mismo código.
+ *     Un bloque nuevo en 'general' aparece, por tanto, en ambos informes.
  *   · formats: formatos que soportan el bloque.
  *   · on: activado por defecto.
  * Activar o desactivar un bloque solo decide si se incluye; nunca altera su contenido.
@@ -83,21 +88,87 @@ const REPORT_BLOCKS = Object.freeze([
   { id: 'testObservations', group: 'test', label: 'Observaciones QA', formats: ['pdf', 'md'], on: true },
   { id: 'testCode', group: 'test', label: 'Código del test', formats: ['pdf', 'md'], on: false },
   { id: 'testHistory', group: 'test', label: 'Histórico de métricas por commit', formats: ['pdf', 'md'], on: true },
-  { id: 'testCharts', group: 'test', label: 'Gráficos de evolución por métrica', formats: ['pdf'], on: false }
+  { id: 'testCharts', group: 'test', label: 'Gráficos de evolución por métrica', formats: ['pdf'], on: false },
+  { id: 'projInfo', group: 'projIntro', label: 'Información introductoria', formats: ['pdf', 'md'], on: true },
+  { id: 'projStories', group: 'projIntro', label: 'Historias de usuario', formats: ['pdf', 'md'], on: true },
+  { id: 'projStates', group: 'project', label: 'Información introductoria', formats: ['pdf', 'md'], on: true },
+  { id: 'projHealth', group: 'project', label: 'Salud por historia', formats: ['pdf', 'md'], on: true },
+  { id: 'projCharts', group: 'project', label: 'Visión gráfica del proyecto', formats: ['pdf'], on: false },
+  { id: 'projWeakest', group: 'project', label: 'Top 10 métricas más débiles', formats: ['pdf', 'md'], on: true },
+  { id: 'projDuplicates', group: 'project', label: 'Consultas duplicadas (top 10)', formats: ['pdf', 'md'], on: true },
+  { id: 'projObservations', group: 'project', label: 'Observaciones QA (resumen por prioridad)', formats: ['pdf', 'md'], on: true },
+  { id: 'projMethodology', group: 'project', label: 'Metodología', formats: ['pdf', 'md'], on: true }
 ]);
 
-/** Tipos de hoja del informe, en el orden en que aparecen en el documento y en las opciones avanzadas. */
-const REPORT_SHEETS = Object.freeze([
-  { id: 'intro', label: '1 · Hoja introductoria' },
-  { id: 'general', label: '2 · Hoja general' },
-  { id: 'test', label: '3 · Hoja por test' }
-]);
+/**
+ * Formas de organizar el informe. Comparten diálogo, opciones y vista previa; cambian las hojas y qué se elige.
+ *   · sheets: hojas en el orden del documento y de las opciones avanzadas (`group` del catálogo).
+ *   · off: bloques que en este informe empiezan desactivados aunque su valor por defecto sea activo.
+ *   · charts: bloques que activa «Incluir gráficos en el PDF».
+ */
+const REPORT_MODES = Object.freeze({
+  test: Object.freeze({
+    menu: '🧪 Por test',
+    menuTitle: 'Resumen de la historia activa y una hoja por cada test',
+    heading: 'por test',
+    sheets: [
+      { group: 'intro', label: '1 · Hoja introductoria' },
+      { group: 'general', label: '2 · Hoja general' },
+      { group: 'test', label: '3 · Hoja por test' }
+    ],
+    off: [],
+    charts: ['globalCharts', 'testCharts'],
+    one: 'test',
+    many: 'tests',
+    pick: 'Selecciona los tests a incluir en el informe',
+    pickOne: 'Selecciona al menos un test',
+    none: 'Sin tests seleccionados',
+    selected: 'seleccionados',
+    current: 'Seleccionar solo el test activo',
+    search: 'Buscar por nombre o AC...',
+    empty: 'No hay tests disponibles.',
+    noMatch: 'No hay tests que coincidan con la búsqueda.'
+  }),
+  story: Object.freeze({
+    menu: '📚 Por historia de usuario',
+    menuTitle: 'Resumen del proyecto y una hoja por cada historia de usuario',
+    heading: 'por historia de usuario',
+    sheets: [
+      { group: 'projIntro', label: '1 · Portada del proyecto' },
+      { group: 'project', label: '2 · Resumen del proyecto' },
+      { group: 'general', label: '3 · Hoja por historia' }
+    ],
+    // La metodología ya va en el resumen del proyecto: repetirla en cada historia es opcional
+    off: ['methodology'],
+    charts: ['projCharts', 'globalCharts'],
+    one: 'historia',
+    many: 'historias',
+    pick: 'Selecciona las historias a incluir en el informe',
+    pickOne: 'Selecciona al menos una historia',
+    none: 'Sin historias seleccionadas',
+    selected: 'seleccionadas',
+    current: 'Seleccionar solo la historia activa',
+    search: 'Buscar por nombre de la historia...',
+    empty: 'No hay historias disponibles.',
+    noMatch: 'No hay historias que coincidan con la búsqueda.'
+  })
+});
+
+const modeKey = mode => (Object.hasOwn(REPORT_MODES, mode) ? mode : 'test');
+const modeGroups = mode => REPORT_MODES[mode].sheets.map(s => s.group);
+/** Todas las hojas, en un orden válido para los dos informes (el panel oculta las que no son del actual). */
+const SHEET_GROUPS = Object.freeze(['intro', 'projIntro', 'project', 'general', 'test']);
+
+/** Bloques de un informe que soporta el formato, opcionalmente solo los de una hoja. */
+const blocksFor = (format, mode, group = null) => {
+  const groups = group ? [group] : modeGroups(mode);
+  return REPORT_BLOCKS.filter(b => b.formats.includes(format) && groups.includes(b.group));
+};
+const defaultBlocks = (mode = 'test') => new Set(REPORT_BLOCKS
+  .filter(b => b.on && modeGroups(mode).includes(b.group) && !REPORT_MODES[mode].off.includes(b.id))
+  .map(b => b.id));
 
 const TEST_BLOCK_IDS = REPORT_BLOCKS.filter(b => b.group === 'test').map(b => b.id);
-const CHART_BLOCK_IDS = ['globalCharts', 'testCharts'];
-const defaultBlocks = () => new Set(REPORT_BLOCKS.filter(b => b.on).map(b => b.id));
-const blocksFor = (format, group = null) =>
-  REPORT_BLOCKS.filter(b => b.formats.includes(format) && (!group || b.group === group));
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -121,6 +192,14 @@ function normalizeOrder(saved = []) {
   for (const id of DEFAULT_ORDER) if (!seen.has(id)) out.push(id);
   return out;
 }
+
+/** Preferencias de contenido de un informe: bloques activos, su orden y los que comparten fila. */
+const defaultPrefs = mode => ({ blocks: defaultBlocks(mode), order: [...DEFAULT_ORDER], inline: new Set() });
+
+/** Preferencias guardadas de cada informe; antes del informe por historia se guardaban sin separar y son las de «por test». */
+const splitSavedPrefs = saved => (saved?.test || saved?.story
+  ? { ...(saved.test ? { test: saved.test } : {}), ...(saved.story ? { story: saved.story } : {}) }
+  : saved?.blocks ? { test: saved } : {});
 
 /**
  * Registra marcas de sección sobre `arr` (que va recibiendo contenido) y, con `apply()`,
@@ -148,6 +227,17 @@ function sectionRecorder(arr, order) {
  * 1 · Alcance y agregación del informe
  * ══════════════════════════════════════════════════════════════════════ */
 
+const esEvaluable = t => !t.skipping && !t.unexecuted && !t.excluded;
+
+/** Salud global de un grupo de tests: la media de los evaluables. */
+function saludMedia(tests) {
+  const evaluados = tests.filter(esEvaluable);
+  return {
+    global: evaluados.length ? Math.round(evaluados.reduce((s, t) => s + t.score, 0) / evaluados.length) : 0,
+    globalEvaluable: evaluados.length > 0
+  };
+}
+
 /**
  * Construye un informe acotado a un subconjunto de tests bajo exactamente la misma
  * lógica de agregación que el informe completo, sin mutar `R`.
@@ -173,10 +263,6 @@ function scopeReport(R, indices = null, mode = 'all') {
   const tests = validIdx.map(i => R.tests[i]);
   if (!tests.length) return null;
 
-  const evaluados = tests.filter(t => !t.skipping && !t.unexecuted && !t.excluded);
-  const global = evaluados.length
-    ? Math.round(evaluados.reduce((s, t) => s + t.score, 0) / evaluados.length)
-    : 0;
   const dupTests = tests.filter(t => !t.unexecuted && !t.excluded && t.dup > (t.metrics[DUP]?.ok ?? CFG.DUP_OK)).length;
   const perCommit = R.commits.map((_, i) => ({ n: tests.filter(t => t.xs.includes(i)).length }));
 
@@ -189,8 +275,7 @@ function scopeReport(R, indices = null, mode = 'all') {
   return {
     ...R,
     tests,
-    global,
-    globalEvaluable: evaluados.length > 0,
+    ...saludMedia(tests),
     dupTests,
     perCommit,
     scope: {
@@ -202,15 +287,54 @@ function scopeReport(R, indices = null, mode = 'all') {
   };
 }
 
-/** Datos agregados que consumen los informes (PDF y Markdown). */
-function buildReportSummary(R) {
+const byWeakness = (a, b) => a.m.score - b.m.score;
+/**
+ * Entre historias muchas métricas empatan a 0: va antes la que más supera su objetivo, en proporción
+ * (las que no tienen, de tests que nunca pasaron, al final), no la de la primera historia.
+ */
+const excess = ({ c, m }) => (m.target == null ? -Infinity : (m.v - m.target) / Math.max(Math.abs(m.target), piso(c) || 1));
+const byWeaknessAcross = (a, b) => byWeakness(a, b) || Math.sign(excess(b) - excess(a)) || 0;
+const byDuplicates = (a, b) => b.t.dup - a.t.dup;
+
+/** Rankings de los tests de una historia; `us` la identifica cuando el informe reúne varias. */
+function buildReportSummary(R, us = '') {
   const peores = [];
-  R.tests.filter(t => !t.skipping && !t.unexecuted && !t.excluded).forEach(t =>
-    R.cols.filter(c => !ABSOLUTE.has(c) && !t.metrics[c].ignored).forEach(c => peores.push({ t, c, m: t.metrics[c] }))
+  R.tests.filter(esEvaluable).forEach(t =>
+    R.cols.filter(c => !ABSOLUTE.has(c) && !t.metrics[c].ignored).forEach(c => peores.push({ us, t, c, m: t.metrics[c] }))
   );
-  peores.sort((a, b) => a.m.score - b.m.score);
-  const dups = R.tests.filter(t => !t.unexecuted && !t.excluded && t.dup > 0).sort((a, b) => b.dup - a.dup);
+  peores.sort(byWeakness);
+  const dups = R.tests.filter(t => !t.unexecuted && !t.excluded && t.dup > 0).map(t => ({ us, t })).sort(byDuplicates);
   return { peores, dups };
+}
+
+/** Proyecto acotado a las historias elegidas (`indices` nulo = todas), con sus datos agregados. */
+function scopeProject(project, indices = null) {
+  const all = project?.stories || [];
+  const stories = (indices ? indices.map(i => all[i]).filter(Boolean) : all)
+    .map(s => ({ ...s, report: scopeReport(s.report) }));
+  if (!stories.length) return null;
+
+  const tests = stories.flatMap(s => s.report.tests);
+  const parts = stories.map(s => buildReportSummary(s.report, s.short));
+  const commits = new Map(stories.flatMap(s => s.report.commits.map(c => [String(c.hash).slice(0, 7), c])));
+  const lasts = stories.map(s => s.report.last).filter(l => l?.hash);
+  const time = v => Date.parse(String(v || '').replace(' ', 'T')) || 0;
+  const last = lasts.reduce((a, b) => (!a || time(b.fecha) > time(a.fecha) ? b : a), null);
+
+  return {
+    name: project.name || '',
+    stories,
+    totalStories: all.length,
+    tests,
+    ...saludMedia(tests),
+    commitCount: commits.size,
+    last,
+    lastRun: lasts.map(l => String(l.fechaEjecucion || '')).sort().at(-1) || '',
+    enUltimo: last ? lasts.filter(l => String(l.hash).slice(0, 7) === String(last.hash).slice(0, 7)).length : 0,
+    refMode: stories[0].report.refMode,
+    peores: parts.flatMap(p => p.peores).sort(byWeaknessAcross),
+    dups: parts.flatMap(p => p.dups).sort(byDuplicates)
+  };
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -347,6 +471,9 @@ function pdfSafe(s) {
     .replace(/ {2,}/g, ' ').trim();
 }
 
+/** Como `pdfSafe`, pero conserva los saltos de línea. */
+const pdfSafeLines = s => String(s ?? '').split('\n').map(pdfSafe).join('\n');
+
 function pdfSafeCode(s) {
   if (s == null) return '';
   return String(s)
@@ -369,6 +496,16 @@ function scopeLabel(R) {
   if (!sc || sc.mode === 'all') return '';
   if (sc.mode === 'single') return `1/${sc.totalTests} · ${sc.testName}`;
   return `${sc.selectedCount}/${sc.totalTests} seleccionados`;
+}
+
+/** Nombre del informe por historia: proyecto, historias incluidas si no son todas y último commit. */
+function exportProjectFileName(P, ext) {
+  const slug = v => String(v || '').replace(/[^\p{L}\p{N}_-]+/gu, '_').replace(/^_+|_+$/g, '').slice(0, 60);
+  const sh = P.last?.hash ? String(P.last.hash).slice(0, 7) : 'sin_commits';
+  const scope = P.stories.length === P.totalStories
+    ? ''
+    : `_${P.stories.length === 1 ? slug(P.stories[0].short) : `${P.stories.length}historias`}`;
+  return `informe_proyecto_${slug(P.name) || 'metricas'}${scope}_${sh}.${ext}`;
 }
 
 function exportFileName(R, ext, fileBase = '') {
@@ -404,18 +541,114 @@ function buildTestHistoryData(R, t) {
 const sortObs = list =>
   [...(list || [])].sort((a, b) => prioridadQaInfo(a.priority).rank - prioridadQaInfo(b.priority).rank);
 
-/** Observaciones QA de los tests del informe, ordenadas por prioridad y luego por nombre de test. */
-function collectObservations(R, getObservations) {
+/**
+ * Observaciones QA más prioritarias, ordenadas por prioridad, historia y nombre de test.
+ * Cada fuente es una historia: `{ report, getObservations, us }`.
+ */
+function collectObservations(sources) {
   const out = [];
-  for (const t of R.tests) {
-    for (const o of getObservations(t) || []) {
-      out.push({ t, comment: o.comment, info: prioridadQaInfo(o.priority) });
+  for (const { report, getObservations, us = '' } of sources) {
+    for (const t of report.tests) {
+      for (const o of getObservations(t) || []) {
+        out.push({ us, t, comment: o.comment, info: prioridadQaInfo(o.priority) });
+      }
     }
   }
   return out
-    .sort((a, b) => a.info.rank - b.info.rank || a.t.name.localeCompare(b.t.name))
+    .sort((a, b) => a.info.rank - b.info.rank
+      || a.us.localeCompare(b.us, undefined, { numeric: true })
+      || a.t.name.localeCompare(b.t.name))
     .slice(0, OBS_TOP);
 }
+
+/*
+ * Tablas `{ head, rows }` que comparten el PDF, el Markdown, el resumen de una historia y el del
+ * proyecto. Con `byStory` llevan delante la historia de cada fila. Una celda es un texto o
+ * `{ content, fill }`; `fill` solo lo usa el PDF.
+ */
+
+const storyCol = (byStory, v) => (byStory ? [v] : []);
+
+const weakestTable = (peores, byStory = false) => ({
+  head: [...storyCol(byStory, 'Historia'), 'Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score'],
+  rows: peores.slice(0, 10).map(p => [
+    ...storyCol(byStory, p.us),
+    p.t.name,
+    label(p.c),
+    fmt(p.m.v),
+    fmt(p.m.target),
+    targetKindLbl(p.m),
+    fmt(p.m.hMax),
+    { content: p.m.score, fill: colorSalud(p.m.score) }
+  ])
+});
+
+const duplicatesTable = (dups, byStory = false) => ({
+  head: ['#', ...storyCol(byStory, 'Historia'), 'Test', 'Duplicadas', 'Score', 'Máx. hist.'],
+  rows: dups.slice(0, 10).map(({ us, t }, i) => {
+    const dm = t.metrics[DUP];
+    return [
+      String(i + 1),
+      ...storyCol(byStory, us),
+      t.name,
+      fmt(dm.v),
+      { content: dm.score, fill: colorSalud(dm.score) },
+      fmt(dm.hMax)
+    ];
+  })
+});
+
+const observationsTable = (obs, byStory = false) => ({
+  head: [...storyCol(byStory, 'Historia'), 'Test', 'Prioridad', 'Comentario'],
+  rows: obs.map(o => [
+    ...storyCol(byStory, o.us),
+    o.t.name.replace(/^test_/, ''),
+    { content: o.info.value, fill: o.info.color },
+    o.comment
+  ])
+});
+
+/** Salud y estado de los tests de cada historia, con el total del proyecto en la última fila. */
+function storiesHealthTable(P) {
+  const row = (name, R, last) => {
+    const n = fn => String(R.tests.filter(fn).length);
+    return [
+      name,
+      { content: R.globalEvaluable ? R.global : '-', fill: colorSalud(R.globalEvaluable ? R.global : null) },
+      String(R.tests.length),
+      n(esEvaluable),
+      n(t => esEvaluable(t) && t.failing),
+      n(t => t.skipping && !t.unexecuted && !t.excluded),
+      n(t => t.excluded),
+      n(t => t.unexecuted && !t.excluded),
+      n(t => t.avisos?.some(a => a.id === 'sin_asentar')),
+      last?.hash ? String(last.hash).slice(0, 7) : '-'
+    ];
+  };
+  return {
+    head: ['Historia', 'Salud', 'Tests', 'Evaluados', 'No pasan', 'Omitidos', 'Excluidos', 'Sin ejecutar', 'Obj. sin asentar', 'Último commit'],
+    rows: [
+      ...P.stories.map(s => row(storyName(s), s.report, s.report.last)),
+      row(P.stories.length === 1 ? 'Total' : `Total (${P.stories.length} historias)`, P, P.last)
+    ]
+  };
+}
+
+/** Historias del informe: qué pide cada una y cuánto la cubre. */
+const storiesTable = P => ({
+  head: ['Historia de usuario', 'Descripción', 'Criterios', 'Tests'],
+  rows: P.stories.map(s => {
+    const clauses = storyClauses(s.story).filter(([, v]) => v);
+    return [
+      storyName(s),
+      clauses.length
+        ? clauses.map(([k, v]) => `${k}: ${v}`).join('\n').replace(/\n\s*\n/g, '\n')
+        : (String(s.story?.text || '').trim() || '-'),
+      String((s.story?.acs || []).length),
+      String(s.report.tests.length)
+    ];
+  })
+});
 
 /** Datos tabulares de evolución global por commit (equivalente tabular del gráfico global). */
 function buildGlobalHistoryRows(R) {
@@ -432,6 +665,16 @@ function buildGlobalHistoryRows(R) {
 /* ══════════════════════════════════════════════════════════════════════
  * 3 · Generadores de informe (PDF y Markdown)
  * ══════════════════════════════════════════════════════════════════════ */
+
+const NO_CONTENT = 'El contenido seleccionado no genera ninguna sección para este informe.';
+const SALUD_PROYECTO = 'Salud del proyecto';
+
+/** Historia del proyecto como fuente de observaciones QA (llegan ya leídas de su .md, por nombre de test). */
+const storySource = s => ({
+  report: s.report,
+  us: s.short,
+  getObservations: t => s.observations?.get(t.name) || []
+});
 
 const SHEET_TOP = 14;
 const SHEET_BOTTOM = 12;
@@ -498,6 +741,9 @@ const isPending = v => !String(v ?? '').trim() || /^pendiente de definir\.?$/i.t
 /** Título de la historia sin el prefijo "Documentación de Pruebas". */
 const storyHeading = story =>
   String(story?.title || '').replace(/^documentaci[oó]n\s+de\s+pruebas\s*[:\-–—]\s*/i, '').trim();
+
+/** Nombre de una historia del proyecto: su título o, si no tiene, el del par de archivos. */
+const storyName = s => storyHeading(s.story) || s.label || s.short || '';
 
 /** Cláusulas Como / Quiero / Para de la historia ('' si están pendientes). */
 function storyClauses(story) {
@@ -568,11 +814,33 @@ function avisosRows(R) {
   ];
 }
 
-/** Pares campo/valor de la información introductoria de la hoja general (sin repetir la hoja introductoria). */
-function generalIntroRows(R, withTotal = true) {
+/** Pares campo/valor de la portada del proyecto. */
+function projectInfoRows(P) {
+  const nStories = P.stories.length === P.totalStories
+    ? String(P.totalStories)
+    : `${P.stories.length} (${P.stories.length}/${P.totalStories} seleccionadas)`;
+  return [
+    ['Proyecto', P.name || '-'],
+    ['Último commit medido', P.last?.hash ? String(P.last.hash).slice(0, 7) : '-'],
+    ['Historias incluidas', nStories],
+    ['Fecha de ese commit', P.last?.fecha ? String(P.last.fecha).slice(0, 19) : '-'],
+    ['Tests incluidos', String(P.tests.length)],
+    ['Última ejecución de tests', P.lastRun ? P.lastRun.slice(0, 19) : '-'],
+    ['Commits analizados', String(P.commitCount)],
+    ['Historias medidas en ese commit', P.last ? `${P.enUltimo} de ${P.stories.length}` : '-'],
+    ['Referencia de puntuación', refLbl(P.refMode)],
+    ['Informe generado', new Date().toLocaleString('es-CL')]
+  ];
+}
+
+/**
+ * Pares campo/valor con la salud y el estado de los tests (sin repetir la hoja introductoria).
+ * `R` es el informe de una historia o el proyecto acotado.
+ */
+function generalIntroRows(R, withTotal = true, saludLbl = 'Salud global') {
   const cntOf = fn => String(R.tests.filter(fn).length);
   return [
-    ['Salud global', { content: R.globalEvaluable ? `${R.global}/100` : '-', fill: colorSalud(R.globalEvaluable ? R.global : null) }],
+    [saludLbl, { content: R.globalEvaluable ? `${R.global}/100` : '-', fill: colorSalud(R.globalEvaluable ? R.global : null) }],
     ...(withTotal ? [['Tests totales', String(R.tests.length)]] : []),
     ['Omitidos', cntOf(t => t.skipping && !t.unexecuted && !t.excluded)],
     ['Excluidos por etiqueta', cntOf(t => t.excluded)],
@@ -616,6 +884,181 @@ function testIntroRows(R, t, story, dData) {
 /** Convierte pares campo/valor (con celdas coloreadas del PDF) a filas de texto para Markdown. */
 const mdRows = rows => rows.map(([k, v]) => [k, v && typeof v === 'object' ? v.content : v]);
 
+const A4_W = 297;
+
+/** Documento PDF por hojas: cada una ocupa una página con la altura exacta de su contenido. */
+function createPdfDoc() {
+  const jsPDF = window.jspdf?.jsPDF;
+  if (!jsPDF) throw new Error('jsPDF no está disponible.');
+  let doc = null;
+  return {
+    /** Añade una hoja cuya altura se ajusta al alto real de su contenido (medido en un documento auxiliar). */
+    addSheet(renderFn) {
+      const scratch = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [A4_W, SHEET_MAX_H] });
+      unifyTables(scratch);
+      const endY = renderFn(scratch, SHEET_TOP, true);
+      const pageH = Math.min(SHEET_MAX_H, Math.max(SHEET_MIN_H, Math.ceil(endY + SHEET_BOTTOM)));
+      const orient = A4_W > pageH ? 'landscape' : 'portrait';
+      doc ? doc.addPage([A4_W, pageH], orient) : (doc = new jsPDF({ orientation: orient, unit: 'mm', format: [A4_W, pageH] }));
+      unifyTables(doc);
+      renderFn(doc, SHEET_TOP, false);
+    },
+    /** Numera las páginas y devuelve el archivo. */
+    finish() {
+      if (!doc) throw new Error(NO_CONTENT);
+      const n = doc.getNumberOfPages();
+      for (let p = 1; p <= n; p++) { doc.setPage(p); doc.setFontSize(8); doc.setTextColor(120); doc.text(`Página ${p} de ${n}`, A4_W - 8, doc.internal.pageSize.getHeight() - 5, { align: 'right' }); }
+      return doc.output('blob');
+    }
+  };
+}
+
+/**
+ * Añade una hoja compuesta por bloques: título y `parts[id](td, y, W, measure)`, que dibuja el bloque y
+ * devuelve dónde terminó, para los bloques de `group` con `shown[id]`, en el orden y las filas elegidos.
+ */
+function addBlockSheet(pdf, { title, group, shown, parts, order, inline }) {
+  const rows = layoutRows(idsOf(order, group), inline, shown);
+  if (!rows.length) return;
+  pdf.addSheet((td, startY, measure) => {
+    const W = td.internal.pageSize.getWidth();
+    const y = pdfSheetTitle(td, title, startY, W);
+    return pdfColumns(rows, W, y, (id, top, width) => parts[id](td, top, width, measure));
+  });
+}
+
+/** Tabla de un ranking o resumen en el PDF; sin filas muestra `empty` en la columna del test. */
+function pdfTable(td, y, title, { head, rows }, { empty = '', ...opts } = {}) {
+  const emptyRow = head.map((h, i) => (i === Math.max(0, head.indexOf('Test')) ? empty : ''));
+  td.autoTable({
+    startY: y, margin: SMALL_MARGIN, theme: 'grid',
+    styles: { fontSize: 8 },
+    didParseCell: colorCell,
+    ...opts,
+    head: [tableTitle(title, head.length), head],
+    body: rows.length ? rows : [emptyRow]
+  });
+  return td.lastAutoTable.finalY + 8;
+}
+
+const pdfWeakest = (td, y, peores, byStory) => pdfTable(td, y,
+  'Top 10 métricas más débiles (último commit)', weakestTable(peores, byStory),
+  { empty: 'Sin métricas evaluadas (tests omitidos)' });
+
+const pdfDuplicates = (td, y, dups, byStory) => pdfTable(td, y,
+  'Consultas duplicadas (top 10)', duplicatesTable(dups, byStory),
+  { empty: 'Sin consultas duplicadas' });
+
+function pdfObservations(td, y, obs, byStory = false) {
+  const { head, rows } = observationsTable(obs, byStory);
+  const k = byStory ? 1 : 0;
+  return pdfTable(td, y, `Observaciones QA (top ${OBS_TOP})`, {
+    head,
+    rows: rows.map(r => r.map((v, i) => {
+      if (v?.fill) return { ...v, content: pdfSafe(v.content) };
+      return i === r.length - 1 ? (pdfSafe(v) || '-') : v;
+    }))
+  }, {
+    styles: { fontSize: 8, cellPadding: 2, valign: 'middle' },
+    columnStyles: {
+      ...(byStory ? { 0: { cellWidth: 20 } } : {}),
+      [k]: { cellWidth: 56, fontSize: 7.2 },
+      [k + 1]: { cellWidth: 24, halign: 'center' }
+    }
+  });
+}
+
+function pdfMethodology(td, top, W) {
+  let y = pdfHeading(td, 'Metodología', top + 2) + 2;
+  for (const sec of CFG.METODOLOGIA) {
+    td.setFont(undefined, 'bold'); td.setFontSize(10.5); td.setTextColor(37, 99, 235); td.text(pdfSafe(sec.title), SMALL_MARGIN.left, y); y += 5;
+    td.setFont(undefined, 'normal'); td.setFontSize(9); td.setTextColor(40);
+    for (const s of sec.items) { const L = td.splitTextToSize('- ' + pdfSafe(s), W - 20); td.text(L, SMALL_MARGIN.left + 2, y); y += L.length * 4 + 1; }
+    y += 2;
+  }
+  return y;
+}
+
+/** Gráficos en cuadrícula; cada elemento es `{ spec, w, h }` con su tamaño en píxeles (misma proporción por fila). */
+function pdfCharts(td, top, W, measure, title, charts, perRow) {
+  const y = pdfHeading(td, title, top + 2) + 1;
+  const gw = (W - 16 - 6 * (perRow - 1)) / perRow;
+  const gh = Math.max(...charts.map(c => gw * c.h / c.w));
+  if (!measure) charts.forEach(({ spec, w, h }, j) => {
+    const cv = document.createElement('canvas');
+    const sized = { ...spec, size: { w, h } };
+    const ch = spec.type === 'bar' ? createBarChart(cv, sized) : createLineChart(cv, sized);
+    if (ch) td.addImage(chartToPng(cv, ch), 'PNG', SMALL_MARGIN.left + (j % perRow) * (gw + 6), y + Math.floor(j / perRow) * (gh + 3), gw, gw * h / w);
+  });
+  return y + Math.ceil(charts.length / perRow) * (gh + 3) + 5;
+}
+
+/**
+ * Hoja con el resumen de una historia de usuario: la «Hoja general» del informe por test y la
+ * hoja de cada historia del informe por historia.
+ */
+function addStorySummarySheet(pdf, R, {
+  title, withTotal, blocks, order, inline, chartSpecs, getObservations
+}) {
+  const on = id => blocks.has(id);
+  const S = buildReportSummary(R);
+  const obsList = on('qaObservations') ? collectObservations([{ report: R, getObservations }]) : [];
+  const globalSpec = typeof chartSpecs?.global === 'function' ? chartSpecs.global : null;
+
+  const shown = {
+    states: on('states'),
+    weakest: on('weakest'),
+    duplicates: on('duplicates'),
+    commitHistory: on('commitHistory') && R.tests.length > 1 && R.commits.length > 0,
+    globalCharts: Boolean(on('globalCharts') && window.Chart && globalSpec),
+    qaObservations: obsList.length > 0,
+    heatmap: on('heatmap') && R.tests.length > 1,
+    methodology: on('methodology') && CFG.METODOLOGIA.length > 0
+  };
+
+  const parts = {
+    states: (td, y, W) => pdfFieldGrid(td, generalIntroRows(R, withTotal), y, W, 'Información introductoria') + 8,
+    weakest: (td, y) => pdfWeakest(td, y, S.peores),
+    duplicates: (td, y) => pdfDuplicates(td, y, S.dups),
+    commitHistory: (td, y) => {
+      const gHist = buildGlobalHistoryRows(R);
+      td.autoTable({
+        startY: y, margin: SMALL_MARGIN, theme: 'grid',
+        styles: { fontSize: 7.5, halign: 'center', cellPadding: 1.5 },
+        columnStyles: { 0: { halign: 'left', font: 'courier' } },
+        head: [tableTitle('Evolución de ejecuciones por commit', 3), ['Commit', 'Fecha', 'Ejecutados']],
+        body: gHist.map(r => [r.hashShort, r.fechaShort, r.n]),
+        didParseCell: d => {
+          if (d.section === 'body' && d.row.index === gHist.length - 1) d.cell.styles.fontStyle = 'bold';
+        }
+      });
+      return td.lastAutoTable.finalY + 8;
+    },
+    globalCharts: (td, y, W, measure) => pdfCharts(td, y, W, measure, 'Visión gráfica global',
+      ['salud', 'fallos'].map(k => ({ spec: globalSpec(k, R), w: 700, h: 340 })), W - 16 < 200 ? 1 : 2),
+    qaObservations: (td, y) => pdfObservations(td, y, obsList),
+    heatmap: (td, y) => {
+      td.autoTable({
+        startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 7, halign: 'center', cellPadding: 1.6 }, columnStyles: { 0: { halign: 'left', cellWidth: 48 } },
+        head: [tableTitle('Mapa de calor: salud por test y métrica', R.cols.length + 2), ['Test', 'Salud', ...R.cols.map(label)]],
+        body: R.tests.map(t => [
+          { content: t.name.replace(/^test_/, ''), fill: FILL_RESALTADO[t.resaltada] || null },
+          { content: esEvaluable(t) ? t.score : '-', fill: colorTest(t) },
+          ...R.cols.map(c => {
+            const m = t.metrics[c];
+            return { content: metricaOculta(t, m) ? '-' : (m.abs ? fmt(m.v) : m.score), fill: colorMetrica(t, m) };
+          })
+        ]),
+        didParseCell: d => { if (d.section === 'body') colorCell(d); }
+      });
+      return td.lastAutoTable.finalY + 8;
+    },
+    methodology: pdfMethodology
+  };
+
+  addBlockSheet(pdf, { title, group: 'general', shown, parts, order, inline });
+}
+
 async function buildPdf(R, {
   blocks = defaultBlocks(),
   order = DEFAULT_ORDER,
@@ -628,19 +1071,13 @@ async function buildPdf(R, {
   chartSpecs = null,
   getObservations = () => []
 } = {}) {
-  const jsPDF = window.jspdf?.jsPDF;
-  if (!jsPDF) throw new Error('jsPDF no está disponible.');
-
-  const A4_W = 297;
+  const pdf = createPdfDoc();
+  const { addSheet } = pdf;
   const on = id => blocks.has(id);
-  const withGlobalCharts = Boolean(on('globalCharts') && window.Chart);
   const withTestCharts = Boolean(on('testCharts') && window.Chart);
   const hasTestBlocks = TEST_BLOCK_IDS.some(on);
-  const obsList = on('qaObservations') ? collectObservations(R, getObservations) : [];
   const metricSpec = typeof chartSpecs?.metric === 'function' ? chartSpecs.metric : null;
-  const globalSpec = typeof chartSpecs?.global === 'function' ? chartSpecs.global : null;
   const storyText = String(story?.text || '');
-  const S = buildReportSummary(R);
   const scLbl = scopeLabel(R);
   const testsTxt = scLbl ? `${R.tests.length} (${scLbl})` : `${R.tests.length}`;
 
@@ -648,23 +1085,6 @@ async function buildPdf(R, {
   const showStory = on('story') && hasStoryContent(story);
   const criteria = on('criteria') ? acceptanceCriteria(story) : [];
   const showCriteria = criteria.length > 0;
-  const showCommitHistory = on('commitHistory') && R.tests.length > 1 && R.commits.length > 0;
-  const showGlobalCharts = Boolean(withGlobalCharts && globalSpec);
-  const showHeatmap = on('heatmap') && R.tests.length > 1;
-  const showMethod = on('methodology') && CFG.METODOLOGIA.length > 0;
-  let doc = null;
-
-  /** Añade una hoja cuya altura se ajusta al alto real de su contenido (medido en un documento auxiliar). */
-  function addSheet(renderFn) {
-    const scratch = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [A4_W, SHEET_MAX_H] });
-    unifyTables(scratch);
-    const endY = renderFn(scratch, SHEET_TOP, true);
-    const pageH = Math.min(SHEET_MAX_H, Math.max(SHEET_MIN_H, Math.ceil(endY + SHEET_BOTTOM)));
-    const orient = A4_W > pageH ? 'landscape' : 'portrait';
-    doc ? doc.addPage([A4_W, pageH], orient) : (doc = new jsPDF({ orientation: orient, unit: 'mm', format: [A4_W, pageH] }));
-    unifyTables(doc);
-    renderFn(doc, SHEET_TOP, false);
-  }
 
   // === 1) Hoja introductoria: información general, historia de usuario y criterios de aceptación ===
   if (showInfo || showStory || showCriteria) addSheet((td, startY) => {
@@ -756,154 +1176,11 @@ async function buildPdf(R, {
     });
   });
 
-  // === 2) Hoja general: información de todos los tests ===
-  const generalVisible = on('states') || on('weakest') || on('duplicates')
-    || showCommitHistory || showGlobalCharts || obsList.length > 0 || showHeatmap || showMethod;
-
-  if (generalVisible) addSheet((td, startY, measure) => {
-    let W = td.internal.pageSize.getWidth();
-    let y = startY;
-
-    y = pdfSheetTitle(td, 'Resumen general de los tests', y, W);
-
-    const parts = {};
-
-    parts.states = () => {
-      if (!on('states')) return;
-      y = pdfFieldGrid(td, generalIntroRows(R, !showInfo), y, W, 'Información introductoria') + 8;
-    };
-
-    parts.weakest = () => {
-      if (!on('weakest')) return;
-      td.autoTable({
-        startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8 }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid',
-        head: [tableTitle('Top 10 métricas más débiles (último commit)', 7), ['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score']],
-        body: S.peores.length
-          ? S.peores.slice(0, 10).map(p => [
-              p.t.name,
-              label(p.c),
-              fmt(p.m.v),
-              fmt(p.m.target),
-              targetKindLbl(p.m),
-              fmt(p.m.hMax),
-              { content: p.m.score, fill: colorSalud(p.m.score) }
-            ])
-          : [['', 'Sin métricas evaluadas (tests omitidos)', '', '', '', '', '']],
-        didParseCell: colorCell
-      });
-      y = td.lastAutoTable.finalY + 8;
-    }
-
-    parts.duplicates = () => {
-      if (!on('duplicates')) return;
-      td.autoTable({
-        startY: y, margin: SMALL_MARGIN, styles: { fontSize: 8 }, headStyles: { fillColor: [55, 65, 81] }, theme: 'grid',
-        head: [tableTitle('Consultas duplicadas (top 10)', 5), ['#', 'Test', 'Duplicadas', 'Score', 'Máx. hist.']],
-        body: S.dups.length
-          ? S.dups.slice(0, 10).map((t, i) => {
-              const dm = t.metrics[DUP];
-              return [String(i + 1), t.name, fmt(dm.v), { content: dm.score, fill: colorSalud(dm.score) }, fmt(dm.hMax)];
-            })
-          : [['', 'Sin consultas duplicadas', '', '', '']],
-        didParseCell: colorCell
-      });
-      y = td.lastAutoTable.finalY + 8;
-    }
-
-
-    parts.commitHistory = () => {
-      if (!showCommitHistory) return;
-      const gHist = buildGlobalHistoryRows(R);
-      td.autoTable({
-        startY: y, margin: SMALL_MARGIN, theme: 'grid',
-        styles: { fontSize: 7.5, halign: 'center', cellPadding: 1.5 },
-        headStyles: { fillColor: [55, 65, 81] },
-        columnStyles: { 0: { halign: 'left', font: 'courier' } },
-        head: [tableTitle('Evolución de ejecuciones por commit', 3), ['Commit', 'Fecha', 'Ejecutados']],
-        body: gHist.map(r => [r.hashShort, r.fechaShort, r.n]),
-        didParseCell: d => {
-          if (d.section === 'body' && d.row.index === gHist.length - 1) d.cell.styles.fontStyle = 'bold';
-        }
-      });
-      y = td.lastAutoTable.finalY + 8;
-    }
-
-    parts.globalCharts = () => {
-      if (!showGlobalCharts) return;
-      y = pdfHeading(td, 'Visión gráfica global', y + 2) + 1;
-      const perRow = W - 16 < 200 ? 1 : 2;
-      const gw = (W - 16 - 6 * (perRow - 1)) / perRow, gh = gw * 340 / 700;
-      if (!measure) ['salud', 'fallos'].forEach((k, j) => {
-        const cv = document.createElement('canvas');
-        const spec = { ...globalSpec(k, R), size: { w: 700, h: 340 } };
-        const ch = spec.type === 'bar' ? createBarChart(cv, spec) : createLineChart(cv, spec);
-        if (ch) td.addImage(chartToPng(cv, ch), 'PNG', SMALL_MARGIN.left + (j % perRow) * (gw + 6), y + Math.floor(j / perRow) * (gh + 3), gw, gh);
-      });
-      y += Math.ceil(2 / perRow) * (gh + 3) + 5;
-    }
-
-    parts.qaObservations = () => {
-      if (!obsList.length) return;
-      td.autoTable({
-        startY: y, margin: SMALL_MARGIN, theme: 'grid',
-        styles: { fontSize: 8, cellPadding: 2, valign: 'middle' },
-        headStyles: { fillColor: [55, 65, 81] },
-        columnStyles: { 0: { cellWidth: 56, fontSize: 7.2 }, 1: { cellWidth: 24, halign: 'center' } },
-        head: [tableTitle(`Observaciones QA (top ${OBS_TOP})`, 3), ['Test', 'Prioridad', 'Comentario']],
-        body: obsList.map(o => [
-          o.t.name.replace(/^test_/, ''),
-          { content: pdfSafe(o.info.value), fill: o.info.color },
-          pdfSafe(o.comment) || '-'
-        ]),
-        didParseCell: colorCell
-      });
-      y = td.lastAutoTable.finalY + 8;
-    }
-
-    parts.heatmap = () => {
-      if (!showHeatmap) return;
-      td.autoTable({
-        startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 7, halign: 'center', cellPadding: 1.6 }, headStyles: { fillColor: [55, 65, 81] }, columnStyles: { 0: { halign: 'left', cellWidth: 48 } },
-        head: [tableTitle('Mapa de calor: salud por test y métrica', R.cols.length + 2), ['Test', 'Salud', ...R.cols.map(label)]],
-        body: R.tests.map(t => [
-          { content: t.name.replace(/^test_/, ''), fill: FILL_RESALTADO[t.resaltada] || null },
-          { content: (t.skipping || t.unexecuted || t.excluded) ? '-' : t.score, fill: colorTest(t) },
-          ...R.cols.map(c => {
-            const m = t.metrics[c];
-            return { content: metricaOculta(t, m) ? '-' : (m.abs ? fmt(m.v) : m.score), fill: colorMetrica(t, m) };
-          })
-        ]),
-        didParseCell: d => { if (d.section === 'body') colorCell(d); }
-      });
-      y = td.lastAutoTable.finalY + 8;
-    }
-
-    parts.methodology = () => {
-      if (!showMethod) return;
-      y = pdfHeading(td, 'Metodología', y + 2) + 2;
-      for (const sec of CFG.METODOLOGIA) {
-        td.setFont(undefined, 'bold'); td.setFontSize(10.5); td.setTextColor(37, 99, 235); td.text(pdfSafe(sec.title), SMALL_MARGIN.left, y); y += 5;
-        td.setFont(undefined, 'normal'); td.setFontSize(9); td.setTextColor(40);
-        for (const s of sec.items) { const L = td.splitTextToSize('- ' + pdfSafe(s), W - 20); td.text(L, SMALL_MARGIN.left + 2, y); y += L.length * 4 + 1; }
-        y += 2;
-      }
-    }
-    const shown = {
-      states: on('states'),
-      weakest: on('weakest'),
-      duplicates: on('duplicates'),
-      commitHistory: showCommitHistory,
-      globalCharts: showGlobalCharts,
-      qaObservations: obsList.length > 0,
-      heatmap: showHeatmap,
-      methodology: showMethod
-    };
-    return pdfColumns(layoutRows(idsOf(order, 'general'), inline, shown), W, y, (id, top, width) => {
-      y = top;
-      W = width;
-      parts[id]();
-      return y;
-    });
+  // === 2) Hoja general: resumen de la historia ===
+  addStorySummarySheet(pdf, R, {
+    title: 'Resumen general de los tests',
+    withTotal: !showInfo,
+    blocks, order, inline, chartSpecs, getObservations
   });
 
   // === 3) Hoja por test ===
@@ -1086,10 +1363,183 @@ async function buildPdf(R, {
     });
   }));
 
-  if (!doc) throw new Error('El contenido seleccionado no genera ninguna sección para este informe.');
-  const n = doc.getNumberOfPages();
-  for (let p = 1; p <= n; p++) { doc.setPage(p); doc.setFontSize(8); doc.setTextColor(120); doc.text(`Página ${p} de ${n}`, A4_W - 8, doc.internal.pageSize.getHeight() - 5, { align: 'right' }); }
-  return { blob: doc.output('blob'), fileName: exportFileName(R, 'pdf', fileBase) };
+  return { blob: pdf.finish(), fileName: exportFileName(R, 'pdf', fileBase) };
+}
+
+/** Informe PDF por historia: portada del proyecto, resumen del proyecto y el resumen de cada historia. */
+async function buildProjectPdf(P, {
+  blocks = defaultBlocks('story'),
+  order = DEFAULT_ORDER,
+  inline = new Set(),
+  chartSpecs = null
+} = {}) {
+  const pdf = createPdfDoc();
+  const on = id => blocks.has(id);
+  const obsList = on('projObservations') ? collectObservations(P.stories.map(storySource)) : [];
+  const projectSpec = typeof chartSpecs?.project === 'function' ? chartSpecs.project : null;
+
+  // === 1) Portada del proyecto ===
+  addBlockSheet(pdf, {
+    title: 'Informe de salud del proyecto',
+    group: 'projIntro',
+    order,
+    inline,
+    shown: { projInfo: on('projInfo'), projStories: on('projStories') },
+    parts: {
+      projInfo: (td, y, W) => pdfFieldGrid(td, projectInfoRows(P), y, W, 'Información introductoria') + 8,
+      projStories: (td, y, W) => {
+        const { head, rows } = storiesTable(P);
+        return pdfTable(td, y, 'Historias de usuario', { head, rows: rows.map(r => r.map(pdfSafeLines)) }, {
+          styles: { fontSize: 8.5, cellPadding: 2, valign: 'top' },
+          columnStyles: {
+            0: { cellWidth: (W - 16) * 0.24, fontStyle: 'bold' },
+            2: { cellWidth: 18, halign: 'center' },
+            3: { cellWidth: 14, halign: 'center' }
+          }
+        });
+      }
+    }
+  });
+
+  // === 2) Resumen del proyecto ===
+  addBlockSheet(pdf, {
+    title: 'Resumen del proyecto',
+    group: 'project',
+    order,
+    inline,
+    shown: {
+      projStates: on('projStates'),
+      projHealth: on('projHealth'),
+      projCharts: Boolean(on('projCharts') && window.Chart && projectSpec),
+      projWeakest: on('projWeakest'),
+      projDuplicates: on('projDuplicates'),
+      projObservations: obsList.length > 0,
+      projMethodology: on('projMethodology') && CFG.METODOLOGIA.length > 0
+    },
+    parts: {
+      projStates: (td, y, W) =>
+        pdfFieldGrid(td, generalIntroRows(P, !on('projInfo'), SALUD_PROYECTO), y, W, 'Información introductoria') + 8,
+      projHealth: (td, y, W) => {
+        const { head, rows } = storiesHealthTable(P);
+        return pdfTable(td, y, 'Salud por historia (último commit de cada una)', {
+          head,
+          rows: rows.map(([name, ...r]) => [pdfSafe(name), ...r])
+        }, {
+          styles: { fontSize: 8, halign: 'center', cellPadding: 1.8 },
+          columnStyles: { 0: { halign: 'left', cellWidth: (W - 16) * 0.32 }, 9: { font: 'courier' } },
+          didParseCell: d => {
+            if (d.section !== 'body') return;
+            colorCell(d);
+            if (d.row.index === rows.length - 1) d.cell.styles.fontStyle = 'bold';
+          }
+        });
+      },
+      projCharts: (td, y, W, measure) => pdfCharts(td, y, W, measure, 'Visión gráfica del proyecto',
+        [{ spec: projectSpec(P.stories), w: 1100, h: Math.max(240, 90 + P.stories.length * 24) }], 1),
+      projWeakest: (td, y) => pdfWeakest(td, y, P.peores, true),
+      projDuplicates: (td, y) => pdfDuplicates(td, y, P.dups, true),
+      projObservations: (td, y) => pdfObservations(td, y, obsList, true),
+      projMethodology: pdfMethodology
+    }
+  });
+
+  // === 3) Hoja por historia: el mismo resumen del informe por test ===
+  for (const s of P.stories) {
+    addStorySummarySheet(pdf, s.report, {
+      title: storyName(s),
+      withTotal: true,
+      blocks, order, inline, chartSpecs,
+      getObservations: storySource(s).getObservations
+    });
+  }
+
+  return { blob: pdf.finish(), fileName: exportProjectFileName(P, 'pdf') };
+}
+
+/* ── Markdown ── */
+
+const mdCell = v => String((v && typeof v === 'object' ? v.content : v) ?? '')
+  .replace(/\r\n/g, '\n').replace(/\|/g, '\\|').replace(/\n/g, '<br>').trim();
+const mdTable = (head, rows) =>
+  `| ${head.map(mdCell).join(' | ')} |\n| ${head.map(() => '---').join(' | ')} |\n`
+  + rows.map(r => `| ${r.map(mdCell).join(' | ')} |`).join('\n');
+const mdSpec = ({ head, rows }) => mdTable(head, rows);
+const mdResult = (out, fileName) => {
+  if (!out.length) throw new Error(NO_CONTENT);
+  const text = out.join('\n\n') + '\n';
+  return { blob: new Blob([text], { type: 'text/markdown;charset=utf-8' }), fileName, text };
+};
+
+const mdWeakest = (h, peores, byStory) =>
+  [`${h} Top 10 métricas más débiles`, peores.length ? mdSpec(weakestTable(peores, byStory)) : '_Sin datos._'];
+const mdDuplicates = (h, dups, byStory) =>
+  [`${h} Consultas duplicadas (top 10)`, dups.length ? mdSpec(duplicatesTable(dups, byStory)) : '_Sin consultas duplicadas._'];
+const mdObservations = (h, obs, byStory) =>
+  (obs.length ? [`${h} Observaciones QA (top ${OBS_TOP})`, mdSpec(observationsTable(obs, byStory))] : []);
+const mdMethodology = h => (CFG.METODOLOGIA.length
+  ? [`${h} Metodología`, ...CFG.METODOLOGIA.flatMap(sec => [`${h}# ${sec.title}`, sec.items.map(i => `- ${i}`).join('\n')])]
+  : []);
+
+/** Fragmentos de los bloques activos de una hoja, en el orden elegido; `parts[id]()` devuelve los suyos. */
+const mdBlocks = (group, blocks, order, parts) =>
+  idsOf(order, group).filter(id => blocks.has(id) && parts[id]).flatMap(id => parts[id]());
+
+/** Resumen de una historia de usuario en Markdown (gemelo de `addStorySummarySheet`); `h` es el nivel de sus títulos. */
+function mdStorySummary(R, { h = '###', withTotal, blocks, order, getObservations }) {
+  const S = buildReportSummary(R);
+  return mdBlocks('general', blocks, order, {
+    states: () => [mdTable(['Campo', 'Valor'], mdRows(generalIntroRows(R, withTotal)))],
+    weakest: () => mdWeakest(h, S.peores),
+    duplicates: () => mdDuplicates(h, S.dups),
+    commitHistory: () => (R.tests.length > 1 && R.commits.length
+      ? [`${h} Evolución de ejecuciones por commit`, mdTable(
+          ['Commit', 'Fecha', 'Ejecutados'],
+          buildGlobalHistoryRows(R).map(r => [`\`${r.hashShort}\``, r.fechaShort, r.n])
+        )]
+      : []),
+    qaObservations: () => mdObservations(h, collectObservations([{ report: R, getObservations }])),
+    heatmap: () => (R.tests.length > 1
+      ? [`${h} Mapa de calor`, mdTable(
+          ['Test', 'Salud', ...R.cols.map(label)],
+          R.tests.map(t => [
+            t.name.replace(/^test_/, ''),
+            // Sin colores en Markdown: el excluido por etiqueta muestra su texto corto (S/IMPL, P/FP)
+            t.excluded ? (t.excludedShort || '—') : (t.skipping || t.unexecuted) ? '—' : t.score,
+            ...R.cols.map(c => {
+              const m = t.metrics[c];
+              return metricaOculta(t, m) ? '—' : (m.abs ? fmt(m.v) : m.score);
+            })
+          ])
+        )]
+      : []),
+    methodology: () => mdMethodology(h)
+  });
+}
+
+/** Informe Markdown por historia, con las mismas hojas que el PDF. */
+async function buildProjectMarkdown(P, { blocks = defaultBlocks('story'), order = DEFAULT_ORDER } = {}) {
+  const sections = [
+    ['# Informe de salud del proyecto', mdBlocks('projIntro', blocks, order, {
+      projInfo: () => [mdTable(['Campo', 'Valor'], mdRows(projectInfoRows(P)))],
+      projStories: () => ['## Historias de usuario', mdSpec(storiesTable(P))]
+    })],
+    ['## Resumen del proyecto', mdBlocks('project', blocks, order, {
+      projStates: () => [mdTable(['Campo', 'Valor'], mdRows(generalIntroRows(P, !blocks.has('projInfo'), SALUD_PROYECTO)))],
+      projHealth: () => ['### Salud por historia', mdSpec(storiesHealthTable(P))],
+      projWeakest: () => mdWeakest('###', P.peores, true),
+      projDuplicates: () => mdDuplicates('###', P.dups, true),
+      projObservations: () => mdObservations('###', collectObservations(P.stories.map(storySource)), true),
+      projMethodology: () => mdMethodology('###')
+    })],
+    ['## Detalle por historia', P.stories.flatMap(s => {
+      const body = mdStorySummary(s.report, {
+        h: '####', withTotal: true, blocks, order, getObservations: storySource(s).getObservations
+      });
+      return body.length ? [`### ${storyName(s)}`, ...body] : [];
+    })]
+  ].filter(([, body]) => body.length);
+  const out = sections.flatMap(([title, body], i) => [...(i ? ['---'] : []), title, ...body]);
+  return mdResult(out, exportProjectFileName(P, 'md'));
 }
 
 async function buildMarkdown(R, {
@@ -1104,14 +1554,11 @@ async function buildMarkdown(R, {
 } = {}) {
   const on = id => blocks.has(id);
   const hasTestBlocks = TEST_BLOCK_IDS.some(on);
-  const obsList = on('qaObservations') ? collectObservations(R, getObservations) : [];
   const storyText = String(story?.text || '');
-  const S = buildReportSummary(R);
   const scLbl = scopeLabel(R);
   const testsTxt = scLbl ? `${R.tests.length} (${scLbl})` : `${R.tests.length}`;
-  const cell = v => String(v ?? '').replace(/\r\n/g, '\n').replace(/\|/g, '\\|').replace(/\n/g, '<br>').trim();
   const quote = s => String(s ?? '').replace(/\r\n/g, '\n').split('\n').map(l => `> ${l}`).join('\n');
-  const tbl = (h, rows) => `| ${h.map(cell).join(' | ')} |\n| ${h.map(() => '---').join(' | ')} |\n` + rows.map(r => `| ${r.map(cell).join(' | ')} |`).join('\n');
+
 
   const storyOn = on('story') && hasStoryContent(story);
   const criteria = on('criteria') ? acceptanceCriteria(story) : [];
@@ -1121,7 +1568,7 @@ async function buildMarkdown(R, {
   if (on('info') || storyOn || criteria.length) out.push('# Informe de salud de métricas');
   const introRec = sectionRecorder(out, idsOf(order, 'intro'));
   introRec.mark('info');
-  if (on('info')) out.push(tbl(['Campo', 'Valor'], infoRows(R, story, testsTxt)));
+  if (on('info')) out.push(mdTable(['Campo', 'Valor'], infoRows(R, story, testsTxt)));
   introRec.mark('story');
   if (storyOn) {
     out.push('## Historia de usuario');
@@ -1134,7 +1581,7 @@ async function buildMarkdown(R, {
   }
   introRec.mark('criteria');
   if (criteria.length) {
-    out.push('## Criterios de aceptación', tbl(
+    out.push('## Criterios de aceptación', mdTable(
       ['Criterio', 'Nombre', 'Descripción', 'Casos de prueba'],
       criteria.map(c => [c.label, c.name || '-', c.description || '-', c.cases.join('\n') || '-'])
     ));
@@ -1142,58 +1589,7 @@ async function buildMarkdown(R, {
   introRec.apply();
 
   // 2) Hoja general
-  const general = [];
-  const genRec = sectionRecorder(general, idsOf(order, 'general'));
-  genRec.mark('states');
-  if (on('states')) general.push(tbl(['Campo', 'Valor'], mdRows(generalIntroRows(R, !on('info')))));
-  genRec.mark('weakest');
-  if (on('weakest')) general.push('### Top 10 métricas más débiles', S.peores.length ? tbl(
-    ['Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score'],
-    S.peores.slice(0, 10).map(p => [p.t.name, label(p.c), fmt(p.m.v), fmt(p.m.target), targetKindLbl(p.m), fmt(p.m.hMax), p.m.score])
-  ) : '_Sin datos._');
-  genRec.mark('duplicates');
-  if (on('duplicates')) general.push('### Consultas duplicadas (top 10)', S.dups.length ? tbl(
-    ['#', 'Test', 'Duplicadas', 'Score', 'Máx. hist.'],
-    S.dups.slice(0, 10).map((t, i) => {
-      const dm = t.metrics[DUP];
-      return [i + 1, t.name, fmt(dm.v), dm.score, fmt(dm.hMax)];
-    })
-  ) : '_Sin consultas duplicadas._');
-  genRec.mark('commitHistory');
-  if (on('commitHistory') && R.tests.length > 1 && R.commits.length) {
-    const gHist = buildGlobalHistoryRows(R);
-    general.push('### Evolución de ejecuciones por commit', tbl(
-      ['Commit', 'Fecha', 'Ejecutados'],
-      gHist.map(r => [`\`${r.hashShort}\``, r.fechaShort, r.n])
-    ));
-  }
-  genRec.mark('qaObservations');
-  if (obsList.length) {
-    general.push(`### Observaciones QA (top ${OBS_TOP})`, tbl(
-      ['Test', 'Prioridad', 'Comentario'],
-      obsList.map(o => [o.t.name.replace(/^test_/, ''), o.info.value, o.comment])
-    ));
-  }
-  genRec.mark('heatmap');
-  if (on('heatmap') && R.tests.length > 1) {
-    general.push('### Mapa de calor', tbl(
-      ['Test', 'Salud', ...R.cols.map(label)],
-      R.tests.map(t => [
-        t.name.replace(/^test_/, ''),
-        // Sin colores en Markdown: el excluido por etiqueta muestra su texto corto (S/IMPL, P/FP)
-        t.excluded ? (t.excludedShort || '—') : (t.skipping || t.unexecuted) ? '—' : t.score,
-        ...R.cols.map(c => {
-          const m = t.metrics[c];
-          return metricaOculta(t, m) ? '—' : (m.abs ? fmt(m.v) : m.score);
-        })
-      ])
-    ));
-  }
-  genRec.mark('methodology');
-  if (on('methodology') && CFG.METODOLOGIA.length) {
-    general.push('### Metodología', ...CFG.METODOLOGIA.flatMap(sec => [`#### ${sec.title}`, sec.items.map(i => `- ${i}`).join('\n')]));
-  }
-  genRec.apply();
+  const general = mdStorySummary(R, { withTotal: !on('info'), blocks, order, getObservations });
   if (general.length) {
     if (out.length) out.push('---');
     out.push('## Resumen general de los tests', ...general);
@@ -1208,11 +1604,11 @@ async function buildMarkdown(R, {
     out.push(`### \`${t.name}\``);
     const rec = sectionRecorder(out, idsOf(order, 'test'));
     rec.mark('testHeader');
-    if (on('testHeader')) out.push(tbl(['Campo', 'Valor'], mdRows(testIntroRows(R, t, story, getDoc(t)))));
+    if (on('testHeader')) out.push(mdTable(['Campo', 'Valor'], mdRows(testIntroRows(R, t, story, getDoc(t)))));
     rec.mark('testError');
     if (on('testError') && t.errMsg) out.push(`\`\`\`text\n${t.errMsg}\n\`\`\``);
     rec.mark('testMetrics');
-    if (on('testMetrics')) out.push(tbl(
+    if (on('testMetrics')) out.push(mdTable(
       ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Escalón ⤴', 'Score'],
       R.cols.map(c => {
         const m = t.metrics[c];
@@ -1239,7 +1635,7 @@ async function buildMarkdown(R, {
         .map(e => `${STEP_MARKS[e.status]?.icon || ''} ${e.text}`.trim())
         .join('\n') || '-';
       const [[top, bottom], [left, right]] = DOC_GRID;
-      out.push('#### Diseño del caso de prueba', tbl(
+      out.push('#### Diseño del caso de prueba', mdTable(
         [top[1], bottom[1]],
         [
           [stepsMd(top[0]), stepsMd(bottom[0])],
@@ -1252,7 +1648,7 @@ async function buildMarkdown(R, {
     rec.mark('testObservations');
     const tObs = on('testObservations') ? sortObs(getObservations(t)) : [];
     if (tObs.length) {
-      out.push('#### Observaciones QA', tbl(
+      out.push('#### Observaciones QA', mdTable(
         ['Prioridad', 'Comentario'],
         tObs.map(o => [prioridadQaInfo(o.priority).value, o.comment])
       ));
@@ -1273,7 +1669,7 @@ async function buildMarkdown(R, {
     rec.mark('testHistory');
     const hist = on('testHistory') ? buildTestHistoryData(R, t) : null;
     if (hist?.rows.length) {
-      out.push('#### Histórico de métricas por commit', tbl(
+      out.push('#### Histórico de métricas por commit', mdTable(
         ['Commit', 'Fecha', 'PASSED', ...hist.cols.map(label)],
         hist.rows.map(r => [
           `\`${r.hashShort}\``,
@@ -1285,16 +1681,14 @@ async function buildMarkdown(R, {
     }
     rec.apply();
   }
-  if (!out.length) throw new Error('El contenido seleccionado no genera ninguna sección para este informe.');
-  const text = out.join('\n\n') + '\n';
-  return {
-    blob: new Blob([text], { type: 'text/markdown;charset=utf-8' }),
-    fileName: exportFileName(R, 'md', fileBase),
-    text
-  };
+  return mdResult(out, exportFileName(R, 'md', fileBase));
 }
 
-const BUILDERS = Object.freeze({ pdf: buildPdf, md: buildMarkdown });
+/** Generadores por forma de organizar el informe y formato. */
+const BUILDERS = Object.freeze({
+  test: Object.freeze({ pdf: buildPdf, md: buildMarkdown }),
+  story: Object.freeze({ pdf: buildProjectPdf, md: buildProjectMarkdown })
+});
 
 /* ══════════════════════════════════════════════════════════════════════
  * 4 · Custom Element <qa-report>
@@ -1309,10 +1703,11 @@ export class QaReport extends HTMLElement {
     super();
 
     this._format = 'pdf';
+    this._mode = 'test';
     this._selected = new Set();
-    this._blocks = defaultBlocks();
-    this._order = [...DEFAULT_ORDER];
-    this._inline = new Set();
+    // Preferencias de contenido de cada informe; `_blocks`, `_order` e `_inline` son las del actual
+    this._prefs = Object.fromEntries(Object.keys(REPORT_MODES).map(m => [m, defaultPrefs(m)]));
+    this._loadSeq = 0;
     this._advanced = false;
     this._previewTimer = null;
     this._previewSeq = 0;
@@ -1322,13 +1717,14 @@ export class QaReport extends HTMLElement {
     this._prefsPromise = null;
     this._triggers = { pdf: null, md: null };
     this._triggerHandlers = {
-      pdf: () => this.open('pdf'),
-      md: () => this.open('md')
+      pdf: e => this._toggleMenu('pdf', e),
+      md: e => this._toggleMenu('md', e)
     };
 
     // Hooks de dominio (inyectados desde src/)
     this._hooks = {
       getContext: null,
+      getProject: null,
       getTestDoc: null,
       getTestSteps: null,
       getTestObservations: null,
@@ -1347,14 +1743,11 @@ export class QaReport extends HTMLElement {
     modalEl.innerHTML = `
       <div class="rp-layout" data-ref="layout">
         <div class="rp-side" data-ref="side">
-          <div class="rp-lbl" data-ref="selLbl">Selecciona los tests a incluir en el informe</div>
+          <div class="rp-lbl" data-ref="selLbl"></div>
 
           <qa-checklist
             data-ref="checklist"
             class="rp-checklist"
-            search-placeholder="Buscar por nombre o AC..."
-            empty-text="No hay tests disponibles."
-            no-match-text="No hay tests que coincidan con la búsqueda."
           ></qa-checklist>
 
           <div class="rp-opts">
@@ -1362,7 +1755,7 @@ export class QaReport extends HTMLElement {
               <label class="rp-chk hidden" data-ref="chartsWrap">
                 <input type="checkbox" data-ref="chartsChk"> Incluir gráficos en el PDF
               </label>
-              <label class="rp-chk">
+              <label class="rp-chk" data-ref="codeWrap">
                 <input type="checkbox" data-ref="codeChk"> Incluir código de cada test
               </label>
             </div>
@@ -1381,17 +1774,17 @@ export class QaReport extends HTMLElement {
               <span class="rp-adv-title">Contenido del informe</span>
               <qa-button data-ref="advReset" variant="ghost" size="xs" title="Restablecer el contenido por defecto">↺ Por defecto</qa-button>
             </div>
-            ${REPORT_SHEETS.map(s => `
-            <div class="rp-sheet-head">
-              <div class="rp-adv-sub">${s.label}</div>
-            </div>
-            <qa-checklist
-              data-ref="blocks-${s.id}"
-              class="rp-block-list"
-              hide-search
-              sortable
-              empty-text="Sin contenido disponible para este formato."
-            ></qa-checklist>`).join('')}
+            ${SHEET_GROUPS.map(g => `
+            <div class="rp-sheet" data-ref="sheet-${g}">
+              <div class="rp-adv-sub" data-ref="sheetLbl-${g}"></div>
+              <qa-checklist
+                data-ref="blocks-${g}"
+                class="rp-block-list"
+                hide-search
+                sortable
+                empty-text="Sin contenido disponible para este formato."
+              ></qa-checklist>
+            </div>`).join('')}
           </div>
         </div>
 
@@ -1414,13 +1807,16 @@ export class QaReport extends HTMLElement {
         <qa-button variant="primary" size="sm" data-ref="confirm">Descargar</qa-button>
       </div>
     `;
-    root.append(modalEl);
+    const menuEl = document.createElement('qa-context-menu');
+    menuEl.setAttribute('part', 'menu');
+    root.append(modalEl, menuEl);
 
     const q = ref => modalEl.querySelector(`[data-ref="${ref}"]`);
     this._layout = q('layout');
     this._selLbl = q('selLbl');
     this._chartsWrap = q('chartsWrap');
     this._chartsChk = q('chartsChk');
+    this._codeWrap = q('codeWrap');
     this._codeChk = q('codeChk');
     this._quickOpts = q('quickOpts');
     this._advToggle = q('advToggle');
@@ -1437,9 +1833,15 @@ export class QaReport extends HTMLElement {
       heading: FORMATS.pdf.heading,
       initialFocus: '[data-ref="confirm"]',
       onClose: () => {
+        this._loadSeq++;
         this._setAdvanced(false);
         this._publishState({ open: false });
       }
+    });
+
+    this._menu = createContextMenu(menuEl, {
+      ariaLabel: 'Cómo organizar el informe',
+      onAction: ({ context, actionId }) => this.open(context, actionId)
     });
 
     this._checklist = createChecklist(q('checklist'), {
@@ -1455,13 +1857,14 @@ export class QaReport extends HTMLElement {
       { id: 'all', label: 'Todos' },
       { id: 'none', label: 'Ninguno' }
     ];
-    this._blockLists = Object.fromEntries(REPORT_SHEETS.map(s => [
-      s.id,
-      createChecklist(q(`blocks-${s.id}`), {
+    this._sheets = Object.fromEntries(SHEET_GROUPS.map(g => [g, { el: q(`sheet-${g}`), label: q(`sheetLbl-${g}`) }]));
+    this._blockLists = Object.fromEntries(SHEET_GROUPS.map(g => [
+      g,
+      createChecklist(q(`blocks-${g}`), {
         actions: blockActions,
-        onChange: ({ selected }) => this._onBlocksChange(s.id, selected),
-        onAction: ({ actionId }) => this._onBlocksAction(s.id, actionId),
-        onReorder: ({ ids, inline }) => this._onBlocksReorder(s.id, ids, inline)
+        onChange: ({ selected }) => this._onBlocksChange(g, selected),
+        onAction: ({ actionId }) => this._onBlocksAction(g, actionId),
+        onReorder: ({ ids, inline }) => this._onBlocksReorder(g, ids, inline)
       })
     ]));
 
@@ -1490,6 +1893,11 @@ export class QaReport extends HTMLElement {
 
   get busy() { return this._busy; }
 
+  get _blocks() { return this._prefs[this._mode].blocks; }
+  get _order() { return this._prefs[this._mode].order; }
+  set _order(order) { this._prefs[this._mode].order = order; }
+  get _inline() { return this._prefs[this._mode].inline; }
+
   /* ── API pública ── */
 
   getState() {
@@ -1505,7 +1913,7 @@ export class QaReport extends HTMLElement {
     return this;
   }
 
-  /** Vincula los botones que abren el diálogo de cada formato (`{ pdf, md }` por id o elemento). */
+  /** Vincula los botones de cada formato (`{ pdf, md }` por id o elemento), que ofrecen el informe por test o por historia. */
   setTriggers(triggers = {}) {
     for (const f of Object.keys(FORMATS)) {
       if (!(f in triggers)) continue;
@@ -1516,26 +1924,37 @@ export class QaReport extends HTMLElement {
       this._triggers[f] = el
         ? { el, idle: String(el.textContent || '').trim() || FORMATS[f].idle }
         : null;
-      if (el) el.addEventListener('click', this._triggerHandlers[f]);
+      if (el) {
+        el.setAttribute('title', 'Elegir si el informe se organiza por test o por historia de usuario');
+        el.addEventListener('click', this._triggerHandlers[f]);
+      }
     }
     return this;
   }
 
-  /** Abre el diálogo previo a la descarga para el formato indicado. */
-  open(format = 'pdf') {
+  /** Abre el diálogo previo a la descarga para el formato y la forma de organizar el informe indicados. */
+  async open(format = 'pdf', mode = 'test') {
     if (this._busy) return false;
     this._hooks.onBeforeOpen?.();
-    const ctx = this._readContext();
-    if (!ctx?.report?.tests?.length) return false;
-
-    this._context = ctx;
+    const seq = ++this._loadSeq;
     this._format = format === 'md' ? 'md' : 'pdf';
-    this._selected = new Set(ctx.report.tests.map((_, i) => i));
-    this._setAdvanced(false);
-    this._renderBody({ resetItems: true });
-    this._modal.show();
-    this._publishState({ open: true, format: this._format });
-    this._emit('report-open', { format: this._format });
+
+    if (modeKey(mode) === 'test') {
+      const ctx = this._readContext();
+      if (!ctx?.report?.tests?.length) return false;
+      this._showDialog('test', ctx);
+      return true;
+    }
+
+    // Las historias se leen al abrir: el diálogo aparece ya y su lista se completa al terminar
+    this._showDialog('story', { stories: [], loading: true });
+    const ctx = await this._readProject();
+    if (seq !== this._loadSeq) return false;
+    if (!ctx) {
+      this._modal.close('empty');
+      return false;
+    }
+    this._setContext(ctx);
     return true;
   }
 
@@ -1544,72 +1963,63 @@ export class QaReport extends HTMLElement {
   }
 
   /**
-   * Genera y descarga el informe:
-   *   - Todos los tests sin `separateReports` → informe completo.
-   *   - `separateReports: true` → un archivo por cada test indicado.
+   * Genera y descarga el informe por test o por historia (`mode`):
+   *   - Sin `separateReports` → un archivo con los tests o historias indicados (todos si no se indican).
+   *   - `separateReports: true` → un archivo por cada test o historia.
+   * `context` evita volver a leer los datos cuando el diálogo ya los tiene.
    */
   async generate(format = 'pdf', {
+    mode = 'test',
     indices = null,
     blocks = null,
-    separateReports = false
+    separateReports = false,
+    context = null
   } = {}) {
     if (this._busy) return false;
     const fmtKey = format === 'md' ? 'md' : 'pdf';
+    const kind = modeKey(mode);
     const meta = FORMATS[fmtKey];
-    const ctx = this._readContext();
-    const R = ctx?.report;
-    if (!R?.tests?.length) return false;
+    const M = REPORT_MODES[kind];
+    const ctx = context || (kind === 'story' ? await this._readProject() : this._readContext());
+    const units = this._units(kind, ctx);
+    if (!units.length) return false;
 
-    const list = (Array.isArray(indices) ? indices : R.tests.map((_, i) => i))
-      .filter(i => Number.isInteger(i) && R.tests[i]);
+    const list = (Array.isArray(indices) ? indices : units.map((_, i) => i)).filter(i => units[i]);
     if (!list.length) {
-      showToast('Selecciona al menos un test para exportar.', 'warn');
+      showToast(`${M.pickOne} para exportar.`, 'warn');
       return false;
     }
 
-    const allowed = new Set(blocksFor(fmtKey).map(b => b.id));
-    const effBlocks = new Set([...(blocks || defaultBlocks())].filter(id => allowed.has(id)));
+    const allowed = new Set(blocksFor(fmtKey, kind).map(b => b.id));
+    const effBlocks = new Set([...(blocks || defaultBlocks(kind))].filter(id => allowed.has(id)));
     if (!effBlocks.size) {
       showToast('Selecciona al menos un bloque de contenido para el informe.', 'warn');
       return false;
     }
 
-    const build = async (...args) => {
-      const res = await BUILDERS[fmtKey](...args);
-      descargarBlob(res.blob, res.fileName);
-    };
-    const baseOpts = this._buildOpts(ctx, effBlocks);
-
-    this._setBusy(
-      fmtKey,
-      true,
-      separateReports ? `Generando ${meta.label} (1/${list.length})...` : `Generando ${meta.label}...`
-    );
+    const batches = separateReports ? list.map(i => [i]) : [list];
+    const progress = k => (separateReports
+      ? `Generando ${meta.label} (${k + 1}/${batches.length})...`
+      : `Generando ${meta.label}...`);
+    this._setBusy(fmtKey, true, progress(0));
 
     try {
       if (meta.defer) await wait(30);
+      const codeByTest = kind === 'test' && needsCode(effBlocks)
+        ? await this._collectCode(list.map(i => units[i]))
+        : null;
 
-      if (separateReports) {
-        const tests = list.map(i => R.tests[i]);
-        const codeByTest = needsCode(effBlocks) ? await this._collectCode(tests) : null;
-        for (let k = 0; k < list.length; k++) {
-          this._setTriggerText(fmtKey, `Generando ${meta.label} (${k + 1}/${list.length})...`);
-          const scoped = scopeReport(R, [list[k]], 'multi');
-          if (!scoped) continue;
-          await build(scoped, { ...baseOpts, codeByTest });
-          if (k < list.length - 1) await wait(DOWNLOAD_GAP_MS);
-        }
-        if (list.length > 1) {
-          showToast(`✔ ${list.length} informes ${meta.label} descargados por separado.`, 'ok');
-        }
-      } else {
-        const isAll = list.length === R.tests.length;
-        const scoped = scopeReport(R, isAll ? null : list, isAll ? 'all' : 'multi');
-        const codeByTest = needsCode(effBlocks) ? await this._collectCode(scoped.tests) : null;
-        await build(scoped, { ...baseOpts, codeByTest });
+      for (let k = 0; k < batches.length; k++) {
+        this._setTriggerText(fmtKey, progress(k));
+        const res = await this._build(fmtKey, kind, ctx, batches[k], effBlocks, codeByTest);
+        descargarBlob(res.blob, res.fileName);
+        if (k < batches.length - 1) await wait(DOWNLOAD_GAP_MS);
+      }
+      if (batches.length > 1) {
+        showToast(`✔ ${batches.length} informes ${meta.label} descargados por separado.`, 'ok');
       }
 
-      const detail = { format: fmtKey, count: list.length, separate: Boolean(separateReports) };
+      const detail = { format: fmtKey, mode: kind, count: list.length, separate: Boolean(separateReports) };
       this._publishState({ status: 'done' });
       this._hooks.onDone?.(detail);
       this._emit('report-done', detail);
@@ -1618,33 +2028,40 @@ export class QaReport extends HTMLElement {
       const message = `Error ${meta.label}: ${e?.message || e}`;
       this._publishState({ status: 'error' });
       this._hooks.onError?.(message);
-      this._emit('report-error', { format: fmtKey, error: message });
+      this._emit('report-error', { format: fmtKey, mode: kind, error: message });
       return false;
     } finally {
       this._setBusy(fmtKey, false);
     }
   }
 
+  /** Genera (sin descargar) el informe de los tests o historias indicados; lo comparten la descarga y la vista previa. */
+  _build(fmtKey, mode, ctx, indices, blocks, codeByTest = null) {
+    const { order, inline } = this._prefs[mode];
+    const opts = { blocks, order, inline, chartSpecs: this._hooks.chartSpecs || null };
+    const all = indices.length === this._units(mode, ctx).length;
+
+    if (mode === 'story') return BUILDERS.story[fmtKey](scopeProject(ctx, all ? null : indices), opts);
+    return BUILDERS.test[fmtKey](scopeReport(ctx.report, all ? null : indices, all ? 'all' : 'multi'), {
+      ...opts,
+      codeByTest,
+      fileBase: ctx.fileBase || '',
+      story: ctx.story || null,
+      getDoc: t => this._hooks.getTestDoc?.(t) || null,
+      getSteps: (t, code) => this._hooks.getTestSteps?.(t, code) || null,
+      getObservations: t => this._hooks.getTestObservations?.(t) || []
+    });
+  }
+
   /* ── Internos: preferencias persistidas en config.json ── */
 
-  /** Carga (una vez) los bloques de contenido usados en el último informe descargado. */
+  /** Carga (una vez) el contenido usado en el último informe descargado de cada tipo. */
   _loadPrefs() {
     if (!this._prefsPromise) {
       this._prefsPromise = readConfigJson()
         .then(res => {
-          const savedOrder = res?.data?.[PREFS_KEY]?.order;
-          if (Array.isArray(savedOrder)) this._order = normalizeOrder(savedOrder);
-          const savedInline = res?.data?.[PREFS_KEY]?.inline;
-          if (Array.isArray(savedInline)) this._inline = new Set(savedInline.filter(id => BLOCK_GROUP.has(id)));
-          const saved = res?.data?.[PREFS_KEY]?.blocks;
-          if (!Array.isArray(saved) || !saved.length) return void (this._modal?.open && this._renderBody());
-          const valid = new Set(REPORT_BLOCKS.map(b => b.id));
-          const migrated = saved.includes('header')
-            ? saved.flatMap(id => (id === 'header' ? ['info'] : id === 'story' ? ['story', 'criteria'] : [id]))
-            : saved;
-          const next = new Set(migrated.filter(id => valid.has(id)));
-          if (!next.size) return;
-          this._blocks = next;
+          const saved = splitSavedPrefs(res?.data?.[PREFS_KEY]);
+          for (const mode of Object.keys(saved)) this._applySavedPrefs(mode, saved[mode]);
           if (this._modal?.open) this._renderBody();
         })
         .catch(() => {});
@@ -1652,15 +2069,32 @@ export class QaReport extends HTMLElement {
     return this._prefsPromise;
   }
 
-  /** Guarda en config.json los bloques de contenido del informe recién descargado. */
-  async _savePrefs(blocks, order = this._order, inline = this._inline) {
-    const ids = REPORT_BLOCKS.map(b => b.id).filter(id => blocks.has(id));
+  _applySavedPrefs(mode, { blocks, order, inline } = {}) {
+    const prefs = this._prefs[mode];
+    if (Array.isArray(order)) prefs.order = normalizeOrder(order);
+    if (Array.isArray(inline)) prefs.inline = new Set(inline.filter(id => BLOCK_GROUP.has(id)));
+    if (!Array.isArray(blocks)) return;
+    const groups = modeGroups(mode);
+    const migrated = blocks.includes('header')
+      ? blocks.flatMap(id => (id === 'header' ? ['info'] : id === 'story' ? ['story', 'criteria'] : [id]))
+      : blocks;
+    const next = new Set(migrated.filter(id => groups.includes(BLOCK_GROUP.get(id))));
+    if (next.size) prefs.blocks = next;
+  }
+
+  /** Guarda en config.json el contenido del informe recién descargado, sin tocar el del otro tipo. */
+  async _savePrefs(mode, { blocks, order, inline }) {
+    const own = id => modeGroups(mode).includes(BLOCK_GROUP.get(id));
+    const ids = DEFAULT_ORDER.filter(id => own(id) && blocks.has(id));
     if (!ids.length) return;
     const current = await readConfigJson();
     if (!current.ok) return;
     const res = await updateConfigJson(cfg => ({
       ...cfg,
-      [PREFS_KEY]: { blocks: ids, order: normalizeOrder(order), inline: [...inline] }
+      [PREFS_KEY]: {
+        ...splitSavedPrefs(cfg?.[PREFS_KEY]),
+        [mode]: { blocks: ids, order: normalizeOrder(order).filter(own), inline: [...inline].filter(own) }
+      }
     }));
     if (!res.ok) console.warn('[report] No se pudieron guardar las preferencias del informe:', res.error);
   }
@@ -1673,7 +2107,74 @@ export class QaReport extends HTMLElement {
       if (trig?.el) trig.el.removeEventListener('click', this._triggerHandlers[f]);
       this._triggers[f] = null;
     }
+    this._menu?.close('destroy', { silent: true });
     this._modal?.close('destroy');
+  }
+
+  /** Muestra bajo el botón pulsado las formas de organizar el informe; un segundo clic las cierra. */
+  _toggleMenu(format, e) {
+    if (this._busy) return;
+    if (this._menu.hasAttribute('open')) {
+      this._menu.close('trigger');
+      return;
+    }
+    const el = this._triggers[format]?.el;
+    if (!el) return;
+    const { left, bottom } = el.getBoundingClientRect();
+    const hasTests = this._units('test', this._readContext()).length > 0;
+    this._menu.open({
+      x: left,
+      y: bottom + 4,
+      title: FORMATS[format].heading,
+      context: format,
+      originalEvent: e,
+      actions: Object.entries(REPORT_MODES).map(([id, m]) => ({
+        id,
+        label: m.menu,
+        disabled: id === 'test' && !hasTests,
+        title: id === 'test' && !hasTests ? 'La historia activa no tiene tests' : m.menuTitle
+      }))
+    });
+  }
+
+  /** Elementos que se eligen en el diálogo: los tests de la historia activa o las historias del proyecto. */
+  _units(mode = this._mode, ctx = this._context) {
+    return (mode === 'story' ? ctx?.stories : ctx?.report?.tests) || [];
+  }
+
+  _showDialog(mode, ctx) {
+    const M = REPORT_MODES[mode];
+    this._mode = mode;
+    this._setAdvanced(false);
+    this._checklist.setAttribute('search-placeholder', M.search);
+    this._checklist.setAttribute('no-match-text', M.noMatch);
+    this._setContext(ctx);
+    this._modal.show();
+    this._publishState({ open: true, format: this._format, mode });
+    this._emit('report-open', { format: this._format, mode });
+  }
+
+  /** Estrena datos en el diálogo, con todos sus tests o historias seleccionados. */
+  _setContext(ctx) {
+    this._context = ctx;
+    this._selected = new Set(this._units().map((_, i) => i));
+    this._checklist.setAttribute('empty-text', ctx.loading ? 'Leyendo las historias del proyecto…' : REPORT_MODES[this._mode].empty);
+    this._renderBody({ resetItems: true });
+  }
+
+  /** Lee las historias del proyecto; avisa de las que no se pudieron leer y devuelve null si no queda ninguna. */
+  async _readProject() {
+    try {
+      const ctx = await this._hooks.getProject?.();
+      if (ctx?.errors?.length) {
+        showToast(`Historias fuera del informe: ${ctx.errors.map(e => `${e.label} (${e.error})`).join('; ')}`, 'warn');
+      }
+      if (ctx?.stories?.length) return ctx;
+      showToast('No hay historias de usuario para el informe.', 'warn');
+    } catch (e) {
+      this._hooks.onError?.(`No se pudieron leer las historias del proyecto: ${e?.message || e}`);
+    }
+    return null;
   }
 
   _readContext() {
@@ -1692,12 +2193,22 @@ export class QaReport extends HTMLElement {
   }
 
   _descriptors() {
-    const R = this._context?.report;
-    if (!R) return [];
-    const list = this._context.tests;
-    return Array.isArray(list) && list.length === R.tests.length
+    const units = this._units();
+    if (this._mode === 'story') {
+      return units.map(s => ({
+        name: storyName(s),
+        searchExtra: `${s.short} ${s.label}`,
+        score: {
+          value: s.report.globalEvaluable ? s.report.global : null,
+          label: s.report.globalEvaluable ? `${s.report.global}/100` : '—',
+          title: 'Salud global de la historia en su último commit'
+        }
+      }));
+    }
+    const list = this._context?.tests;
+    return Array.isArray(list) && list.length === units.length
       ? list
-      : R.tests.map(t => ({ name: t.name }));
+      : units.map(t => ({ name: t.name }));
   }
 
   _buildItems() {
@@ -1710,10 +2221,10 @@ export class QaReport extends HTMLElement {
     }));
   }
 
-  /** Índice del test abierto en la aplicación, o -1 si no hay un test particular seleccionado. */
+  /** Índice del test o la historia abiertos en la aplicación, o -1 si no hay ninguno en particular. */
   _currentIndex() {
     const cur = Number(this._context?.currentIndex);
-    return Number.isInteger(cur) && cur >= 0 && this._context?.report?.tests?.[cur] ? cur : -1;
+    return Number.isInteger(cur) && this._units()[cur] ? cur : -1;
   }
 
   _checklistActions() {
@@ -1723,24 +2234,26 @@ export class QaReport extends HTMLElement {
       actions.push({
         id: 'current',
         label: 'Actual',
-        title: `Seleccionar solo el test activo (${this._context.report.tests[cur].name})`
+        title: `${REPORT_MODES[this._mode].current} (${this._descriptors()[cur].name})`
       });
     }
-    actions.push({ id: 'all', label: 'Todos' }, { id: 'none', label: 'Ninguno' });
+    const [all, none] = this._mode === 'story' ? ['Todas', 'Ninguna'] : ['Todos', 'Ninguno'];
+    actions.push({ id: 'all', label: all }, { id: 'none', label: none });
     return actions;
   }
 
   _renderBody({ resetItems = false } = {}) {
-    const R = this._context?.report;
-    if (!R) return;
+    if (!this._context) return;
 
+    const M = REPORT_MODES[this._mode];
     const meta = FORMATS[this._format];
     const isPdf = this._format === 'pdf';
-    this._modal.setTitle(meta.heading);
+    this._modal.setTitle(`${meta.heading} ${M.heading}`);
     this._chartsWrap.classList.toggle('hidden', !isPdf);
-    const chartsOn = CHART_BLOCK_IDS.filter(id => this._blocks.has(id)).length;
-    this._chartsChk.checked = chartsOn === CHART_BLOCK_IDS.length;
-    this._chartsChk.indeterminate = chartsOn > 0 && chartsOn < CHART_BLOCK_IDS.length;
+    this._codeWrap.classList.toggle('hidden', this._mode !== 'test');
+    const chartsOn = M.charts.filter(id => this._blocks.has(id)).length;
+    this._chartsChk.checked = chartsOn === M.charts.length;
+    this._chartsChk.indeterminate = chartsOn > 0 && chartsOn < M.charts.length;
     this._codeChk.checked = this._blocks.has('testCode');
     this._renderBlockLists();
 
@@ -1756,10 +2269,12 @@ export class QaReport extends HTMLElement {
       this._checklist.setSelected(selectedIds);
     }
 
-    const total = R.tests.length;
+    const total = this._units().length;
     const count = this._selected.size;
     const noContent = this._effectiveBlocks().size === 0;
-    this._selLbl.textContent = `Selecciona los tests a incluir en el informe · ${count}/${total} seleccionados`;
+    this._selLbl.textContent = this._context.loading
+      ? 'Leyendo las historias del proyecto…'
+      : `${M.pick} · ${count}/${total} ${M.selected}`;
 
     this._confirmBtn.disabled = count === 0 || noContent;
     this._confirmBtn.textContent = count > 0 && count === total
@@ -1769,15 +2284,14 @@ export class QaReport extends HTMLElement {
 
     this._confirmSepBtn.disabled = count < 2 || noContent;
     this._confirmSepBtn.title = count < 2
-      ? 'Selecciona al menos 2 tests para descargarlos en archivos individuales'
-      : `Genera un archivo ${meta.label} individual por cada test seleccionado`;
+      ? `Selecciona al menos 2 ${M.many} para descargar archivos individuales`
+      : `Genera un archivo ${meta.label} individual por cada ${M.one} de la selección`;
 
     this._schedulePreview();
   }
 
   _onChecklistAction({ actionId, visibleIds = [] }) {
-    const R = this._context?.report;
-    if (!R) return;
+    if (!this._context) return;
     const visible = visibleIds.map(Number).filter(Number.isInteger);
 
     if (actionId === 'current') {
@@ -1794,11 +2308,17 @@ export class QaReport extends HTMLElement {
 
   /** Bloques activos que soporta el formato indicado. */
   _effectiveBlocks(format = this._format) {
-    return new Set(blocksFor(format).filter(b => this._blocks.has(b.id)).map(b => b.id));
+    return new Set(blocksFor(format, this._mode).filter(b => this._blocks.has(b.id)).map(b => b.id));
   }
 
   _renderBlockLists() {
-    for (const group of Object.keys(this._blockLists)) {
+    const { sheets } = REPORT_MODES[this._mode];
+    for (const g of SHEET_GROUPS) {
+      const sheet = sheets.find(s => s.group === g);
+      this._sheets[g].el.classList.toggle('hidden', !sheet);
+      if (sheet) this._sheets[g].label.textContent = sheet.label;
+    }
+    for (const { group } of sheets) {
       const list = this._orderedBlocks(group);
       const selected = list.filter(b => this._blocks.has(b.id)).map(b => b.id);
       this._blockLists[group].columns = this._format === 'pdf' ? MAX_COLUMNS : 1;
@@ -1819,14 +2339,14 @@ export class QaReport extends HTMLElement {
   }
 
   _onBlocksChange(group, selected = []) {
-    for (const b of blocksFor(this._format, group)) this._blocks.delete(b.id);
+    for (const b of blocksFor(this._format, this._mode, group)) this._blocks.delete(b.id);
     selected.forEach(id => this._blocks.add(id));
     this._renderBody();
   }
 
   /** Bloques de una hoja que soporta el formato actual, en el orden elegido por el usuario. */
   _orderedBlocks(group) {
-    const byId = new Map(blocksFor(this._format, group).map(b => [b.id, b]));
+    const byId = new Map(blocksFor(this._format, this._mode, group).map(b => [b.id, b]));
     return idsOf(this._order, group).map(id => byId.get(id)).filter(Boolean);
   }
 
@@ -1845,26 +2365,11 @@ export class QaReport extends HTMLElement {
   }
 
   _onBlocksAction(group, actionId) {
-    for (const b of blocksFor(this._format, group)) {
+    for (const b of blocksFor(this._format, this._mode, group)) {
       if (actionId === 'all') this._blocks.add(b.id);
       else if (actionId === 'none') this._blocks.delete(b.id);
     }
     this._renderBody();
-  }
-
-  /** Opciones comunes de los generadores (descarga y vista previa comparten exactamente las mismas). */
-  _buildOpts(ctx, blocks) {
-    return {
-      blocks,
-      order: this._order,
-      inline: this._inline,
-      fileBase: ctx?.fileBase || '',
-      story: ctx?.story || null,
-      getDoc: t => this._hooks.getTestDoc?.(t) || null,
-      getSteps: (t, code) => this._hooks.getTestSteps?.(t, code) || null,
-      getObservations: t => this._hooks.getTestObservations?.(t) || [],
-      chartSpecs: this._hooks.chartSpecs || null
-    };
   }
 
   /* ── Opciones avanzadas: secciones por hoja y vista previa en vivo ── */
@@ -1920,24 +2425,26 @@ export class QaReport extends HTMLElement {
     this._previewTimer = setTimeout(() => this._runPreview(), delay);
   }
 
-  /** Genera el informe con los bloques activos para un máximo de PREVIEW_MAX_TESTS tests y lo muestra. */
+  /** Genera el informe con los bloques activos para un máximo de PREVIEW_MAX tests o historias y lo muestra. */
   async _runPreview() {
     this._previewTimer = null;
     const seq = ++this._previewSeq;
     const ctx = this._context;
-    const R = ctx?.report;
-    if (!R || !this._advanced) return;
+    if (!ctx || ctx.loading || !this._advanced) return;
 
+    const mode = this._mode;
+    const M = REPORT_MODES[mode];
+    const units = this._units();
     const fmtKey = this._format;
     const meta = FORMATS[fmtKey];
     const blocks = this._effectiveBlocks(fmtKey);
     const total = this._selected.size;
-    const picked = [...this._selected].sort((a, b) => a - b).slice(0, PREVIEW_MAX_TESTS);
+    const picked = [...this._selected].sort((a, b) => a - b).slice(0, PREVIEW_MAX);
 
     if (!picked.length) {
       this._revokePreview();
-      this._pvStatus.textContent = 'Sin tests seleccionados';
-      this._showPreview('msg', 'Selecciona al menos un test para ver la vista previa.');
+      this._pvStatus.textContent = M.none;
+      this._showPreview('msg', `${M.pickOne} para ver la vista previa.`);
       return;
     }
     if (!blocks.size) {
@@ -1947,19 +2454,21 @@ export class QaReport extends HTMLElement {
       return;
     }
 
-    const names = picked.map(i => R.tests[i]?.name).filter(Boolean);
-    this._pvStatus.textContent = `Generando ${meta.label} con ${picked.length} de ${total} tests…`;
+    const names = this._descriptors().filter((_, i) => picked.includes(i)).map(d => d.name);
+    const noun = n => (n === 1 ? M.one : M.many);
+    this._pvStatus.textContent = `Generando ${meta.label} con ${picked.length} de ${total} ${noun(total)}…`;
     this._pvStatus.title = names.join('\n');
 
     try {
       await wait(30);
       if (seq !== this._previewSeq) return;
 
-      const scoped = scopeReport(R, picked, 'multi');
-      const codeByTest = needsCode(blocks) ? await this._collectCode(scoped.tests) : null;
+      const codeByTest = mode === 'test' && needsCode(blocks)
+        ? await this._collectCode(picked.map(i => units[i]))
+        : null;
       if (seq !== this._previewSeq) return;
 
-      const res = await BUILDERS[fmtKey](scoped, { ...this._buildOpts(ctx, blocks), codeByTest });
+      const res = await this._build(fmtKey, mode, ctx, picked, blocks, codeByTest);
       if (seq !== this._previewSeq) return;
 
       if (fmtKey === 'pdf') {
@@ -1976,8 +2485,8 @@ export class QaReport extends HTMLElement {
       }
 
       this._pvStatus.textContent = total > picked.length
-        ? `Vista previa con ${picked.length} de ${total} tests (máx. ${PREVIEW_MAX_TESTS}); la descarga incluye todos`
-        : `Vista previa con ${picked.length} ${picked.length === 1 ? 'test' : 'tests'}`;
+        ? `Vista previa con ${picked.length} de ${total} ${M.many} (máx. ${PREVIEW_MAX}); la descarga incluye la selección completa`
+        : `Vista previa con ${picked.length} ${noun(picked.length)}`;
     } catch (e) {
       if (seq !== this._previewSeq) return;
       this._revokePreview();
@@ -1990,17 +2499,20 @@ export class QaReport extends HTMLElement {
     const indices = [...this._selected].sort((a, b) => a - b);
     if (!indices.length) return;
     const format = this._format;
-    const blocksSnapshot = new Set(this._blocks);
-    const orderSnapshot = [...this._order];
-    const inlineSnapshot = new Set(this._inline);
+    const mode = this._mode;
+    const { blocks, order, inline } = this._prefs[mode];
+    const snapshot = { blocks: new Set(blocks), order: [...order], inline: new Set(inline) };
     const opts = {
+      mode,
       indices,
       blocks: this._effectiveBlocks(format),
-      separateReports: Boolean(separate)
+      separateReports: Boolean(separate),
+      // Las historias ya están leídas; los tests se releen de la historia activa
+      context: mode === 'story' ? this._context : null
     };
     this._modal.close('confirm');
     this.generate(format, opts).then(ok => {
-      if (ok) this._savePrefs(blocksSnapshot, orderSnapshot, inlineSnapshot);
+      if (ok) this._savePrefs(mode, snapshot);
     });
   }
 
@@ -2027,6 +2539,7 @@ export class QaReport extends HTMLElement {
     const t = this.theme;
     this._styles.setTheme(t);
     if (this._modal) this._modal.theme = t;
+    if (this._menu) this._menu.theme = t;
     if (this._checklist) this._checklist.theme = t;
     Object.values(this._blockLists || {}).forEach(c => { c.theme = t; });
     this._modal?.querySelectorAll('qa-button').forEach(b => { b.theme = t; });
@@ -2045,9 +2558,7 @@ export class QaReport extends HTMLElement {
       } else if (ref === 'pvRefresh') {
         this._schedulePreview(0);
       } else if (ref === 'advReset') {
-        this._blocks = defaultBlocks();
-        this._order = [...DEFAULT_ORDER];
-        this._inline.clear();
+        this._prefs[this._mode] = defaultPrefs(this._mode);
         this._renderBody();
       }
     });
@@ -2055,7 +2566,7 @@ export class QaReport extends HTMLElement {
     this._modal.addEventListener('change', e => {
       const ref = e.target?.dataset?.ref;
       if (ref === 'chartsChk') {
-        CHART_BLOCK_IDS.forEach(id => (e.target.checked ? this._blocks.add(id) : this._blocks.delete(id)));
+        REPORT_MODES[this._mode].charts.forEach(id => (e.target.checked ? this._blocks.add(id) : this._blocks.delete(id)));
         this._renderBody();
       } else if (ref === 'codeChk') {
         if (e.target.checked) this._blocks.add('testCode');

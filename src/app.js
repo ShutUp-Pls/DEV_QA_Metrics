@@ -2,6 +2,7 @@
 import {
   state, analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
   mdInfoDe, paresValidos, inferUsMarker, resumirHistoriaSinActivar, saludHistoriaSinActivar,
+  informeHistoriaSinActivar, documentacionDeInforme,
   upsertDocCampoEnMd, observacionesQaDe, verificarEtiquetas, setEtiquetaSistema, reemplazarEtiquetaSistema, marcaSkipPorEtiquetasDe,
   testScoreLabel, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
@@ -16,7 +17,7 @@ import {
   sincronizarVistaDesdeMd, guardarMdActualizado, notificarMdGuardado,
   guardarDocCampoEnInforme, anadirCriterioEnInforme,
   guardarNotaEnInforme, renderCodeReportPanel,
-  metricChartSpec, globalChartSpec
+  metricChartSpec, globalChartSpec, projectChartSpec
 } from './views.js';
 import {
   initWorkspace, resetWorkspace, flushWorkspaceMdSync,
@@ -77,9 +78,11 @@ function syncRunnerTabIndicator({ phase = 'idle', exitCode = null } = {}) {
 /** Muestra la fila de selección de tests, salud y referencia (dentro de la pestaña Proyecto, historias y tests). */
 function setTopTestsTabEnabled(enabled) {
   $('panelTestControls')?.classList.toggle('hidden', !enabled);
+  // Sin historia activa aún se puede descargar el informe del proyecto si hay otras historias
+  const hayInforme = enabled || paresValidos(state.pairs.map).length > 0;
   for (const id of ['btnPdf', 'btnMd']) {
     const btn = $(id);
-    if (btn) btn.disabled = !enabled;
+    if (btn) btn.disabled = !hayInforme;
   }
 }
 
@@ -1402,7 +1405,7 @@ function bindEvents() {
   projectRouteCtrl = createProjectRoute('projectRoute', {
     theme: 'light',
     flat: true,
-    showRefresh: true,
+    refreshTrigger: 'btnRefresh',
     onConnect: detail => alConectarProyecto(detail),
     onDisconnect: () => alDesconectarProyecto(),
     onRefresh: () => actualizarDatosSinReiniciar(),
@@ -1491,10 +1494,11 @@ function bindEvents() {
     theme: 'light',
     triggers: { pdf: 'btnPdf', md: 'btnMd' },
     getContext: () => reportContext(),
+    getProject: () => contextoProyecto(),
     getTestDoc: t => mdInfoDe(t)?.data || null,
     getTestObservations: t => observacionesQaDe(t),
     getTestSteps: (t, codeInfo) => pasosDeInforme(t, codeInfo),
-    chartSpecs: { metric: metricChartSpec, global: globalChartSpec },
+    chartSpecs: { metric: metricChartSpec, global: globalChartSpec, project: projectChartSpec },
     collectCode: tests => collectTestsCode(tests),
     onBeforeOpen: () => {
       flushWorkspaceMdSync();
@@ -1574,6 +1578,23 @@ function saludGlobalDe(R) {
   return R?.globalEvaluable ? R.global : null;
 }
 
+/** Lee del disco, sin escribir ni activar nada, el .csv y el .md de una historia. */
+async function leerHistoria(pair) {
+  let rows = [];
+  let esquemaValido = false;
+  if (pair.csvHandle) {
+    const text = await (await pair.csvHandle.getFile()).text();
+    if (text.replace(/^\uFEFF/, '').trim()) {
+      const parsed = await parseCsvAsync(text);
+      rows = parsed.data || [];
+      const fields = (parsed.meta?.fields || []).map(f => f.trim().toLowerCase());
+      esquemaValido = CSV_FORMAT.matchesSchema(fields);
+    }
+  }
+  const mdText = pair.mdHandle ? await (await pair.mdHandle.getFile()).text() : '';
+  return { rows, esquemaValido, mdText };
+}
+
 /**
  * Tests, marcador y salud global de cualquier historia para la consola, que arma lotes de
  * varias historias. La activa sale del informe cargado; las demás se leen de su .csv y .md
@@ -1590,18 +1611,7 @@ async function describirHistoriaParaRunner(key) {
   const pair = state.pairs.map.get(key);
   // La aplicación aún no registró la historia: la consola volverá a preguntar más tarde
   if (!pair) return null;
-  let rows = [];
-  let esquemaValido = false;
-  if (pair.csvHandle) {
-    const text = await (await pair.csvHandle.getFile()).text();
-    if (text.replace(/^\uFEFF/, '').trim()) {
-      const parsed = await parseCsvAsync(text);
-      rows = parsed.data || [];
-      const fields = (parsed.meta?.fields || []).map(f => f.trim().toLowerCase());
-      esquemaValido = CSV_FORMAT.matchesSchema(fields);
-    }
-  }
-  const mdText = pair.mdHandle ? await (await pair.mdHandle.getFile()).text() : '';
+  const { rows, esquemaValido, mdText } = await leerHistoria(pair);
   return {
     ...resumirHistoriaSinActivar(rows, mdText, pair),
     health: esquemaValido ? saludHistoriaSinActivar(rows, mdText, pair.mdName) : null
@@ -1630,22 +1640,62 @@ function pasosDeInforme(t, codeInfo) {
 function reportContext() {
   const R = state.report.data;
   const actual = (state.ui.tab === 'detalle' && state.ui.testIdx >= 0) ? R?.tests?.[state.ui.testIdx] : null;
-  const report = R && {
-    ...R,
-    perCommit: R.commits.map((_, i) => ({ n: R.tests.filter(t => t.xs.includes(i)).length }))
-  };
   return {
-    report,
-    tests: describirTests(report),
-    currentIndex: R.tests.indexOf(actual),
+    report: informeConEjecuciones(R),
+    tests: describirTests(R),
+    currentIndex: R?.tests?.indexOf(actual) ?? -1,
     fileBase: state.pairs.activeKey || 'metricas',
-    story: {
-      title: state.md.usTitle,
-      text: state.md.usStory,
-      fields: state.md.storyFields,
-      acs: state.md.acs
-    }
+    story: documentacionDeInforme(R).story
   };
+}
+
+/** Informe con los tests ejecutados en cada commit, que usan la evolución y su gráfico. */
+const informeConEjecuciones = R => R && {
+  ...R,
+  perCommit: R.commits.map((_, i) => ({ n: R.tests.filter(t => t.xs.includes(i)).length }))
+};
+
+/**
+ * Datos de todas las historias del proyecto para el informe por historia. La activa sale del
+ * informe cargado (con sus cambios en memoria); las demás se leen y analizan sin activarlas.
+ */
+async function contextoProyecto() {
+  const pares = paresValidos(state.pairs.map);
+  const activeKey = state.pairs.activeKey;
+  const leidas = await Promise.all(pares.map(async pair => {
+    try {
+      if (pair.key === activeKey && state.report.data) {
+        return { report: state.report.data, ...documentacionDeInforme(state.report.data) };
+      }
+      const { rows, esquemaValido, mdText } = await leerHistoria(pair);
+      if (rows.length && !esquemaValido) throw new Error('el .csv no tiene el esquema esperado');
+      return informeHistoriaSinActivar(rows, mdText, pair.mdName);
+    } catch (e) {
+      return { error: e?.message || String(e) };
+    }
+  }));
+
+  const historias = pares.map((pair, i) => ({ key: pair.key, label: pair.label || pair.key, ...leidas[i] }));
+  const stories = historias.filter(h => !h.error).map(h => ({
+    ...h,
+    report: informeConEjecuciones(h.report),
+    short: idHistoria(h.story.title, h.label, h.key)
+  }));
+  return {
+    name: getProjectDirHandle()?.name || '',
+    stories,
+    errors: historias.filter(h => h.error).map(({ label, error }) => ({ label, error })),
+    currentIndex: stories.findIndex(h => h.key === activeKey)
+  };
+}
+
+/** Identificador corto de una historia (`US-07`), sacado del primer texto que lo lleve; si no hay, el último. */
+function idHistoria(...textos) {
+  for (const txt of textos) {
+    const m = String(txt || '').match(/us[-_ ]?(\d+)/i);
+    if (m) return `US-${m[1].padStart(2, '0')}`;
+  }
+  return String(textos.at(-1) || '');
 }
 
 /* ══════════════════════════════════════════════════════════════════════

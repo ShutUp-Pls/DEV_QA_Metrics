@@ -192,19 +192,21 @@
   flex-direction: column;
   gap: .45rem;
 }
-.rp-sheet-head {
+.rp-sheet {
   display: flex;
   flex-direction: column;
-  gap: .1rem;
+  gap: .45rem;
   margin-top: .35rem;
   padding-top: .55rem;
   border-top: 1px dashed var(--rp-border, var(--_rp-bd));
 }
-.rp-adv-head + .rp-sheet-head {
+/* La primera hoja visible va pegada al título del panel */
+.rp-adv-head + .rp-sheet,
+.rp-adv-head + .rp-sheet.hidden + .rp-sheet:not(.hidden) {
   margin-top: 0;
   padding-top: 0;
   border-top: 0;
 }
-.rp-sheet-head .rp-adv-sub {
+.rp-sheet .rp-adv-sub {
   margin-top: 0;
 }

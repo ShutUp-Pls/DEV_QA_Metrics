@@ -55,6 +55,7 @@ export const WORKSPACE_INITIAL_STATE = Object.freeze({
 export const REPORT_INITIAL_STATE = Object.freeze({
   open: false,
   format: 'pdf',
+  mode: 'test',
   generating: false,
   status: 'idle'
 });

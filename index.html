@@ -30,7 +30,6 @@
       data-label="📁 Proyecto, historias y tests"
       theme="light"
       flat
-      show-refresh
       placeholder="Ingresa, pega o selecciona la ruta de la carpeta del proyecto..."
     >
       <!-- Selección de vista/test a la izquierda; salud global y referencia a la derecha -->
@@ -79,6 +78,7 @@
       theme="light"
     ></qa-admin>
     <div id="barDownloads" class="row" slot="header-end">
+      <qa-button id="btnRefresh" theme="light" size="sm" disabled title="Recargar datos desde disco sin reiniciar la vista">🔄 Actualizar datos</qa-button>
       <qa-button id="btnPdf" theme="light" variant="primary" size="sm" disabled>Descargar informe PDF</qa-button>
       <qa-button id="btnMd" theme="light" size="sm" disabled>Descargar informe MD</qa-button>
     </div>

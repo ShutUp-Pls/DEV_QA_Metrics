@@ -27,6 +27,7 @@ import {
   unbindFeatureController
 } from '../interactions.js';
 import {
+  $,
   createStyleManager,
   setupFactory,
   getThemeAttr,
@@ -1210,7 +1211,7 @@ async function pickDirectoryNative(initialDir = '') {
 
 export class QaProjectRoute extends HTMLElement {
   static get observedAttributes() {
-    return ['theme', 'placeholder', 'show-refresh', 'auto-hydrate', 'disabled', 'flat'];
+    return ['theme', 'placeholder', 'auto-hydrate', 'disabled', 'flat'];
   }
 
   constructor() {
@@ -1220,6 +1221,8 @@ export class QaProjectRoute extends HTMLElement {
     this._fullPath = '';
     this._locked = false;
     this._refreshing = false;
+    this._btnRefresh = null; // externo: lo vincula setRefreshTrigger()
+    this._onRefreshClick = () => this._requestRefresh();
     this._defaultRoute = '';
     this._lastAppliedPath = '';
     this._lastAttemptedInput = '';
@@ -1284,13 +1287,6 @@ export class QaProjectRoute extends HTMLElement {
                 title="Seleccionar carpeta del proyecto"
               >📂 Seleccionar</qa-button>
             </div>
-            <qa-button
-              class="hidden"
-              data-ref="btnRefresh"
-              size="sm"
-              disabled
-              title="Recargar datos desde disco sin reiniciar la vista"
-            >🔄 Actualizar datos</qa-button>
             <qa-button
               data-ref="btnToggleLock"
               variant="primary"
@@ -1383,7 +1379,6 @@ export class QaProjectRoute extends HTMLElement {
     this._pathBar = q('pathBar');
     this._input = q('input');
     this._btnSelect = q('btnSelect');
-    this._btnRefresh = q('btnRefresh');
     this._btnToggleLock = q('btnToggleLock');
     this._storyBar = q('storyBar');
     this._fileInds = { csv: q('csvInd'), md: q('mdInd'), py: q('pyInd') };
@@ -1427,7 +1422,6 @@ export class QaProjectRoute extends HTMLElement {
   connectedCallback() {
     this._syncTheme();
     this._syncPlaceholder();
-    this._syncShowRefresh();
     this._renderUI();
     activeController = this;
     bindFeatureController(FEATURE_NAME, this);
@@ -1445,7 +1439,6 @@ export class QaProjectRoute extends HTMLElement {
     if (oldVal === newVal) return;
     if (name === 'theme') return void this._syncTheme();
     if (name === 'placeholder') return void this._syncPlaceholder();
-    if (name === 'show-refresh') return void this._syncShowRefresh();
     if (name === 'disabled') this._renderUI();
   }
 
@@ -1453,9 +1446,6 @@ export class QaProjectRoute extends HTMLElement {
 
   get theme() { return getThemeAttr(this); }
   set theme(val) { setThemeAttr(this, val); }
-
-  get showRefresh() { return this.hasAttribute('show-refresh'); }
-  set showRefresh(flag) { this.toggleAttribute('show-refresh', Boolean(flag)); }
 
   get flat() { return this.hasAttribute('flat'); }
   set flat(flag) { this.toggleAttribute('flat', Boolean(flag)); }
@@ -1497,6 +1487,25 @@ export class QaProjectRoute extends HTMLElement {
 
   setVisible(visible) {
     setElementVisible(this, visible);
+  }
+
+  /**
+   * Vincula el botón «Actualizar datos» (id o elemento), que vive fuera de la feature para estar
+   * a mano desde cualquier pestaña. La feature lo habilita con el proyecto conectado y pone su texto.
+   */
+  setRefreshTrigger(target) {
+    this._btnRefresh?.removeEventListener('click', this._onRefreshClick);
+    this._btnRefresh = (typeof target === 'string' ? $(target) : target) || null;
+    this._btnRefresh?.addEventListener('click', this._onRefreshClick);
+    this._renderUI();
+  }
+
+  _requestRefresh() {
+    if (!this._dirHandle || this._refreshing || this.disabled) return;
+    this._emit('project-refresh', {
+      dirHandle: this._dirHandle,
+      fullPath: this._fullPath
+    });
   }
 
   setRefreshing(flag) {
@@ -2384,7 +2393,6 @@ export class QaProjectRoute extends HTMLElement {
     this._styles.setTheme(t);
     this._btnCopyCommit.theme = t;
     this._btnSelect.theme = t;
-    this._btnRefresh.theme = t;
     this._btnToggleLock.theme = t;
     if (this._storySelector) this._storySelector.theme = t;
     for (const sel of Object.values(this._fileSelectors)) {
@@ -2398,10 +2406,6 @@ export class QaProjectRoute extends HTMLElement {
   _syncPlaceholder() {
     const ph = this.getAttribute('placeholder');
     this._input.placeholder = ph || 'Ingresa, pega o selecciona la ruta de la carpeta del proyecto...';
-  }
-
-  _syncShowRefresh() {
-    this._btnRefresh.setVisible(this.showRefresh);
   }
 
   _renderUI() {
@@ -2425,8 +2429,10 @@ export class QaProjectRoute extends HTMLElement {
 
     this._btnSelect.disabled = locked || disabled;
 
-    this._btnRefresh.disabled = !connected || this._refreshing || disabled;
-    this._btnRefresh.textContent = this._refreshing ? '⏳ Actualizando...' : '🔄 Actualizar datos';
+    if (this._btnRefresh) {
+      this._btnRefresh.disabled = !connected || this._refreshing || disabled;
+      this._btnRefresh.textContent = this._refreshing ? '⏳ Actualizando...' : '🔄 Actualizar datos';
+    }
 
     const hasCandidate = connected || Boolean(this._input.value.trim());
     this._btnToggleLock.disabled = disabled || (!locked && !hasCandidate);
@@ -2518,14 +2524,6 @@ export class QaProjectRoute extends HTMLElement {
     this._btnToggleLock.addEventListener('click', () => {
       this._skipNextBlur = false;
       this.toggleLock();
-    });
-
-    this._btnRefresh.addEventListener('click', () => {
-      if (!this._dirHandle || this._refreshing || this.disabled) return;
-      this._emit('project-refresh', {
-        dirHandle: this._dirHandle,
-        fullPath: this._fullPath
-      });
     });
   }
 }
@@ -2706,7 +2704,7 @@ export async function resolveProjectRoute() {
 export function createProjectRoute(target = null, {
   theme,
   placeholder,
-  showRefresh,
+  refreshTrigger,
   flat,
   disabled,
   onConnect = null,
@@ -2734,7 +2732,7 @@ export function createProjectRoute(target = null, {
 
   if (theme !== undefined) el.theme = theme;
   if (placeholder !== undefined) el.setAttribute('placeholder', String(placeholder));
-  if (showRefresh !== undefined) el.showRefresh = Boolean(showRefresh);
+  if (refreshTrigger !== undefined) el.setRefreshTrigger(refreshTrigger);
   if (flat !== undefined) el.flat = Boolean(flat);
   if (disabled !== undefined) el.disabled = Boolean(disabled);
   return el;

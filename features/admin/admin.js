@@ -132,7 +132,9 @@ class QaAdmin extends HTMLElement {
     const escala = Object.keys(CFG.ESCALA_RELATIVA || {});
     const relativa = CFG.ESCALA_SALUD !== 'historica';
     const etiquetas = Array.isArray(CFG.ETIQUETAS) ? CFG.ETIQUETAS : [];
-    const prefs = CFG.REPORT_PREFS || {};
+    // Antes del informe por historia las preferencias se guardaban sin separar: son las de «por test»
+    const saved = CFG.REPORT_PREFS || {};
+    const prefs = { test: saved.test || (saved.blocks ? saved : {}), story: saved.story || {} };
     const refTxt = CFG.REF_MODE === 'promedio' ? 'Promedio' : 'Mediana';
 
     const sections = [];
@@ -274,8 +276,10 @@ class QaAdmin extends HTMLElement {
       'Informes',
       'Preferencias guardadas al descargar un informe.',
       [
-        this._row({ name: 'Secciones activas', desc: 'Bloques de contenido marcados en el último informe descargado.', control: escapeHtml(String(prefs.blocks?.length ?? 0)), kind: 'file' }),
-        this._row({ name: 'Orden de las secciones', desc: 'Orden elegido dentro de cada hoja.', control: escapeHtml(Array.isArray(prefs.order) ? 'Personalizado' : 'Por defecto'), kind: 'file' })
+        ...[['test', 'por test'], ['story', 'por historia de usuario']].flatMap(([mode, lbl]) => [
+          this._row({ name: `Informe ${lbl}: secciones activas`, desc: `Bloques de contenido marcados en el último informe ${lbl} descargado.`, control: escapeHtml(String(prefs[mode].blocks?.length ?? 'Por defecto')), kind: 'file' }),
+          this._row({ name: `Informe ${lbl}: orden de las secciones`, desc: 'Orden elegido dentro de cada hoja.', control: escapeHtml(Array.isArray(prefs[mode].order) ? 'Personalizado' : 'Por defecto'), kind: 'file' })
+        ])
       ]
     ));
 
