@@ -2,7 +2,7 @@
 import {
   state, analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
   mdInfoDe, paresValidos, inferUsMarker, resumirHistoriaSinActivar, saludHistoriaSinActivar,
-  informeHistoriaSinActivar, documentacionDeInforme,
+  informeHistoriaSinActivar, documentacionDeInforme, describirMetodologia,
   upsertDocCampoEnMd, observacionesQaDe, verificarEtiquetas, setEtiquetaSistema, reemplazarEtiquetaSistema, marcaSkipPorEtiquetasDe,
   testScoreLabel, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
@@ -80,7 +80,7 @@ function setTopTestsTabEnabled(enabled) {
   $('panelTestControls')?.classList.toggle('hidden', !enabled);
   // Sin historia activa aún se puede descargar el informe del proyecto si hay otras historias
   const hayInforme = enabled || paresValidos(state.pairs.map).length > 0;
-  for (const id of ['btnPdf', 'btnMd']) {
+  for (const id of ['btnPdf', 'btnMd', 'btnXlsx']) {
     const btn = $(id);
     if (btn) btn.disabled = !hayInforme;
   }
@@ -1492,7 +1492,7 @@ function bindEvents() {
   // Feature: alcance, formato y descarga de informes (<qa-report>)
   createReport('reportExport', {
     theme: 'light',
-    triggers: { pdf: 'btnPdf', md: 'btnMd' },
+    triggers: { pdf: 'btnPdf', md: 'btnMd', xlsx: 'btnXlsx' },
     getContext: () => reportContext(),
     getProject: () => contextoProyecto(),
     getTestDoc: t => mdInfoDe(t)?.data || null,
@@ -1675,7 +1675,12 @@ async function contextoProyecto() {
     }
   }));
 
-  const historias = pares.map((pair, i) => ({ key: pair.key, label: pair.label || pair.key, ...leidas[i] }));
+  const historias = pares.map((pair, i) => ({
+    key: pair.key,
+    label: pair.label || pair.key,
+    csvPath: pair.csvHandle?.fullPath || '',
+    ...leidas[i]
+  }));
   const stories = historias.filter(h => !h.error).map(h => ({
     ...h,
     report: informeConEjecuciones(h.report),
@@ -1685,7 +1690,9 @@ async function contextoProyecto() {
     name: getProjectDirHandle()?.name || '',
     stories,
     errors: historias.filter(h => h.error).map(({ label, error }) => ({ label, error })),
-    currentIndex: stories.findIndex(h => h.key === activeKey)
+    currentIndex: stories.findIndex(h => h.key === activeKey),
+    currentTest: state.report.data?.tests?.[state.ui.testIdx]?.name || '',
+    metodologia: describirMetodologia(stories.find(h => h.report.commits.length)?.report.cols)
   };
 }
 

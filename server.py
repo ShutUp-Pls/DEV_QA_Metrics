@@ -619,6 +619,32 @@ class RunnerManager:
             return False, str(e)
 
 
+XLSX_SCRIPT = os.path.join(APP_DIR, "features", "report", "libro_xlsx.py")
+XLSX_TIMEOUT_S = 300
+
+
+def build_xlsx(payload):
+    """Libro de Excel del proyecto (features/report/libro_xlsx.py). Va en un proceso aparte: usa mucha memoria y así se libera al terminar."""
+    stories = payload.get("historias") if isinstance(payload, dict) else None
+    if not isinstance(stories, list) or not stories:
+        raise ValueError("No hay historias para exportar")
+    for h in stories:
+        path = str(h.get("csv") or "")
+        if path and not (path.lower().endswith(".csv") and os.path.isfile(path)):
+            raise ValueError(f"No se encuentra el .csv de {h.get('id') or 'una historia'}: {path}")
+    with tempfile.TemporaryDirectory(prefix="qa_xlsx_") as tmp:
+        out = os.path.join(tmp, "libro.xlsx")
+        res = subprocess.run(
+            [sys.executable, "-B", XLSX_SCRIPT, out],
+            input=json.dumps(payload).encode("utf-8"), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=XLSX_TIMEOUT_S,
+        )
+        if res.returncode != 0:
+            lines = res.stderr.decode("utf-8", "replace").strip().splitlines()
+            raise ValueError(lines[-1] if lines else "No se pudo generar el libro")
+        with open(out, "rb") as f:
+            return f.read()
+
+
 def make_handler(runner: RunnerManager):
     class Handler(SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
@@ -826,6 +852,22 @@ def make_handler(runner: RunnerManager):
                 except Exception as e:
                     return self._send_json({"ok": False, "error": str(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
                 return self._send_json({"ok": True, "deleted": True, "path": resolved})
+
+            if parsed.path == "/api/report/xlsx":
+                try:
+                    payload = self._read_json_body()
+                except json.JSONDecodeError:
+                    return self._send_json({"ok": False, "error": "JSON inválido"}, HTTPStatus.BAD_REQUEST)
+                try:
+                    body = build_xlsx(payload)
+                except (ValueError, OSError, subprocess.TimeoutExpired) as e:
+                    return self._send_json({"ok": False, "error": str(e)}, HTTPStatus.UNPROCESSABLE_ENTITY)
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
 
             if parsed.path == "/api/config":
                 try:

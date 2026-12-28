@@ -81,6 +81,7 @@
       <qa-button id="btnRefresh" theme="light" size="sm" disabled title="Recargar datos desde disco sin reiniciar la vista">🔄 Actualizar datos</qa-button>
       <qa-button id="btnPdf" theme="light" variant="primary" size="sm" disabled>Descargar informe PDF</qa-button>
       <qa-button id="btnMd" theme="light" size="sm" disabled>Descargar informe MD</qa-button>
+      <qa-button id="btnXlsx" theme="light" size="sm" disabled>Descargar XLSX</qa-button>
     </div>
   </qa-tabs>
 
@@ -143,7 +144,7 @@
     </div>
   </div>
 </div>
-<!-- Feature: alcance, formato y descarga de informes (features/report/); disparada por #btnPdf y #btnMd -->
+<!-- Feature: alcance, formato y descarga de informes (features/report/); disparada por #btnPdf, #btnMd y #btnXlsx -->
 <qa-report id="reportExport" theme="light"></qa-report>
 <div id="toast" class="toast"></div>
 <script type="module" src="src/app.js"></script>

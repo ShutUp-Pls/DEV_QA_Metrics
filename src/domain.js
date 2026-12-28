@@ -3177,7 +3177,31 @@ function conMdPrestado(mdText, mdName, fn) {
   }
 }
 
-/** Historia de usuario y observaciones QA (por nombre de test) del .md en memoria, para los informes. */
+/** Etiquetas y ajustes escritos en el .md de un test, tal cual (sin aplicar), para el libro de Excel. */
+function qaDeTest(t, cols) {
+  const etiquetas = etiquetasDe(t);
+  // Un "Omitido" heredado del campo Etiqueta QA equivale a la etiqueta del sistema
+  const omite = etiquetasDefinidas().filter(d => d.omite_test).map(d => String(d.id).toLowerCase());
+  if (omite.length && omisionPorEtiquetasDe(t) && !omite.some(id => etiquetas.get(id) === 'on')) etiquetas.set(omite[0], 'on');
+  return { etiquetas, salud: ajustesSaludDe(t, cols), manuales: ajustesDe(t, cols) };
+}
+
+/** Reglas de cálculo que no salen de config.json tal cual, para que el libro de Excel las replique. */
+export function describirMetodologia(cols = []) {
+  return {
+    refMode: normRefMode(state.ui.refMode),
+    ruidoK: NOISE_K,
+    secciones: agruparColumnasPorSeccion(cols).map(({ title, cols: cs }) => ({ title, cols: cs })),
+    metricas: cols.map(c => ({ id: c, corto: label(c), tiempo: isTimeMetric(c), absoluta: ABSOLUTE.has(c) })),
+    etiquetas: etiquetasDefinidas().map(d => ({
+      ...d,
+      resalta_fila: colorResaltadoDe(d),
+      ...(d.metricas ? { metricas: [...new Set(d.metricas.flatMap(p => columnasDePatron(p, cols)))] } : {})
+    }))
+  };
+}
+
+/** Historia de usuario, observaciones QA y etiquetas y ajustes (por nombre de test) del .md en memoria, para los informes. */
 export function documentacionDeInforme(R) {
   return {
     story: {
@@ -3188,13 +3212,14 @@ export function documentacionDeInforme(R) {
     },
     observations: new Map((R?.tests || [])
       .map(t => [t.name, observacionesQaDe(t)])
-      .filter(([, list]) => list.length))
+      .filter(([, list]) => list.length)),
+    qa: new Map((R?.tests || []).map(t => [t.name, qaDeTest(t, R.cols)]))
   };
 }
 
 /**
  * Informe completo de una historia que no es la activa, con el mismo motor que la activa:
- * `{ report, story, observations }`. Lanza si no se puede analizar.
+ * `{ report, story, observations, qa }`. Lanza si no se puede analizar.
  */
 export function informeHistoriaSinActivar(rows, mdText, mdName = '') {
   return conMdPrestado(mdText, mdName, () => {

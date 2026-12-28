@@ -2,7 +2,7 @@
 // Compone <qa-modal> + <qa-checklist> + <qa-button> y genera los informes PDF (jsPDF + autoTable) y Markdown.
 //
 // Reglas:
-//   · Bebe solo de ../common.js, ../interactions.js y ../../components/index.js.
+//   · Bebe solo de ../common.js, ../interactions.js, ../../components/index.js y ./libro-datos.js.
 //   · Nunca importa de src/, de features/index.js ni de otras features.
 //   · Única fuente de verdad del formato y la descarga de informes: los datos del dominio
 //     llegan mediante hooks (getContext, getProject, getTestDoc, chartSpecs, collectCode).
@@ -37,20 +37,23 @@ import {
   createBarChart,
   chartToPng
 } from '../../components/index.js';
+import { pedirLibro } from './libro-datos.js';
 
 const TAG_NAME = 'qa-report';
 const FEATURE_NAME = 'report';
 const CSS_URL = new URL('./report.css', import.meta.url).href;
 const DOWNLOAD_GAP_MS = 150;
 const PREVIEW_MAX = 3;
-const OBS_TOP = 5;
+const TITLE_MAX = 120;
 const PREVIEW_DEBOUNCE_MS = 450;
 const PREFS_KEY = 'REPORT_PREFS';
 const controllers = new WeakMap();
 
 const FORMATS = Object.freeze({
   pdf: Object.freeze({ label: 'PDF', heading: 'Descargar informe PDF', idle: 'Descargar informe PDF', defer: true }),
-  md: Object.freeze({ label: 'MD', heading: 'Descargar informe Markdown', idle: 'Descargar informe MD', defer: false })
+  md: Object.freeze({ label: 'MD', heading: 'Descargar informe Markdown', idle: 'Descargar informe MD', defer: false }),
+  // Libro de todo el proyecto: se descarga directamente, sin elegir alcance ni bloques
+  xlsx: Object.freeze({ label: 'XLSX', heading: 'Descargar XLSX', idle: 'Descargar XLSX', title: 'Libro de Excel con las métricas de todas las historias, sus gráficos y la metodología editable' })
 });
 
 registerFeatureState(FEATURE_NAME, REPORT_INITIAL_STATE);
@@ -61,48 +64,60 @@ registerFeatureState(FEATURE_NAME, REPORT_INITIAL_STATE);
  *       'intro'   (hoja introductoria: título, datos del informe e Historia de Usuario),
  *       'general' (resumen de una historia de usuario: información de todos sus tests),
  *       'test'    (una hoja por cada test seleccionado),
- *       'projIntro' (portada del proyecto) y 'project' (resumen del proyecto).
+ *       'projIntro' (portada del proyecto) y 'project' (resumen del proyecto),
+ *       'closing' (hoja final de los dos informes, con la metodología).
  *     Qué hojas lleva cada informe lo decide REPORT_MODES. 'general' está en los dos: el informe por
  *     test lo usa una vez y el informe por historia lo repite en cada historia, con el mismo código.
  *     Un bloque nuevo en 'general' aparece, por tanto, en ambos informes.
  *   · formats: formatos que soportan el bloque.
  *   · on: activado por defecto.
+ *   · rows: tabla con número de filas elegible: `def` es el valor inicial (sin él, todas), `max` su tope y
+ *     `what` lo que cuenta cada fila y cuáles quedan al recortar. Sin `rows` no es una tabla ajustable.
+ *     `minW` es el ancho en mm por debajo del cual la tabla no se lee; limita en cuántas columnas se reparte.
  * Activar o desactivar un bloque solo decide si se incluye; nunca altera su contenido.
  */
+const TOP_MAX = 100;
+const ROWS_TESTS = Object.freeze({ what: 'tests, los de menor salud', minW: 130 });
+const ROWS_COMMITS = Object.freeze({ what: 'commits, los más recientes', minW: 45 });
 const REPORT_BLOCKS = Object.freeze([
   { id: 'info', group: 'intro', label: 'Información introductoria', formats: ['pdf', 'md'], on: true },
   { id: 'story', group: 'intro', label: 'Historia de usuario', formats: ['pdf', 'md'], on: true },
-  { id: 'criteria', group: 'intro', label: 'Criterios de aceptación', formats: ['pdf', 'md'], on: true },
+  { id: 'criteria', group: 'intro', label: 'Criterios de aceptación', formats: ['pdf', 'md'], on: true, rows: { what: 'criterios', minW: 90 } },
   { id: 'states', group: 'general', label: 'Información introductoria', formats: ['pdf', 'md'], on: true },
-  { id: 'weakest', group: 'general', label: 'Top 10 métricas más débiles', formats: ['pdf', 'md'], on: true },
-  { id: 'duplicates', group: 'general', label: 'Consultas duplicadas (top 10)', formats: ['pdf', 'md'], on: true },
-  { id: 'commitHistory', group: 'general', label: 'Evolución de ejecuciones por commit', formats: ['pdf', 'md'], on: true },
+  { id: 'weakest', group: 'general', label: 'Top de métricas más débiles', formats: ['pdf', 'md'], on: true, rows: { def: 10, max: TOP_MAX, what: 'métricas, las más débiles', minW: 90 } },
+  { id: 'duplicates', group: 'general', label: 'Top de consultas duplicadas', formats: ['pdf', 'md'], on: true, rows: { def: 10, max: TOP_MAX, what: 'tests, los de más duplicadas', minW: 70 } },
+  { id: 'commitHistory', group: 'general', label: 'Evolución de ejecuciones por commit', formats: ['pdf', 'md'], on: true, rows: ROWS_COMMITS },
   { id: 'globalCharts', group: 'general', label: 'Visión gráfica global', formats: ['pdf'], on: false },
-  { id: 'qaObservations', group: 'general', label: 'Observaciones QA (resumen por prioridad)', formats: ['pdf', 'md'], on: true },
-  { id: 'heatmap', group: 'general', label: 'Mapa de calor', formats: ['pdf', 'md'], on: true },
+  { id: 'qaObservations', group: 'general', label: 'Top de observaciones QA por prioridad', formats: ['pdf', 'md'], on: true, rows: { def: 5, max: TOP_MAX, what: 'observaciones, las de mayor prioridad', minW: 90 } },
+  { id: 'heatmap', group: 'general', label: 'Mapa de calor', formats: ['pdf', 'md'], on: true, rows: ROWS_TESTS },
   { id: 'methodology', group: 'general', label: 'Metodología', formats: ['pdf', 'md'], on: true },
   { id: 'testHeader', group: 'test', label: 'Información introductoria', formats: ['pdf', 'md'], on: true },
   { id: 'testError', group: 'test', label: 'Mensaje de error', formats: ['pdf', 'md'], on: true },
-  { id: 'testMetrics', group: 'test', label: 'Tabla de métricas del último commit', formats: ['pdf', 'md'], on: true },
+  { id: 'testMetrics', group: 'test', label: 'Tabla de métricas del último commit', formats: ['pdf', 'md'], on: true, rows: { what: 'métricas, las de menor salud', minW: 130 } },
   { id: 'testDocs', group: 'test', label: 'Diseño del caso de prueba', formats: ['pdf', 'md'], on: true },
   { id: 'testObservations', group: 'test', label: 'Observaciones QA', formats: ['pdf', 'md'], on: true },
   { id: 'testCode', group: 'test', label: 'Código del test', formats: ['pdf', 'md'], on: false },
-  { id: 'testHistory', group: 'test', label: 'Histórico de métricas por commit', formats: ['pdf', 'md'], on: true },
+  { id: 'testHistory', group: 'test', label: 'Histórico de métricas por commit', formats: ['pdf', 'md'], on: true, rows: { ...ROWS_COMMITS, minW: 130 } },
   { id: 'testCharts', group: 'test', label: 'Gráficos de evolución por métrica', formats: ['pdf'], on: false },
   { id: 'projInfo', group: 'projIntro', label: 'Información introductoria', formats: ['pdf', 'md'], on: true },
-  { id: 'projStories', group: 'projIntro', label: 'Historias de usuario', formats: ['pdf', 'md'], on: true },
+  { id: 'projStories', group: 'projIntro', label: 'Historias de usuario', formats: ['pdf', 'md'], on: true, rows: { what: 'historias', minW: 90 } },
   { id: 'projStates', group: 'project', label: 'Información introductoria', formats: ['pdf', 'md'], on: true },
-  { id: 'projHealth', group: 'project', label: 'Salud por historia', formats: ['pdf', 'md'], on: true },
+  { id: 'projHealth', group: 'project', label: 'Salud por historia', formats: ['pdf', 'md'], on: true, rows: { what: 'historias, las de menor salud', minW: 130 } },
   { id: 'projCharts', group: 'project', label: 'Visión gráfica del proyecto', formats: ['pdf'], on: false },
-  { id: 'projWeakest', group: 'project', label: 'Top 10 métricas más débiles', formats: ['pdf', 'md'], on: true },
-  { id: 'projDuplicates', group: 'project', label: 'Consultas duplicadas (top 10)', formats: ['pdf', 'md'], on: true },
-  { id: 'projObservations', group: 'project', label: 'Observaciones QA (resumen por prioridad)', formats: ['pdf', 'md'], on: true },
-  { id: 'projMethodology', group: 'project', label: 'Metodología', formats: ['pdf', 'md'], on: true }
+  { id: 'projWeakest', group: 'project', label: 'Top de métricas más débiles', formats: ['pdf', 'md'], on: true, rows: { def: 10, max: TOP_MAX, what: 'métricas, las más débiles', minW: 90 } },
+  { id: 'projDuplicates', group: 'project', label: 'Top de consultas duplicadas', formats: ['pdf', 'md'], on: true, rows: { def: 10, max: TOP_MAX, what: 'tests, los de más duplicadas', minW: 70 } },
+  { id: 'projObservations', group: 'project', label: 'Top de observaciones QA por prioridad', formats: ['pdf', 'md'], on: true, rows: { def: 5, max: TOP_MAX, what: 'observaciones, las de mayor prioridad', minW: 90 } },
+  { id: 'projMethodology', group: 'project', label: 'Metodología', formats: ['pdf', 'md'], on: true },
+  { id: 'methodologySheet', group: 'closing', label: 'Metodología en su propia hoja', formats: ['pdf', 'md'], on: false }
 ]);
+
+const CLOSING_SHEET = Object.freeze({ group: 'closing', label: '4 · Hoja final', title: 'Metodología' });
 
 /**
  * Formas de organizar el informe. Comparten diálogo, opciones y vista previa; cambian las hojas y qué se elige.
- *   · sheets: hojas en el orden del documento y de las opciones avanzadas (`group` del catálogo).
+ *   · sheets: hojas en el orden del documento y de las opciones avanzadas (`group` del catálogo). `title` es su
+ *     título por defecto, que el usuario puede cambiar; `{test}`, `{historia}` y `{proyecto}` se sustituyen
+ *     por los nombres de cada hoja (`tokens`, los que valen en ella).
  *   · off: bloques que en este informe empiezan desactivados aunque su valor por defecto sea activo.
  *   · charts: bloques que activa «Incluir gráficos en el PDF».
  */
@@ -112,9 +127,10 @@ const REPORT_MODES = Object.freeze({
     menuTitle: 'Resumen de la historia activa y una hoja por cada test',
     heading: 'por test',
     sheets: [
-      { group: 'intro', label: '1 · Hoja introductoria' },
-      { group: 'general', label: '2 · Hoja general' },
-      { group: 'test', label: '3 · Hoja por test' }
+      { group: 'intro', label: '1 · Hoja introductoria', title: 'Informe de salud de métricas de ejecución', tokens: ['historia'] },
+      { group: 'general', label: '2 · Hoja general', title: 'Resumen general de los tests', tokens: ['historia'] },
+      { group: 'test', label: '3 · Hoja por test', title: '{test}', tokens: ['test', 'historia'] },
+      CLOSING_SHEET
     ],
     off: [],
     charts: ['globalCharts', 'testCharts'],
@@ -134,9 +150,10 @@ const REPORT_MODES = Object.freeze({
     menuTitle: 'Resumen del proyecto y una hoja por cada historia de usuario',
     heading: 'por historia de usuario',
     sheets: [
-      { group: 'projIntro', label: '1 · Portada del proyecto' },
-      { group: 'project', label: '2 · Resumen del proyecto' },
-      { group: 'general', label: '3 · Hoja por historia' }
+      { group: 'projIntro', label: '1 · Portada del proyecto', title: 'Informe de salud del proyecto', tokens: ['proyecto'] },
+      { group: 'project', label: '2 · Resumen del proyecto', title: 'Resumen del proyecto', tokens: ['proyecto'] },
+      { group: 'general', label: '3 · Hoja por historia', title: '{historia}', tokens: ['historia', 'proyecto'] },
+      CLOSING_SHEET
     ],
     // La metodología ya va en el resumen del proyecto: repetirla en cada historia es opcional
     off: ['methodology'],
@@ -157,7 +174,7 @@ const REPORT_MODES = Object.freeze({
 const modeKey = mode => (Object.hasOwn(REPORT_MODES, mode) ? mode : 'test');
 const modeGroups = mode => REPORT_MODES[mode].sheets.map(s => s.group);
 /** Todas las hojas, en un orden válido para los dos informes (el panel oculta las que no son del actual). */
-const SHEET_GROUPS = Object.freeze(['intro', 'projIntro', 'project', 'general', 'test']);
+const SHEET_GROUPS = Object.freeze(['intro', 'projIntro', 'project', 'general', 'test', 'closing']);
 
 /** Bloques de un informe que soporta el formato, opcionalmente solo los de una hoja. */
 const blocksFor = (format, mode, group = null) => {
@@ -193,8 +210,98 @@ function normalizeOrder(saved = []) {
   return out;
 }
 
-/** Preferencias de contenido de un informe: bloques activos, su orden y los que comparten fila. */
-const defaultPrefs = mode => ({ blocks: defaultBlocks(mode), order: [...DEFAULT_ORDER], inline: new Set() });
+/**
+ * Preferencias de contenido de un informe: bloques activos, su orden, los que comparten fila y, solo si el
+ * usuario los cambió, el título de cada hoja (`titles[group]`) y las filas (`rows[id]`) y columnas (`cols[id]`)
+ * de cada tabla.
+ */
+const defaultPrefs = mode => ({
+  blocks: defaultBlocks(mode), order: [...DEFAULT_ORDER], inline: new Set(), titles: {}, rows: {}, cols: {}
+});
+
+const BLOCK_ROWS = new Map(REPORT_BLOCKS.filter(b => b.rows).map(b => [b.id, b.rows]));
+
+/** Filas visibles de una tabla: las elegidas, las de por defecto o todas (`Infinity`). */
+const rowsOf = (rows, id) => rows?.[id] ?? BLOCK_ROWS.get(id)?.def ?? Infinity;
+
+/** Filas elegidas depuradas: enteros dentro del rango de tablas que existen y distintos del valor por defecto. */
+const cleanRows = (rows = {}) => Object.fromEntries(Object.entries(rows || {}).filter(([id, n]) => {
+  const cfg = BLOCK_ROWS.get(id);
+  return cfg && Number.isInteger(n) && n >= 1 && n <= (cfg.max ?? Infinity) && n !== cfg.def;
+}));
+
+const SPLIT_GAP = 3;
+const SPLIT_MAX = 4;
+/** Letra más pequeña, en puntos, a la que baja una tabla estrecha. */
+const MIN_FONT = 5;
+
+/** Cuántas columnas de `minW` mm caben en `width` mm. */
+const fitCols = (minW, width) => Math.max(1, Math.floor((width + SPLIT_GAP) / (minW + SPLIT_GAP)));
+
+/** Máximo de columnas que admite una tabla: las que caben a todo el ancho de la hoja. */
+const maxCols = cfg => Math.min(SPLIT_MAX, fitCols(cfg.minW, A4_W - 16));
+
+/** Reparto elegido para una tabla: `n` columnas (1 = sin repartir) de al menos `minW` mm. */
+const splitOf = (cols, id) => ({ n: cols?.[id] ?? 1, minW: BLOCK_ROWS.get(id).minW });
+
+/** Columnas elegidas depuradas: de 2 al máximo de cada tabla. */
+const cleanCols = (cols = {}) => Object.fromEntries(Object.entries(cols || {}).filter(([id, n]) => {
+  const cfg = BLOCK_ROWS.get(id);
+  return cfg && Number.isInteger(n) && n >= 2 && n <= maxCols(cfg);
+}));
+
+/**
+ * Reparte una lista en `n` tramos seguidos lo más parejos posible (los primeros, los más largos).
+ * `weight` dice cuántas filas ocupa cada elemento cuando no es una.
+ */
+function chunkList(list, n, weight = () => 1) {
+  const out = [];
+  let rest = list.reduce((s, x) => s + weight(x), 0);
+  let at = 0;
+  for (let k = n; k > 0 && at < list.length; k--) {
+    const target = Math.ceil(rest / k);
+    const chunk = [];
+    let size = 0;
+    // El elemento que cruza el objetivo entra si así queda más cerca de él que dejándolo fuera
+    while (at < list.length && (k === 1 || !chunk.length || size + weight(list[at]) / 2 <= target)) {
+      if (k > 1 && size >= target) break;
+      size += weight(list[at]);
+      chunk.push(list[at++]);
+    }
+    rest -= size;
+    out.push(chunk);
+  }
+  return out;
+}
+
+const sheetOf = (mode, group) => REPORT_MODES[mode].sheets.find(s => s.group === group);
+
+/** Títulos elegidos depurados: de hojas del informe, no vacíos y distintos del título por defecto. */
+const cleanTitles = (mode, titles = {}) => Object.fromEntries(Object.entries(titles || {})
+  .map(([group, v]) => [group, String(v ?? '').trim().slice(0, TITLE_MAX)])
+  .filter(([group, v]) => v && sheetOf(mode, group) && v !== sheetOf(mode, group).title));
+
+/** Título de una hoja con sus nombres (`vars`: test, historia, proyecto) ya puestos. */
+const sheetTitle = (mode, titles, group, vars = {}) =>
+  (titles?.[group] || sheetOf(mode, group).title)
+    .replace(/\{(test|historia|proyecto)\}/gi, (m, k) => vars[k.toLowerCase()] ?? m);
+
+/**
+ * Recorta una tabla a `n` filas y dice en `note` cuántas quedan, para que no parezca completa. `keep` decide
+ * cuáles: 'first', 'last' o una función con la salud de la fila (quedan las menores, en su orden original).
+ */
+function cutRows(list, n, keep = 'first') {
+  if (n >= list.length) return { list, note: '' };
+  const of = `${n} de ${list.length}`;
+  if (keep === 'first') return { list: list.slice(0, n), note: ` (${of})` };
+  if (keep === 'last') return { list: list.slice(-n), note: ` (últimos ${of})` };
+  const picked = new Set(list
+    .map((item, i) => ({ i, v: keep(item) ?? Infinity }))
+    .sort((a, b) => (a.v === b.v ? a.i - b.i : a.v - b.v))
+    .slice(0, n)
+    .map(x => x.i));
+  return { list: list.filter((_, i) => picked.has(i)), note: ` (${of}, menor salud)` };
+}
 
 /** Preferencias guardadas de cada informe; antes del informe por historia se guardaban sin separar y son las de «por test». */
 const splitSavedPrefs = saved => (saved?.test || saved?.story
@@ -537,15 +644,31 @@ function buildTestHistoryData(R, t) {
   return { cols, rows };
 }
 
+/** Histórico de un test recortado a sus últimos `n` commits. */
+function testHistoryTable(R, t, n) {
+  const { cols, rows } = buildTestHistoryData(R, t);
+  const { list, note } = cutRows(rows, n, 'last');
+  return { cols, rows: list, title: `Histórico de métricas por commit${note}` };
+}
+
+/** Métricas de un test recortadas a las `n` de menor salud. */
+function testMetricsRows(R, t, n) {
+  const { list, note } = cutRows(R.cols, n, c => (metricaOculta(t, t.metrics[c]) ? null : t.metrics[c].score));
+  return { cols: list, note };
+}
+
+/** Tests del mapa de calor recortados a los `n` de menor salud. */
+const heatmapTests = (R, n) => cutRows(R.tests, n, t => (esEvaluable(t) ? t.score : null));
+
 /** Ordena observaciones QA por prioridad (la más alta primero). */
 const sortObs = list =>
   [...(list || [])].sort((a, b) => prioridadQaInfo(a.priority).rank - prioridadQaInfo(b.priority).rank);
 
 /**
- * Observaciones QA más prioritarias, ordenadas por prioridad, historia y nombre de test.
+ * Las `n` observaciones QA más prioritarias, ordenadas por prioridad, historia y nombre de test.
  * Cada fuente es una historia: `{ report, getObservations, us }`.
  */
-function collectObservations(sources) {
+function collectObservations(sources, n) {
   const out = [];
   for (const { report, getObservations, us = '' } of sources) {
     for (const t of report.tests) {
@@ -558,7 +681,7 @@ function collectObservations(sources) {
     .sort((a, b) => a.info.rank - b.info.rank
       || a.us.localeCompare(b.us, undefined, { numeric: true })
       || a.t.name.localeCompare(b.t.name))
-    .slice(0, OBS_TOP);
+    .slice(0, n);
 }
 
 /*
@@ -569,9 +692,9 @@ function collectObservations(sources) {
 
 const storyCol = (byStory, v) => (byStory ? [v] : []);
 
-const weakestTable = (peores, byStory = false) => ({
+const weakestTable = (peores, n, byStory = false) => ({
   head: [...storyCol(byStory, 'Historia'), 'Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score'],
-  rows: peores.slice(0, 10).map(p => [
+  rows: peores.slice(0, n).map(p => [
     ...storyCol(byStory, p.us),
     p.t.name,
     label(p.c),
@@ -583,9 +706,9 @@ const weakestTable = (peores, byStory = false) => ({
   ])
 });
 
-const duplicatesTable = (dups, byStory = false) => ({
+const duplicatesTable = (dups, n, byStory = false) => ({
   head: ['#', ...storyCol(byStory, 'Historia'), 'Test', 'Duplicadas', 'Score', 'Máx. hist.'],
-  rows: dups.slice(0, 10).map(({ us, t }, i) => {
+  rows: dups.slice(0, n).map(({ us, t }, i) => {
     const dm = t.metrics[DUP];
     return [
       String(i + 1),
@@ -608,47 +731,53 @@ const observationsTable = (obs, byStory = false) => ({
   ])
 });
 
-/** Salud y estado de los tests de cada historia, con el total del proyecto en la última fila. */
-function storiesHealthTable(P) {
+/** Salud y estado de los tests de cada historia; la última fila es siempre el total de todas, aunque se recorten. */
+function storiesHealthTable(P, n) {
+  const { list, note } = cutRows(P.stories, n, s => (s.report.globalEvaluable ? s.report.global : null));
   const row = (name, R, last) => {
-    const n = fn => String(R.tests.filter(fn).length);
+    const count = fn => String(R.tests.filter(fn).length);
     return [
       name,
       { content: R.globalEvaluable ? R.global : '-', fill: colorSalud(R.globalEvaluable ? R.global : null) },
       String(R.tests.length),
-      n(esEvaluable),
-      n(t => esEvaluable(t) && t.failing),
-      n(t => t.skipping && !t.unexecuted && !t.excluded),
-      n(t => t.excluded),
-      n(t => t.unexecuted && !t.excluded),
-      n(t => t.avisos?.some(a => a.id === 'sin_asentar')),
+      count(esEvaluable),
+      count(t => esEvaluable(t) && t.failing),
+      count(t => t.skipping && !t.unexecuted && !t.excluded),
+      count(t => t.excluded),
+      count(t => t.unexecuted && !t.excluded),
+      count(t => t.avisos?.some(a => a.id === 'sin_asentar')),
       last?.hash ? String(last.hash).slice(0, 7) : '-'
     ];
   };
   return {
+    note,
     head: ['Historia', 'Salud', 'Tests', 'Evaluados', 'No pasan', 'Omitidos', 'Excluidos', 'Sin ejecutar', 'Obj. sin asentar', 'Último commit'],
     rows: [
-      ...P.stories.map(s => row(storyName(s), s.report, s.report.last)),
+      ...list.map(s => row(storyName(s), s.report, s.report.last)),
       row(P.stories.length === 1 ? 'Total' : `Total (${P.stories.length} historias)`, P, P.last)
     ]
   };
 }
 
 /** Historias del informe: qué pide cada una y cuánto la cubre. */
-const storiesTable = P => ({
-  head: ['Historia de usuario', 'Descripción', 'Criterios', 'Tests'],
-  rows: P.stories.map(s => {
-    const clauses = storyClauses(s.story).filter(([, v]) => v);
-    return [
-      storyName(s),
-      clauses.length
-        ? clauses.map(([k, v]) => `${k}: ${v}`).join('\n').replace(/\n\s*\n/g, '\n')
-        : (String(s.story?.text || '').trim() || '-'),
-      String((s.story?.acs || []).length),
-      String(s.report.tests.length)
-    ];
-  })
-});
+function storiesTable(P, n) {
+  const { list, note } = cutRows(P.stories, n);
+  return {
+    note,
+    head: ['Historia de usuario', 'Descripción', 'Criterios', 'Tests'],
+    rows: list.map(s => {
+      const clauses = storyClauses(s.story).filter(([, v]) => v);
+      return [
+        storyName(s),
+        clauses.length
+          ? clauses.map(([k, v]) => `${k}: ${v}`).join('\n').replace(/\n\s*\n/g, '\n')
+          : (String(s.story?.text || '').trim() || '-'),
+        String((s.story?.acs || []).length),
+        String(s.report.tests.length)
+      ];
+    })
+  };
+}
 
 /** Datos tabulares de evolución global por commit (equivalente tabular del gráfico global). */
 function buildGlobalHistoryRows(R) {
@@ -927,49 +1056,157 @@ function addBlockSheet(pdf, { title, group, shown, parts, order, inline }) {
   });
 }
 
-/** Tabla de un ranking o resumen en el PDF; sin filas muestra `empty` en la columna del test. */
-function pdfTable(td, y, title, { head, rows }, { empty = '', ...opts } = {}) {
-  const emptyRow = head.map((h, i) => (i === Math.max(0, head.indexOf('Test')) ? empty : ''));
-  td.autoTable({
-    startY: y, margin: SMALL_MARGIN, theme: 'grid',
-    styles: { fontSize: 8 },
-    didParseCell: colorCell,
-    ...opts,
-    head: [tableTitle(title, head.length), head],
-    body: rows.length ? rows : [emptyRow]
-  });
-  return td.lastAutoTable.finalY + 8;
+/**
+ * Dibuja una tabla de datos del PDF, entera o repartida en columnas: varias tablas con el mismo encabezado,
+ * una al lado de la otra bajo un único título, con las filas seguidas (se lee cada columna de arriba abajo).
+ *   · split: `{ n, minW }` de `splitOf`; si en el ancho disponible no caben `n`, se usan las que quepan.
+ *   · rows: filas o, con `grouped`, grupos de filas que no se pueden separar (celdas con rowSpan).
+ *   · options(W): opciones de autoTable para el ancho virtual de cada tabla; su `didParseCell(d, offset)`
+ *     recibe cuántas filas hay en las columnas anteriores.
+ * Devuelve dónde termina la columna más larga.
+ */
+function pdfSplitTable(td, y, W, { n, minW }, { title, head, rows, grouped = false }, options) {
+  const parts = chunkList(rows, Math.min(n, fitCols(minW, W - 16)), grouped ? g => g.length : undefined);
+  const draw = (startY, width, headRows, part, offset) => {
+    const { didParseCell, ...opts } = options(width);
+    td.autoTable({
+      startY, margin: SMALL_MARGIN, theme: 'grid', ...opts,
+      ...(didParseCell ? { didParseCell: d => didParseCell(d, offset) } : {}),
+      head: headRows,
+      body: grouped ? part.flat() : part
+    });
+    return td.lastAutoTable.finalY;
+  };
+  if (parts.length < 2) return draw(y, W, [tableTitle(title, head.length), head], parts[0] || [], 0);
+
+  // El título va en una tabla propia, a todo el ancho y sin las medidas de columna de las demás
+  td.autoTable({ startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: options(W).styles, head: [tableTitle(title, 1)], body: [] });
+  const top = td.lastAutoTable.finalY;
+  const { left, right } = SMALL_MARGIN;
+  const cw = (W - 16 - SPLIT_GAP * (parts.length - 1)) / parts.length;
+  let bottom = top;
+  let offset = 0;
+  try {
+    parts.forEach((part, i) => {
+      SMALL_MARGIN.left = left + i * (cw + SPLIT_GAP);
+      SMALL_MARGIN.right = right + (parts.length - 1 - i) * (cw + SPLIT_GAP);
+      bottom = Math.max(bottom, draw(top, cw + 16, [head], part, offset));
+      offset += part.length;
+    });
+  } finally {
+    Object.assign(SMALL_MARGIN, { left, right });
+  }
+  return bottom;
 }
 
-const pdfWeakest = (td, y, peores, byStory) => pdfTable(td, y,
-  'Top 10 métricas más débiles (último commit)', weakestTable(peores, byStory),
-  { empty: 'Sin métricas evaluadas (tests omitidos)' });
+/** Letra y relleno de una tabla con muchas columnas, más pequeños si está repartida o comparte fila. */
+const denseStyle = (width, fontSize, cellPadding) => (isNarrow(width)
+  ? { fontSize: Math.min(fontSize, 5.6), cellPadding: Math.min(cellPadding, 0.9) }
+  : { fontSize, cellPadding });
 
-const pdfDuplicates = (td, y, dups, byStory) => pdfTable(td, y,
-  'Consultas duplicadas (top 10)', duplicatesTable(dups, byStory),
-  { empty: 'Sin consultas duplicadas' });
+/** Una tabla de menos de 200 mm (repartida o en una fila compartida) ajusta letra y columnas; de menos de 110, más aún. */
+const isNarrow = width => width - 16 < 200;
+const isTight = width => width - 16 < 110;
 
-function pdfObservations(td, y, obs, byStory = false) {
+/**
+ * Letra y anchos con los que una tabla estrecha no parte palabras ni números: cada columna mide lo que su
+ * palabra más larga y la columna `flex` (el nombre del test) se queda con el resto. Baja la letra hasta que a
+ * `flex` le quede un cuarto de la tabla. Si ni con la mínima cabe, decide autoTable.
+ */
+function fitWords(td, width, { head, rows }, { flex, fontSize, cellPadding }) {
+  const avail = width - 16;
+  const font = td.getFont();
+  const size = td.getFontSize();
+  const text = c => String((c && typeof c === 'object' ? c.content : c) ?? '');
+  const widest = (list, style) => {
+    td.setFont('helvetica', style);
+    return Math.max(0, ...list.map(t => td.getTextWidth(t)));
+  };
+  try {
+    // Se mide a 10 pt: el ancho del texto es proporcional a la letra
+    td.setFontSize(10);
+    const measure = split => head.map((h, i) => Math.max(
+      widest(split(h), 'bold'), widest(rows.flatMap(r => split(text(r[i]))), 'normal')
+    ) / 10);
+    const words = measure(t => t.split(/\s+/));
+    const full = measure(t => [t])[flex];
+    for (let fs = fontSize; ; fs = Math.max(MIN_FONT, fs - 0.4)) {
+      const pad = cellPadding * fs / fontSize;
+      const widths = words.map(w => w * fs + 2 * pad + 0.4);
+      const rest = avail - widths.reduce((sum, w, i) => sum + (i === flex ? 0 : w), 0);
+      if (rest < avail / 4 && fs > MIN_FONT) continue;
+      const styles = { fontSize: fs, cellPadding: pad };
+      if (rest < avail / 6) return { styles, columnStyles: {} };
+      // Lo que le sobra a `flex` una vez que su texto cabe en una línea se reparte entre todas
+      const spare = Math.max(0, rest - (full * fs + 2 * pad + 0.4)) / head.length;
+      return {
+        styles,
+        columnStyles: Object.fromEntries(widths.map((w, i) => [i, {
+          cellWidth: i === flex ? rest - spare * (head.length - 1) : w + spare
+        }]))
+      };
+    }
+  } finally {
+    td.setFont(font.fontName, font.fontStyle);
+    td.setFontSize(size);
+  }
+}
+
+/** Opciones de los rankings: a todo el ancho reparte autoTable; estrechos, sin partir palabras. */
+const rankingOptions = (td, spec) => width => (isNarrow(width)
+  ? fitWords(td, width, spec, { flex: spec.head.indexOf('Test'), fontSize: 8, cellPadding: 1.76 })
+  : {});
+
+/** Tabla de un ranking o resumen en el PDF; sin filas muestra `empty` en la columna del test. */
+function pdfTable(td, y, W, split, title, { head, rows }, { empty = '', options = () => ({}) } = {}) {
+  const emptyRow = head.map((h, i) => (i === Math.max(0, head.indexOf('Test')) ? empty : ''));
+  return pdfSplitTable(td, y, W, split, { title, head, rows: rows.length ? rows : [emptyRow] }, width => ({
+    styles: { fontSize: 8 },
+    didParseCell: colorCell,
+    ...options(width)
+  })) + 8;
+}
+
+const pdfRanking = (td, y, W, split, title, spec, empty) =>
+  pdfTable(td, y, W, split, title, spec, { empty, options: rankingOptions(td, spec) });
+
+const pdfWeakest = (td, y, W, split, peores, n, byStory) => pdfRanking(td, y, W, split,
+  `Top ${n} métricas más débiles (último commit)`, weakestTable(peores, n, byStory),
+  'Sin métricas evaluadas (tests omitidos)');
+
+const pdfDuplicates = (td, y, W, split, dups, n, byStory) => pdfRanking(td, y, W, split,
+  `Consultas duplicadas (top ${n})`, duplicatesTable(dups, n, byStory),
+  'Sin consultas duplicadas');
+
+function pdfObservations(td, y, W, split, obs, n, byStory = false) {
   const { head, rows } = observationsTable(obs, byStory);
   const k = byStory ? 1 : 0;
-  return pdfTable(td, y, `Observaciones QA (top ${OBS_TOP})`, {
+  return pdfTable(td, y, W, split, `Observaciones QA (top ${n})`, {
     head,
     rows: rows.map(r => r.map((v, i) => {
       if (v?.fill) return { ...v, content: pdfSafe(v.content) };
       return i === r.length - 1 ? (pdfSafe(v) || '-') : v;
     }))
   }, {
-    styles: { fontSize: 8, cellPadding: 2, valign: 'middle' },
-    columnStyles: {
-      ...(byStory ? { 0: { cellWidth: 20 } } : {}),
-      [k]: { cellWidth: 56, fontSize: 7.2 },
-      [k + 1]: { cellWidth: 24, halign: 'center' }
+    options: width => {
+      // En una tabla estrecha, las columnas fijas ceden sitio al comentario
+      const pick = (wide, narrow, tight) => (isTight(width) ? tight : isNarrow(width) ? narrow : wide);
+      return {
+        styles: { fontSize: pick(8, 8, 6.8), cellPadding: pick(2, 2, 1.4), valign: 'middle' },
+        columnStyles: {
+          ...(byStory ? { 0: { cellWidth: pick(20, 15, 12.5) } } : {}),
+          [k]: { cellWidth: pick(56, 30, 22), fontSize: pick(7.2, 7.2, 6.2) },
+          [k + 1]: { cellWidth: pick(24, 17, 14), halign: 'center' }
+        }
+      };
     }
   });
 }
 
-function pdfMethodology(td, top, W) {
-  let y = pdfHeading(td, 'Metodología', top + 2) + 2;
+const pdfMethodology = (td, top, W) => pdfMethodologyText(td, pdfHeading(td, 'Metodología', top + 2) + 2, W);
+
+function pdfMethodologyText(td, top, W) {
+  let y = top;
   for (const sec of CFG.METODOLOGIA) {
     td.setFont(undefined, 'bold'); td.setFontSize(10.5); td.setTextColor(37, 99, 235); td.text(pdfSafe(sec.title), SMALL_MARGIN.left, y); y += 5;
     td.setFont(undefined, 'normal'); td.setFontSize(9); td.setTextColor(40);
@@ -977,6 +1214,18 @@ function pdfMethodology(td, top, W) {
     y += 2;
   }
   return y;
+}
+
+/** Hoja final con la metodología: el título de la hoja hace de encabezado. */
+function addClosingSheet(pdf, mode, { blocks, order, inline, titles, vars }) {
+  addBlockSheet(pdf, {
+    title: sheetTitle(mode, titles, 'closing', vars),
+    group: 'closing',
+    order,
+    inline,
+    shown: { methodologySheet: blocks.has('methodologySheet') && CFG.METODOLOGIA.length > 0 },
+    parts: { methodologySheet: pdfMethodologyText }
+  });
 }
 
 /** Gráficos en cuadrícula; cada elemento es `{ spec, w, h }` con su tamaño en píxeles (misma proporción por fila). */
@@ -998,11 +1247,13 @@ function pdfCharts(td, top, W, measure, title, charts, perRow) {
  * hoja de cada historia del informe por historia.
  */
 function addStorySummarySheet(pdf, R, {
-  title, withTotal, blocks, order, inline, chartSpecs, getObservations
+  title, withTotal, blocks, order, inline, rows, cols, chartSpecs, getObservations
 }) {
   const on = id => blocks.has(id);
+  const n = id => rowsOf(rows, id);
+  const split = id => splitOf(cols, id);
   const S = buildReportSummary(R);
-  const obsList = on('qaObservations') ? collectObservations([{ report: R, getObservations }]) : [];
+  const obsList = on('qaObservations') ? collectObservations([{ report: R, getObservations }], n('qaObservations')) : [];
   const globalSpec = typeof chartSpecs?.global === 'function' ? chartSpecs.global : null;
 
   const shown = {
@@ -1018,40 +1269,49 @@ function addStorySummarySheet(pdf, R, {
 
   const parts = {
     states: (td, y, W) => pdfFieldGrid(td, generalIntroRows(R, withTotal), y, W, 'Información introductoria') + 8,
-    weakest: (td, y) => pdfWeakest(td, y, S.peores),
-    duplicates: (td, y) => pdfDuplicates(td, y, S.dups),
-    commitHistory: (td, y) => {
-      const gHist = buildGlobalHistoryRows(R);
-      td.autoTable({
-        startY: y, margin: SMALL_MARGIN, theme: 'grid',
+    weakest: (td, y, W) => pdfWeakest(td, y, W, split('weakest'), S.peores, n('weakest')),
+    duplicates: (td, y, W) => pdfDuplicates(td, y, W, split('duplicates'), S.dups, n('duplicates')),
+    commitHistory: (td, y, W) => {
+      const { list: gHist, note } = cutRows(buildGlobalHistoryRows(R), n('commitHistory'), 'last');
+      return pdfSplitTable(td, y, W, split('commitHistory'), {
+        title: `Evolución de ejecuciones por commit${note}`,
+        head: ['Commit', 'Fecha', 'Ejecutados'],
+        rows: gHist.map(r => [r.hashShort, r.fechaShort, r.n])
+      }, () => ({
         styles: { fontSize: 7.5, halign: 'center', cellPadding: 1.5 },
         columnStyles: { 0: { halign: 'left', font: 'courier' } },
-        head: [tableTitle('Evolución de ejecuciones por commit', 3), ['Commit', 'Fecha', 'Ejecutados']],
-        body: gHist.map(r => [r.hashShort, r.fechaShort, r.n]),
-        didParseCell: d => {
-          if (d.section === 'body' && d.row.index === gHist.length - 1) d.cell.styles.fontStyle = 'bold';
+        didParseCell: (d, offset) => {
+          if (d.section === 'body' && d.row.index + offset === gHist.length - 1) d.cell.styles.fontStyle = 'bold';
         }
-      });
-      return td.lastAutoTable.finalY + 8;
+      })) + 8;
     },
     globalCharts: (td, y, W, measure) => pdfCharts(td, y, W, measure, 'Visión gráfica global',
-      ['salud', 'fallos'].map(k => ({ spec: globalSpec(k, R), w: 700, h: 340 })), W - 16 < 200 ? 1 : 2),
-    qaObservations: (td, y) => pdfObservations(td, y, obsList),
-    heatmap: (td, y) => {
-      td.autoTable({
-        startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 7, halign: 'center', cellPadding: 1.6 }, columnStyles: { 0: { halign: 'left', cellWidth: 48 } },
-        head: [tableTitle('Mapa de calor: salud por test y métrica', R.cols.length + 2), ['Test', 'Salud', ...R.cols.map(label)]],
-        body: R.tests.map(t => [
+      ['salud', 'fallos'].map(k => ({ spec: globalSpec(k, R), w: 700, h: 340 })), isNarrow(W) ? 1 : 2),
+    qaObservations: (td, y, W) => pdfObservations(td, y, W, split('qaObservations'), obsList, n('qaObservations')),
+    heatmap: (td, y, W) => {
+      const { list: tests, note } = heatmapTests(R, n('heatmap'));
+      const table = {
+        title: `Mapa de calor: salud por test y métrica${note}`,
+        head: ['Test', 'Salud', ...R.cols.map(label)],
+        rows: tests.map(t => [
           { content: t.name.replace(/^test_/, ''), fill: FILL_RESALTADO[t.resaltada] || null },
           { content: esEvaluable(t) ? t.score : '-', fill: colorTest(t) },
           ...R.cols.map(c => {
             const m = t.metrics[c];
             return { content: metricaOculta(t, m) ? '-' : (m.abs ? fmt(m.v) : m.score), fill: colorMetrica(t, m) };
           })
-        ]),
-        didParseCell: d => { if (d.section === 'body') colorCell(d); }
-      });
-      return td.lastAutoTable.finalY + 8;
+        ])
+      };
+      return pdfSplitTable(td, y, W, split('heatmap'), table, width => {
+        const fit = isNarrow(width)
+          ? fitWords(td, width, table, { flex: 0, fontSize: 5.6, cellPadding: 0.7 })
+          : { styles: { fontSize: 7, cellPadding: 1.6 }, columnStyles: { 0: { cellWidth: Math.min(48, (width - 16) * 0.24) } } };
+        return {
+          styles: { halign: 'center', ...fit.styles },
+          columnStyles: { ...fit.columnStyles, 0: { ...fit.columnStyles[0], halign: 'left' } },
+          didParseCell: d => { if (d.section === 'body') colorCell(d); }
+        };
+      }) + 8;
     },
     methodology: pdfMethodology
   };
@@ -1063,6 +1323,9 @@ async function buildPdf(R, {
   blocks = defaultBlocks(),
   order = DEFAULT_ORDER,
   inline = new Set(),
+  titles = {},
+  rows = {},
+  cols = {},
   codeByTest = null,
   fileBase = '',
   story = null,
@@ -1073,6 +1336,9 @@ async function buildPdf(R, {
 } = {}) {
   const pdf = createPdfDoc();
   const { addSheet } = pdf;
+  const n = id => rowsOf(rows, id);
+  const split = id => splitOf(cols, id);
+  const vars = { historia: storyHeading(story) || fileBase };
   const on = id => blocks.has(id);
   const withTestCharts = Boolean(on('testCharts') && window.Chart);
   const hasTestBlocks = TEST_BLOCK_IDS.some(on);
@@ -1091,7 +1357,7 @@ async function buildPdf(R, {
     let W = td.internal.pageSize.getWidth();
     let y = startY;
 
-    y = pdfSheetTitle(td, 'Informe de salud de métricas de ejecución', y, W);
+    y = pdfSheetTitle(td, sheetTitle('test', titles, 'intro', vars), y, W);
 
     const parts = {};
 
@@ -1133,39 +1399,48 @@ async function buildPdf(R, {
     parts.criteria = () => {
       if (!showCriteria) return;
 
-      // Anchos: Criterio = ancho de su título; Nombre = el doble; el resto, 1/4 descripción y 3/4 casos.
+      // Ancho de «Criterio»: el de su título.
       td.setFont(undefined, 'bold'); td.setFontSize(8.5);
       const wCrit = Math.ceil(td.getTextWidth('Criterio') + 5);
-      const wRest = (W - 16) - wCrit * 3;
       td.setFont(undefined, 'normal');
 
       // Una fila por caso de prueba; criterio, nombre y descripción abarcan todas las filas de sus casos.
-      const critRows = [];
-      for (const c of criteria) {
+      const { list, note } = cutRows(criteria, n('criteria'));
+      const critRows = list.map(c => {
         const cases = c.cases.length ? c.cases : ['-'];
-        const n = cases.length;
-        critRows.push([
-          { content: pdfSafe(c.label), rowSpan: n, styles: { fontStyle: 'bold' } },
-          { content: pdfSafe(c.name) || '-', rowSpan: n },
-          { content: pdfSafe(c.description) || '-', rowSpan: n },
-          pdfSafe(cases[0])
-        ]);
-        for (let i = 1; i < n; i++) critRows.push([pdfSafe(cases[i])]);
-      }
-      td.autoTable({
-        startY: y, margin: SMALL_MARGIN, theme: 'grid',
-        styles: { fontSize: 8.5, cellPadding: 2, valign: 'top' },
-        headStyles: { fillColor: [55, 65, 81] },
-        columnStyles: {
-          0: { cellWidth: wCrit },
-          1: { cellWidth: wCrit * 2 },
-          2: { cellWidth: wRest / 4 },
-          3: { cellWidth: wRest * 3 / 4 }
-        },
-        head: [tableTitle('Criterios de aceptación', 4), ['Criterio', 'Nombre', 'Descripción', 'Casos de prueba']],
-        body: critRows
+        const span = cases.length;
+        return [
+          [
+            { content: pdfSafe(c.label), rowSpan: span, styles: { fontStyle: 'bold' } },
+            { content: pdfSafe(c.name) || '-', rowSpan: span },
+            { content: pdfSafe(c.description) || '-', rowSpan: span },
+            pdfSafe(cases[0])
+          ],
+          ...cases.slice(1).map(txt => [pdfSafe(txt)])
+        ];
       });
-      y = td.lastAutoTable.finalY + 8;
+      y = pdfSplitTable(td, y, W, split('criteria'), {
+        title: `Criterios de aceptación${note}`,
+        head: ['Criterio', 'Nombre', 'Descripción', 'Casos de prueba'],
+        rows: critRows,
+        grouped: true
+      }, width => {
+        // Nombre = el doble de Criterio; el resto, 1/4 descripción y 3/4 casos. En una tabla estrecha,
+        // el nombre cede sitio y la descripción pasa a 1/3 (2/5 si es muy estrecha).
+        const tight = isTight(width);
+        const wName = wCrit * (isNarrow(width) ? 1.5 : 2);
+        const wRest = (width - 16) - wCrit - wName;
+        const share = tight ? 2 / 5 : (isNarrow(width) ? 1 / 3 : 1 / 4);
+        return {
+          styles: { fontSize: tight ? 7 : 8.5, cellPadding: tight ? 1.4 : 2, valign: 'top' },
+          columnStyles: {
+            0: { cellWidth: wCrit },
+            1: { cellWidth: wName },
+            2: { cellWidth: wRest * share },
+            3: { cellWidth: wRest * (1 - share) }
+          }
+        };
+      }) + 8;
     }
     const shown = { info: showInfo, story: showStory, criteria: showCriteria };
     return pdfColumns(layoutRows(idsOf(order, 'intro'), inline, shown), W, y, (id, top, width) => {
@@ -1178,15 +1453,15 @@ async function buildPdf(R, {
 
   // === 2) Hoja general: resumen de la historia ===
   addStorySummarySheet(pdf, R, {
-    title: 'Resumen general de los tests',
+    title: sheetTitle('test', titles, 'general', vars),
     withTotal: !showInfo,
-    blocks, order, inline, chartSpecs, getObservations
+    blocks, order, inline, rows, cols, chartSpecs, getObservations
   });
 
   // === 3) Hoja por test ===
   if (hasTestBlocks) R.tests.forEach(t => addSheet((td, startY, measure) => {
     let W = td.internal.pageSize.getWidth();
-    let y = pdfSheetTitle(td, t.name, startY, W);
+    let y = pdfSheetTitle(td, sheetTitle('test', titles, 'test', { ...vars, test: t.name }), startY, W);
 
     const parts = {};
 
@@ -1204,10 +1479,11 @@ async function buildPdf(R, {
 
     parts.testMetrics = () => {
       if (!on('testMetrics')) return;
-      td.autoTable({
-        startY: y, margin: SMALL_MARGIN, theme: 'grid', styles: { fontSize: 8, cellPadding: 1.8 }, headStyles: { fillColor: [55, 65, 81], halign: 'center' },
-        head: [tableTitle('Métricas del último commit', 10), ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Escalón', 'Score']],
-        body: R.cols.map(c => {
+      const { cols: metrics, note } = testMetricsRows(R, t, n('testMetrics'));
+      y = pdfSplitTable(td, y, W, split('testMetrics'), {
+        title: `Métricas del último commit${note}`,
+        head: ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Escalón', 'Score'],
+        rows: metrics.map(c => {
           const m = t.metrics[c];
           const hide = metricaOculta(t, m);
           return [
@@ -1222,14 +1498,16 @@ async function buildPdf(R, {
             escalonLbl(R, t, m),
             { content: hide ? (m.ignored ? 'No aplica' : 'Omitido') : m.score, fill: colorMetrica(t, m) }
           ];
-        }),
+        })
+      }, width => ({
+        styles: denseStyle(width, 8, 1.8),
+        headStyles: { halign: 'center' },
         didParseCell: d => {
           if (d.section !== 'body') return;
           colorCell(d);
           if (d.column.index > 0 && d.column.index < 10) d.cell.styles.halign = 'center';
         }
-      });
-      y = td.lastAutoTable.finalY + 4;
+      })) + 4;
     }
 
     const dData = on('testDocs') ? getDoc(t) : null;
@@ -1306,28 +1584,26 @@ async function buildPdf(R, {
       y = td.lastAutoTable.finalY + 4;
     }
 
-    const hist = on('testHistory') ? buildTestHistoryData(R, t) : null;
+    const hist = on('testHistory') ? testHistoryTable(R, t, n('testHistory')) : null;
     parts.testHistory = () => {
       if (!hist?.rows.length) return;
-      td.autoTable({
-        startY: y, margin: SMALL_MARGIN, theme: 'grid',
-        styles: { fontSize: 6.8, halign: 'center', cellPadding: 1.4 },
-        headStyles: { fillColor: [55, 65, 81], halign: 'center' },
-        columnStyles: { 0: { halign: 'left', font: 'courier' } },
-        head: [tableTitle('Histórico de métricas por commit', hist.cols.length + 3), ['Commit', 'Fecha', 'PASSED', ...hist.cols.map(label)]],
-        body: hist.rows.map(r => [
+      y = pdfSplitTable(td, y, W, split('testHistory'), {
+        title: hist.title,
+        head: ['Commit', 'Fecha', 'PASSED', ...hist.cols.map(label)],
+        rows: hist.rows.map(r => [
           r.hashShort,
           r.fechaShort,
           r.passed,
           ...r.vals.map(v => v == null ? '-' : fmt(v))
-        ]),
-        didParseCell: d => {
-          if (d.section !== 'body') return;
-          colorCell(d);
-          if (d.row.index === hist.rows.length - 1) d.cell.styles.fontStyle = 'bold';
+        ])
+      }, width => ({
+        styles: { halign: 'center', ...denseStyle(width, 6.8, 1.4) },
+        headStyles: { halign: 'center' },
+        columnStyles: { 0: { halign: 'left', font: 'courier' } },
+        didParseCell: (d, offset) => {
+          if (d.section === 'body' && d.row.index + offset === hist.rows.length - 1) d.cell.styles.fontStyle = 'bold';
         }
-      });
-      y = td.lastAutoTable.finalY + 5;
+      })) + 5;
     }
 
     parts.testCharts = () => {
@@ -1363,6 +1639,9 @@ async function buildPdf(R, {
     });
   }));
 
+  // === 4) Hoja final ===
+  addClosingSheet(pdf, 'test', { blocks, order, inline, titles, vars });
+
   return { blob: pdf.finish(), fileName: exportFileName(R, 'pdf', fileBase) };
 }
 
@@ -1371,16 +1650,22 @@ async function buildProjectPdf(P, {
   blocks = defaultBlocks('story'),
   order = DEFAULT_ORDER,
   inline = new Set(),
+  titles = {},
+  rows = {},
+  cols = {},
   chartSpecs = null
 } = {}) {
   const pdf = createPdfDoc();
   const on = id => blocks.has(id);
-  const obsList = on('projObservations') ? collectObservations(P.stories.map(storySource)) : [];
+  const n = id => rowsOf(rows, id);
+  const split = id => splitOf(cols, id);
+  const vars = { proyecto: P.name };
+  const obsList = on('projObservations') ? collectObservations(P.stories.map(storySource), n('projObservations')) : [];
   const projectSpec = typeof chartSpecs?.project === 'function' ? chartSpecs.project : null;
 
   // === 1) Portada del proyecto ===
   addBlockSheet(pdf, {
-    title: 'Informe de salud del proyecto',
+    title: sheetTitle('story', titles, 'projIntro', vars),
     group: 'projIntro',
     order,
     inline,
@@ -1388,14 +1673,19 @@ async function buildProjectPdf(P, {
     parts: {
       projInfo: (td, y, W) => pdfFieldGrid(td, projectInfoRows(P), y, W, 'Información introductoria') + 8,
       projStories: (td, y, W) => {
-        const { head, rows } = storiesTable(P);
-        return pdfTable(td, y, 'Historias de usuario', { head, rows: rows.map(r => r.map(pdfSafeLines)) }, {
-          styles: { fontSize: 8.5, cellPadding: 2, valign: 'top' },
-          columnStyles: {
-            0: { cellWidth: (W - 16) * 0.24, fontStyle: 'bold' },
-            2: { cellWidth: 18, halign: 'center' },
-            3: { cellWidth: 14, halign: 'center' }
-          }
+        const { head, rows: body, note } = storiesTable(P, n('projStories'));
+        return pdfTable(td, y, W, split('projStories'), `Historias de usuario${note}`, {
+          head,
+          rows: body.map(r => r.map(pdfSafeLines))
+        }, {
+          options: width => ({
+            styles: { fontSize: isTight(width) ? 7 : 8.5, cellPadding: isTight(width) ? 1.4 : 2, valign: 'top' },
+            columnStyles: {
+              0: { cellWidth: (width - 16) * 0.24, fontStyle: 'bold' },
+              2: { cellWidth: isTight(width) ? 13 : 18, halign: 'center' },
+              3: { cellWidth: isTight(width) ? 10 : 14, halign: 'center' }
+            }
+          })
         });
       }
     }
@@ -1403,7 +1693,7 @@ async function buildProjectPdf(P, {
 
   // === 2) Resumen del proyecto ===
   addBlockSheet(pdf, {
-    title: 'Resumen del proyecto',
+    title: sheetTitle('story', titles, 'project', vars),
     group: 'project',
     order,
     inline,
@@ -1420,25 +1710,27 @@ async function buildProjectPdf(P, {
       projStates: (td, y, W) =>
         pdfFieldGrid(td, generalIntroRows(P, !on('projInfo'), SALUD_PROYECTO), y, W, 'Información introductoria') + 8,
       projHealth: (td, y, W) => {
-        const { head, rows } = storiesHealthTable(P);
-        return pdfTable(td, y, 'Salud por historia (último commit de cada una)', {
+        const { head, rows: body, note } = storiesHealthTable(P, n('projHealth'));
+        return pdfTable(td, y, W, split('projHealth'), `Salud por historia en su último commit${note}`, {
           head,
-          rows: rows.map(([name, ...r]) => [pdfSafe(name), ...r])
+          rows: body.map(([name, ...r]) => [pdfSafe(name), ...r])
         }, {
-          styles: { fontSize: 8, halign: 'center', cellPadding: 1.8 },
-          columnStyles: { 0: { halign: 'left', cellWidth: (W - 16) * 0.32 }, 9: { font: 'courier' } },
-          didParseCell: d => {
-            if (d.section !== 'body') return;
-            colorCell(d);
-            if (d.row.index === rows.length - 1) d.cell.styles.fontStyle = 'bold';
-          }
+          options: width => ({
+            styles: { halign: 'center', ...denseStyle(width, 8, 1.8) },
+            columnStyles: { 0: { halign: 'left', cellWidth: (width - 16) * 0.32 }, 9: { font: 'courier' } },
+            didParseCell: (d, offset) => {
+              if (d.section !== 'body') return;
+              colorCell(d);
+              if (d.row.index + offset === body.length - 1) d.cell.styles.fontStyle = 'bold';
+            }
+          })
         });
       },
       projCharts: (td, y, W, measure) => pdfCharts(td, y, W, measure, 'Visión gráfica del proyecto',
         [{ spec: projectSpec(P.stories), w: 1100, h: Math.max(240, 90 + P.stories.length * 24) }], 1),
-      projWeakest: (td, y) => pdfWeakest(td, y, P.peores, true),
-      projDuplicates: (td, y) => pdfDuplicates(td, y, P.dups, true),
-      projObservations: (td, y) => pdfObservations(td, y, obsList, true),
+      projWeakest: (td, y, W) => pdfWeakest(td, y, W, split('projWeakest'), P.peores, n('projWeakest'), true),
+      projDuplicates: (td, y, W) => pdfDuplicates(td, y, W, split('projDuplicates'), P.dups, n('projDuplicates'), true),
+      projObservations: (td, y, W) => pdfObservations(td, y, W, split('projObservations'), obsList, n('projObservations'), true),
       projMethodology: pdfMethodology
     }
   });
@@ -1446,12 +1738,15 @@ async function buildProjectPdf(P, {
   // === 3) Hoja por historia: el mismo resumen del informe por test ===
   for (const s of P.stories) {
     addStorySummarySheet(pdf, s.report, {
-      title: storyName(s),
+      title: sheetTitle('story', titles, 'general', { ...vars, historia: storyName(s) }),
       withTotal: true,
-      blocks, order, inline, chartSpecs,
+      blocks, order, inline, rows, cols, chartSpecs,
       getObservations: storySource(s).getObservations
     });
   }
+
+  // === 4) Hoja final ===
+  addClosingSheet(pdf, 'story', { blocks, order, inline, titles, vars });
 
   return { blob: pdf.finish(), fileName: exportProjectFileName(P, 'pdf') };
 }
@@ -1463,80 +1758,116 @@ const mdCell = v => String((v && typeof v === 'object' ? v.content : v) ?? '')
 const mdTable = (head, rows) =>
   `| ${head.map(mdCell).join(' | ')} |\n| ${head.map(() => '---').join(' | ')} |\n`
   + rows.map(r => `| ${r.map(mdCell).join(' | ')} |`).join('\n');
-const mdSpec = ({ head, rows }) => mdTable(head, rows);
+
+/**
+ * Tabla en `n` columnas: Markdown no pone tablas una al lado de la otra, así que es una sola que repite
+ * el encabezado, con una columna vacía de separación y las filas seguidas de arriba abajo.
+ */
+function mdSplitTable({ n }, head, rows) {
+  const parts = chunkList(rows, n);
+  if (parts.length < 2) return mdTable(head, rows);
+  const join = cells => cells.flatMap((c, i) => (i ? ['', ...c] : c));
+  const blank = head.map(() => '');
+  return mdTable(join(parts.map(() => head)), parts[0].map((_, i) => join(parts.map(p => p[i] || blank))));
+}
+const mdSpec = (split, { head, rows }) => mdSplitTable(split, head, rows);
 const mdResult = (out, fileName) => {
   if (!out.length) throw new Error(NO_CONTENT);
   const text = out.join('\n\n') + '\n';
   return { blob: new Blob([text], { type: 'text/markdown;charset=utf-8' }), fileName, text };
 };
 
-const mdWeakest = (h, peores, byStory) =>
-  [`${h} Top 10 métricas más débiles`, peores.length ? mdSpec(weakestTable(peores, byStory)) : '_Sin datos._'];
-const mdDuplicates = (h, dups, byStory) =>
-  [`${h} Consultas duplicadas (top 10)`, dups.length ? mdSpec(duplicatesTable(dups, byStory)) : '_Sin consultas duplicadas._'];
-const mdObservations = (h, obs, byStory) =>
-  (obs.length ? [`${h} Observaciones QA (top ${OBS_TOP})`, mdSpec(observationsTable(obs, byStory))] : []);
-const mdMethodology = h => (CFG.METODOLOGIA.length
-  ? [`${h} Metodología`, ...CFG.METODOLOGIA.flatMap(sec => [`${h}# ${sec.title}`, sec.items.map(i => `- ${i}`).join('\n')])]
-  : []);
+const mdWeakest = (h, split, peores, n, byStory) =>
+  [`${h} Top ${n} métricas más débiles`, peores.length ? mdSpec(split, weakestTable(peores, n, byStory)) : '_Sin datos._'];
+const mdDuplicates = (h, split, dups, n, byStory) =>
+  [`${h} Consultas duplicadas (top ${n})`, dups.length ? mdSpec(split, duplicatesTable(dups, n, byStory)) : '_Sin consultas duplicadas._'];
+const mdObservations = (h, split, obs, n, byStory) =>
+  (obs.length ? [`${h} Observaciones QA (top ${n})`, mdSpec(split, observationsTable(obs, byStory))] : []);
+const mdMethodologyText = h =>
+  CFG.METODOLOGIA.flatMap(sec => [`${h} ${sec.title}`, sec.items.map(i => `- ${i}`).join('\n')]);
+const mdMethodology = h => (CFG.METODOLOGIA.length ? [`${h} Metodología`, ...mdMethodologyText(`${h}#`)] : []);
+
+/** Hoja final en Markdown: `[título, contenido]`, sin contenido si no está activa. */
+const mdClosing = (mode, { blocks, titles, vars }) => [
+  `## ${sheetTitle(mode, titles, 'closing', vars)}`,
+  blocks.has('methodologySheet') ? mdMethodologyText('###') : []
+];
 
 /** Fragmentos de los bloques activos de una hoja, en el orden elegido; `parts[id]()` devuelve los suyos. */
 const mdBlocks = (group, blocks, order, parts) =>
   idsOf(order, group).filter(id => blocks.has(id) && parts[id]).flatMap(id => parts[id]());
 
 /** Resumen de una historia de usuario en Markdown (gemelo de `addStorySummarySheet`); `h` es el nivel de sus títulos. */
-function mdStorySummary(R, { h = '###', withTotal, blocks, order, getObservations }) {
+function mdStorySummary(R, { h = '###', withTotal, blocks, order, rows, cols, getObservations }) {
+  const n = id => rowsOf(rows, id);
+  const split = id => splitOf(cols, id);
   const S = buildReportSummary(R);
   return mdBlocks('general', blocks, order, {
     states: () => [mdTable(['Campo', 'Valor'], mdRows(generalIntroRows(R, withTotal)))],
-    weakest: () => mdWeakest(h, S.peores),
-    duplicates: () => mdDuplicates(h, S.dups),
-    commitHistory: () => (R.tests.length > 1 && R.commits.length
-      ? [`${h} Evolución de ejecuciones por commit`, mdTable(
-          ['Commit', 'Fecha', 'Ejecutados'],
-          buildGlobalHistoryRows(R).map(r => [`\`${r.hashShort}\``, r.fechaShort, r.n])
-        )]
-      : []),
-    qaObservations: () => mdObservations(h, collectObservations([{ report: R, getObservations }])),
-    heatmap: () => (R.tests.length > 1
-      ? [`${h} Mapa de calor`, mdTable(
-          ['Test', 'Salud', ...R.cols.map(label)],
-          R.tests.map(t => [
-            t.name.replace(/^test_/, ''),
-            // Sin colores en Markdown: el excluido por etiqueta muestra su texto corto (S/IMPL, P/FP)
-            t.excluded ? (t.excludedShort || '—') : (t.skipping || t.unexecuted) ? '—' : t.score,
-            ...R.cols.map(c => {
-              const m = t.metrics[c];
-              return metricaOculta(t, m) ? '—' : (m.abs ? fmt(m.v) : m.score);
-            })
-          ])
-        )]
-      : []),
+    weakest: () => mdWeakest(h, split('weakest'), S.peores, n('weakest')),
+    duplicates: () => mdDuplicates(h, split('duplicates'), S.dups, n('duplicates')),
+    commitHistory: () => {
+      if (!(R.tests.length > 1 && R.commits.length)) return [];
+      const { list, note } = cutRows(buildGlobalHistoryRows(R), n('commitHistory'), 'last');
+      return [`${h} Evolución de ejecuciones por commit${note}`, mdSplitTable(
+        split('commitHistory'),
+        ['Commit', 'Fecha', 'Ejecutados'],
+        list.map(r => [`\`${r.hashShort}\``, r.fechaShort, r.n])
+      )];
+    },
+    qaObservations: () => mdObservations(h, split('qaObservations'), collectObservations([{ report: R, getObservations }], n('qaObservations')), n('qaObservations')),
+    heatmap: () => {
+      if (R.tests.length <= 1) return [];
+      const { list, note } = heatmapTests(R, n('heatmap'));
+      return [`${h} Mapa de calor${note}`, mdSplitTable(
+        split('heatmap'),
+        ['Test', 'Salud', ...R.cols.map(label)],
+        list.map(t => [
+          t.name.replace(/^test_/, ''),
+          // Sin colores en Markdown: el excluido por etiqueta muestra su texto corto (S/IMPL, P/FP)
+          t.excluded ? (t.excludedShort || '—') : (t.skipping || t.unexecuted) ? '—' : t.score,
+          ...R.cols.map(c => {
+            const m = t.metrics[c];
+            return metricaOculta(t, m) ? '—' : (m.abs ? fmt(m.v) : m.score);
+          })
+        ])
+      )];
+    },
     methodology: () => mdMethodology(h)
   });
 }
 
 /** Informe Markdown por historia, con las mismas hojas que el PDF. */
-async function buildProjectMarkdown(P, { blocks = defaultBlocks('story'), order = DEFAULT_ORDER } = {}) {
+async function buildProjectMarkdown(P, {
+  blocks = defaultBlocks('story'), order = DEFAULT_ORDER, titles = {}, rows = {}, cols = {}
+} = {}) {
+  const n = id => rowsOf(rows, id);
+  const split = id => splitOf(cols, id);
+  const vars = { proyecto: P.name };
+  const titleOf = (group, extra) => sheetTitle('story', titles, group, { ...vars, ...extra });
+  const tableOf = (h, name, id, { note, ...spec }) => [`${h} ${name}${note}`, mdSpec(split(id), spec)];
   const sections = [
-    ['# Informe de salud del proyecto', mdBlocks('projIntro', blocks, order, {
+    [`# ${titleOf('projIntro')}`, mdBlocks('projIntro', blocks, order, {
       projInfo: () => [mdTable(['Campo', 'Valor'], mdRows(projectInfoRows(P)))],
-      projStories: () => ['## Historias de usuario', mdSpec(storiesTable(P))]
+      projStories: () => tableOf('##', 'Historias de usuario', 'projStories', storiesTable(P, n('projStories')))
     })],
-    ['## Resumen del proyecto', mdBlocks('project', blocks, order, {
+    [`## ${titleOf('project')}`, mdBlocks('project', blocks, order, {
       projStates: () => [mdTable(['Campo', 'Valor'], mdRows(generalIntroRows(P, !blocks.has('projInfo'), SALUD_PROYECTO)))],
-      projHealth: () => ['### Salud por historia', mdSpec(storiesHealthTable(P))],
-      projWeakest: () => mdWeakest('###', P.peores, true),
-      projDuplicates: () => mdDuplicates('###', P.dups, true),
-      projObservations: () => mdObservations('###', collectObservations(P.stories.map(storySource)), true),
+      projHealth: () => tableOf('###', 'Salud por historia', 'projHealth', storiesHealthTable(P, n('projHealth'))),
+      projWeakest: () => mdWeakest('###', split('projWeakest'), P.peores, n('projWeakest'), true),
+      projDuplicates: () => mdDuplicates('###', split('projDuplicates'), P.dups, n('projDuplicates'), true),
+      projObservations: () => mdObservations(
+        '###', split('projObservations'), collectObservations(P.stories.map(storySource), n('projObservations')), n('projObservations'), true
+      ),
       projMethodology: () => mdMethodology('###')
     })],
     ['## Detalle por historia', P.stories.flatMap(s => {
       const body = mdStorySummary(s.report, {
-        h: '####', withTotal: true, blocks, order, getObservations: storySource(s).getObservations
+        h: '####', withTotal: true, blocks, order, rows, cols, getObservations: storySource(s).getObservations
       });
-      return body.length ? [`### ${storyName(s)}`, ...body] : [];
-    })]
+      return body.length ? [`### ${titleOf('general', { historia: storyName(s) })}`, ...body] : [];
+    })],
+    mdClosing('story', { blocks, titles, vars })
   ].filter(([, body]) => body.length);
   const out = sections.flatMap(([title, body], i) => [...(i ? ['---'] : []), title, ...body]);
   return mdResult(out, exportProjectFileName(P, 'md'));
@@ -1545,6 +1876,9 @@ async function buildProjectMarkdown(P, { blocks = defaultBlocks('story'), order 
 async function buildMarkdown(R, {
   blocks = defaultBlocks(),
   order = DEFAULT_ORDER,
+  titles = {},
+  rows = {},
+  cols = {},
   codeByTest = null,
   fileBase = '',
   story = null,
@@ -1558,14 +1892,16 @@ async function buildMarkdown(R, {
   const scLbl = scopeLabel(R);
   const testsTxt = scLbl ? `${R.tests.length} (${scLbl})` : `${R.tests.length}`;
   const quote = s => String(s ?? '').replace(/\r\n/g, '\n').split('\n').map(l => `> ${l}`).join('\n');
-
+  const n = id => rowsOf(rows, id);
+  const split = id => splitOf(cols, id);
+  const vars = { historia: storyHeading(story) || fileBase };
 
   const storyOn = on('story') && hasStoryContent(story);
   const criteria = on('criteria') ? acceptanceCriteria(story) : [];
   const out = [];
 
   // 1) Hoja introductoria
-  if (on('info') || storyOn || criteria.length) out.push('# Informe de salud de métricas');
+  if (on('info') || storyOn || criteria.length) out.push(`# ${sheetTitle('test', titles, 'intro', vars)}`);
   const introRec = sectionRecorder(out, idsOf(order, 'intro'));
   introRec.mark('info');
   if (on('info')) out.push(mdTable(['Campo', 'Valor'], infoRows(R, story, testsTxt)));
@@ -1581,18 +1917,20 @@ async function buildMarkdown(R, {
   }
   introRec.mark('criteria');
   if (criteria.length) {
-    out.push('## Criterios de aceptación', mdTable(
+    const { list, note } = cutRows(criteria, n('criteria'));
+    out.push(`## Criterios de aceptación${note}`, mdSplitTable(
+      split('criteria'),
       ['Criterio', 'Nombre', 'Descripción', 'Casos de prueba'],
-      criteria.map(c => [c.label, c.name || '-', c.description || '-', c.cases.join('\n') || '-'])
+      list.map(c => [c.label, c.name || '-', c.description || '-', c.cases.join('\n') || '-'])
     ));
   }
   introRec.apply();
 
   // 2) Hoja general
-  const general = mdStorySummary(R, { withTotal: !on('info'), blocks, order, getObservations });
+  const general = mdStorySummary(R, { withTotal: !on('info'), blocks, order, rows, cols, getObservations });
   if (general.length) {
     if (out.length) out.push('---');
-    out.push('## Resumen general de los tests', ...general);
+    out.push(`## ${sheetTitle('test', titles, 'general', vars)}`, ...general);
   }
 
   // 3) Hoja por test
@@ -1601,16 +1939,18 @@ async function buildMarkdown(R, {
     out.push('## Detalle por test');
   }
   for (const t of (hasTestBlocks ? R.tests : [])) {
-    out.push(`### \`${t.name}\``);
+    out.push(`### ${sheetTitle('test', titles, 'test', { ...vars, test: `\`${t.name}\`` })}`);
     const rec = sectionRecorder(out, idsOf(order, 'test'));
     rec.mark('testHeader');
     if (on('testHeader')) out.push(mdTable(['Campo', 'Valor'], mdRows(testIntroRows(R, t, story, getDoc(t)))));
     rec.mark('testError');
     if (on('testError') && t.errMsg) out.push(`\`\`\`text\n${t.errMsg}\n\`\`\``);
     rec.mark('testMetrics');
-    if (on('testMetrics')) out.push(mdTable(
+    const { cols: metrics, note } = testMetricsRows(R, t, n('testMetrics'));
+    if (on('testMetrics')) out.push(...(note ? [`#### Métricas del último commit${note}`] : []), mdSplitTable(
+      split('testMetrics'),
       ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Escalón ⤴', 'Score'],
-      R.cols.map(c => {
+      metrics.map(c => {
         const m = t.metrics[c];
         const hide = metricaOculta(t, m);
         return [
@@ -1667,9 +2007,10 @@ async function buildMarkdown(R, {
       }
     }
     rec.mark('testHistory');
-    const hist = on('testHistory') ? buildTestHistoryData(R, t) : null;
+    const hist = on('testHistory') ? testHistoryTable(R, t, n('testHistory')) : null;
     if (hist?.rows.length) {
-      out.push('#### Histórico de métricas por commit', mdTable(
+      out.push(`#### ${hist.title}`, mdSplitTable(
+        split('testHistory'),
         ['Commit', 'Fecha', 'PASSED', ...hist.cols.map(label)],
         hist.rows.map(r => [
           `\`${r.hashShort}\``,
@@ -1681,6 +2022,10 @@ async function buildMarkdown(R, {
     }
     rec.apply();
   }
+
+  // 4) Hoja final
+  const [closingTitle, closing] = mdClosing('test', { blocks, titles, vars });
+  if (closing.length) out.push(...(out.length ? ['---'] : []), closingTitle, ...closing);
   return mdResult(out, exportFileName(R, 'md', fileBase));
 }
 
@@ -1715,10 +2060,11 @@ export class QaReport extends HTMLElement {
     this._context = null;
     this._busy = false;
     this._prefsPromise = null;
-    this._triggers = { pdf: null, md: null };
+    this._triggers = { pdf: null, md: null, xlsx: null };
     this._triggerHandlers = {
       pdf: e => this._toggleMenu('pdf', e),
-      md: e => this._toggleMenu('md', e)
+      md: e => this._toggleMenu('md', e),
+      xlsx: () => this.downloadXlsx()
     };
 
     // Hooks de dominio (inyectados desde src/)
@@ -1777,6 +2123,11 @@ export class QaReport extends HTMLElement {
             ${SHEET_GROUPS.map(g => `
             <div class="rp-sheet" data-ref="sheet-${g}">
               <div class="rp-adv-sub" data-ref="sheetLbl-${g}"></div>
+              <label class="rp-title">
+                <span>Título</span>
+                <input type="text" data-sheet-title="${g}" maxlength="${TITLE_MAX}" autocomplete="off" spellcheck="false">
+              </label>
+              <div class="rp-hint hidden" data-ref="sheetHint-${g}"></div>
               <qa-checklist
                 data-ref="blocks-${g}"
                 class="rp-block-list"
@@ -1853,18 +2204,24 @@ export class QaReport extends HTMLElement {
       onAction: detail => this._onChecklistAction(detail)
     });
 
-    const blockActions = [
+    this._blockActions = [
       { id: 'all', label: 'Todos' },
       { id: 'none', label: 'Ninguno' }
     ];
-    this._sheets = Object.fromEntries(SHEET_GROUPS.map(g => [g, { el: q(`sheet-${g}`), label: q(`sheetLbl-${g}`) }]));
+    this._sheets = Object.fromEntries(SHEET_GROUPS.map(g => [g, {
+      el: q(`sheet-${g}`),
+      label: q(`sheetLbl-${g}`),
+      hint: q(`sheetHint-${g}`),
+      title: modalEl.querySelector(`[data-sheet-title="${g}"]`)
+    }]));
     this._blockLists = Object.fromEntries(SHEET_GROUPS.map(g => [
       g,
       createChecklist(q(`blocks-${g}`), {
-        actions: blockActions,
+        actions: this._blockActions,
         onChange: ({ selected }) => this._onBlocksChange(g, selected),
         onAction: ({ actionId }) => this._onBlocksAction(g, actionId),
-        onReorder: ({ ids, inline }) => this._onBlocksReorder(g, ids, inline)
+        onReorder: ({ ids, inline }) => this._onBlocksReorder(g, ids, inline),
+        onNumber: ({ id, key, value }) => this._onTableSize(id, key, value)
       })
     ]));
 
@@ -1913,7 +2270,7 @@ export class QaReport extends HTMLElement {
     return this;
   }
 
-  /** Vincula los botones de cada formato (`{ pdf, md }` por id o elemento), que ofrecen el informe por test o por historia. */
+  /** Vincula los botones de cada formato (`{ pdf, md, xlsx }` por id o elemento): PDF y MD ofrecen el informe por test o por historia; XLSX descarga el libro. */
   setTriggers(triggers = {}) {
     for (const f of Object.keys(FORMATS)) {
       if (!(f in triggers)) continue;
@@ -1925,7 +2282,7 @@ export class QaReport extends HTMLElement {
         ? { el, idle: String(el.textContent || '').trim() || FORMATS[f].idle }
         : null;
       if (el) {
-        el.setAttribute('title', 'Elegir si el informe se organiza por test o por historia de usuario');
+        el.setAttribute('title', FORMATS[f].title || 'Elegir si el informe se organiza por test o por historia de usuario');
         el.addEventListener('click', this._triggerHandlers[f]);
       }
     }
@@ -2035,10 +2392,35 @@ export class QaReport extends HTMLElement {
     }
   }
 
+  /** Descarga el libro de Excel con las métricas de todas las historias del proyecto, que arma server.py. */
+  async downloadXlsx() {
+    if (this._busy) return false;
+    this._hooks.onBeforeOpen?.();
+    this._setBusy('xlsx', true, 'Generando XLSX...');
+    try {
+      const P = await this._readProject();
+      if (!P) return false;
+      descargarBlob(await pedirLibro(P), exportProjectFileName(scopeProject(P), 'xlsx').replace(/^informe_/, 'metricas_'));
+      this._hooks.onError?.('');
+      this._publishState({ status: 'done' });
+      this._emit('report-done', { format: 'xlsx', mode: 'story', count: P.stories.length, separate: false });
+      return true;
+    } catch (e) {
+      const message = `Error XLSX: ${e?.message || e}`;
+      this._publishState({ status: 'error' });
+      this._hooks.onError?.(message);
+      showToast(message, 'warn');
+      this._emit('report-error', { format: 'xlsx', mode: 'story', error: message });
+      return false;
+    } finally {
+      this._setBusy('xlsx', false);
+    }
+  }
+
   /** Genera (sin descargar) el informe de los tests o historias indicados; lo comparten la descarga y la vista previa. */
   _build(fmtKey, mode, ctx, indices, blocks, codeByTest = null) {
-    const { order, inline } = this._prefs[mode];
-    const opts = { blocks, order, inline, chartSpecs: this._hooks.chartSpecs || null };
+    const { order, inline, titles, rows, cols } = this._prefs[mode];
+    const opts = { blocks, order, inline, titles: cleanTitles(mode, titles), rows, cols, chartSpecs: this._hooks.chartSpecs || null };
     const all = indices.length === this._units(mode, ctx).length;
 
     if (mode === 'story') return BUILDERS.story[fmtKey](scopeProject(ctx, all ? null : indices), opts);
@@ -2069,8 +2451,11 @@ export class QaReport extends HTMLElement {
     return this._prefsPromise;
   }
 
-  _applySavedPrefs(mode, { blocks, order, inline } = {}) {
+  _applySavedPrefs(mode, { blocks, order, inline, titles, rows, cols } = {}) {
     const prefs = this._prefs[mode];
+    prefs.titles = cleanTitles(mode, titles);
+    prefs.rows = cleanRows(rows);
+    prefs.cols = cleanCols(cols);
     if (Array.isArray(order)) prefs.order = normalizeOrder(order);
     if (Array.isArray(inline)) prefs.inline = new Set(inline.filter(id => BLOCK_GROUP.has(id)));
     if (!Array.isArray(blocks)) return;
@@ -2083,7 +2468,7 @@ export class QaReport extends HTMLElement {
   }
 
   /** Guarda en config.json el contenido del informe recién descargado, sin tocar el del otro tipo. */
-  async _savePrefs(mode, { blocks, order, inline }) {
+  async _savePrefs(mode, { blocks, order, inline, titles, rows, cols }) {
     const own = id => modeGroups(mode).includes(BLOCK_GROUP.get(id));
     const ids = DEFAULT_ORDER.filter(id => own(id) && blocks.has(id));
     if (!ids.length) return;
@@ -2093,7 +2478,14 @@ export class QaReport extends HTMLElement {
       ...cfg,
       [PREFS_KEY]: {
         ...splitSavedPrefs(cfg?.[PREFS_KEY]),
-        [mode]: { blocks: ids, order: normalizeOrder(order).filter(own), inline: [...inline].filter(own) }
+        [mode]: {
+          blocks: ids,
+          order: normalizeOrder(order).filter(own),
+          inline: [...inline].filter(own),
+          titles: cleanTitles(mode, titles),
+          rows: cleanRows(rows),
+          cols: cleanCols(cols)
+        }
       }
     }));
     if (!res.ok) console.warn('[report] No se pudieron guardar las preferencias del informe:', res.error);
@@ -2316,26 +2708,82 @@ export class QaReport extends HTMLElement {
     for (const g of SHEET_GROUPS) {
       const sheet = sheets.find(s => s.group === g);
       this._sheets[g].el.classList.toggle('hidden', !sheet);
-      if (sheet) this._sheets[g].label.textContent = sheet.label;
+      if (sheet) this._renderSheetTitle(sheet);
     }
     for (const { group } of sheets) {
       const list = this._orderedBlocks(group);
       const selected = list.filter(b => this._blocks.has(b.id)).map(b => b.id);
       this._blockLists[group].columns = this._format === 'pdf' ? MAX_COLUMNS : 1;
+      this._blockLists[group].sortable = list.length > 1;
       this._blockLists[group].setState({
+        actions: list.length > 1 ? this._blockActions : [],
         items: list.map(b => ({
           id: b.id,
           label: b.label,
           title: b.label,
           inline: this._inline.has(b.id),
+          numbers: this._sizeFields(b),
           badges: b.formats.length === 1
             ? [{ label: `Solo ${b.formats[0].toUpperCase()}`, tone: 'info', size: 'xs', pill: true }]
             : []
         })),
         selected,
-        summary: `${selected.length} de ${list.length} activos`
+        summary: list.length > 1 ? `${selected.length} de ${list.length} activos` : ''
       });
     }
+  }
+
+  /** Nombre de la hoja en el panel y su título editable, que no se toca mientras se escribe en él. */
+  _renderSheetTitle({ group, label: name, title, tokens = [] }) {
+    const { label: labelEl, title: input, hint } = this._sheets[group];
+    labelEl.textContent = name;
+    if (this.shadowRoot.activeElement !== input) input.value = this._prefs[this._mode].titles[group] || title;
+    input.placeholder = title;
+    input.title = [
+      `Título de la hoja en el informe. Déjalo vacío para volver a «${title}».`,
+      ...(tokens.length ? [`Puedes usar ${tokens.map(k => `{${k}}`).join(' y ')}.`] : [])
+    ].join('\n');
+    const token = tokens.find(k => title === `{${k}}`);
+    hint.classList.toggle('hidden', !token);
+    if (token) hint.textContent = `{${token}} se cambia por el nombre de cada ${token}.`;
+  }
+
+  /** Campos «Filas» (vacío = todas) y «Columnas» (vacío = 1) de una tabla ajustable. */
+  _sizeFields({ id, rows: cfg }) {
+    if (!cfg) return [];
+    const { rows, cols } = this._prefs[this._mode];
+    const n = rowsOf(rows, id);
+    const max = maxCols(cfg);
+    return [{
+      key: 'rows',
+      value: Number.isFinite(n) ? n : null,
+      min: 1,
+      max: cfg.max ?? null,
+      label: 'Filas',
+      placeholder: cfg.def ? String(cfg.def) : 'Todas',
+      title: `Filas visibles (${cfg.what}). Vacío: ${cfg.def ? `${cfg.def}, el valor por defecto` : 'todas'}${cfg.max ? `. Máximo ${cfg.max}` : ''}`
+    }, {
+      key: 'cols',
+      value: splitOf(cols, id).n,
+      min: 1,
+      max,
+      label: 'Columnas',
+      placeholder: '1',
+      title: `Reparte las filas en varias tablas iguales, una al lado de la otra (de 1 a ${max}). En el PDF, si comparte fila con otra sección y no caben, se usan las que quepan`
+    }];
+  }
+
+  /** Guarda las filas o columnas (`key`) elegidas para una tabla; sin valor vuelve al de por defecto. */
+  _onTableSize(id, key, value) {
+    const sizes = this._prefs[this._mode][key];
+    if (value == null) delete sizes[id];
+    else sizes[id] = value;
+    this._schedulePreview();
+  }
+
+  _onSheetTitle(group, value) {
+    this._prefs[this._mode].titles[group] = value;
+    this._schedulePreview();
   }
 
   _onBlocksChange(group, selected = []) {
@@ -2500,8 +2948,11 @@ export class QaReport extends HTMLElement {
     if (!indices.length) return;
     const format = this._format;
     const mode = this._mode;
-    const { blocks, order, inline } = this._prefs[mode];
-    const snapshot = { blocks: new Set(blocks), order: [...order], inline: new Set(inline) };
+    const { blocks, order, inline, titles, rows, cols } = this._prefs[mode];
+    const snapshot = {
+      blocks: new Set(blocks), order: [...order], inline: new Set(inline),
+      titles: { ...titles }, rows: { ...rows }, cols: { ...cols }
+    };
     const opts = {
       mode,
       indices,
@@ -2563,7 +3014,14 @@ export class QaReport extends HTMLElement {
       }
     });
 
+    this._modal.addEventListener('input', e => {
+      const group = e.target?.dataset?.sheetTitle;
+      if (group) this._onSheetTitle(group, e.target.value);
+    });
+
     this._modal.addEventListener('change', e => {
+      const group = e.target?.dataset?.sheetTitle;
+      if (group && !e.target.value.trim()) e.target.value = sheetOf(this._mode, group).title;
       const ref = e.target?.dataset?.ref;
       if (ref === 'chartsChk') {
         REPORT_MODES[this._mode].charts.forEach(id => (e.target.checked ? this._blocks.add(id) : this._blocks.delete(id)));

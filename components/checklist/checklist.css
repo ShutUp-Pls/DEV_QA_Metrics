@@ -186,6 +186,36 @@
   flex-wrap: wrap;
 }
 
+.cl-item-numbers {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  flex-shrink: 0;
+}
+.cl-item-number {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-shrink: 0;
+  font-size: 0.7rem;
+  color: var(--cl-muted, var(--_cl-mut));
+}
+.cl-item-number input {
+  width: 3.5rem;
+  padding: 0.12rem 0.2rem 0.12rem 0.35rem;
+  border: 1px solid var(--cl-input-border, var(--_cl-in-bd));
+  border-radius: var(--cl-input-radius, var(--_cl-in-r));
+  background: var(--cl-input-bg, var(--_cl-in-bg));
+  color: var(--cl-color, var(--_cl-txt));
+  font: inherit;
+  cursor: text;
+}
+.cl-item-number input:focus {
+  outline: 0;
+  border-color: var(--_cl-focus-bd);
+  box-shadow: 0 0 0 2px var(--_cl-focus-ring);
+}
+
 .cl-empty {
   padding: 0.85rem;
   text-align: center;
@@ -218,5 +248,8 @@
 /* Elementos que comparten fila (atributo columns) */
 .cl-row { display: flex; flex-shrink: 0; border-bottom: 1px solid var(--cl-item-border, var(--_cl-item-bd)); }
 .cl-row:last-child { border-bottom: 0; }
-.cl-row .cl-item { flex: 1 1 0; min-width: 0; border-bottom: 0; }
+.cl-row .cl-item { flex: 1 1 0; min-width: 0; border-bottom: 0; flex-wrap: wrap; }
+.cl-row .cl-item-label { flex: 1 1 4rem; }
+/* En columnas no caben el nombre y los números en una línea: los números bajan a la siguiente */
+.cl-row .cl-item-numbers { flex: 1 0 100%; flex-wrap: wrap; justify-content: flex-end; }
 .cl-row .cl-item + .cl-item { border-left: 1px dashed var(--cl-list-border, var(--_cl-list-bd)); }

@@ -180,6 +180,31 @@
   letter-spacing: .03em;
   color: var(--rp-muted, var(--_rp-mut));
 }
+.rp-title {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  font-size: .76rem;
+  color: var(--rp-sec, var(--_rp-sec));
+}
+.rp-title input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: .3rem .5rem;
+  border: 1px solid var(--rp-adv-border, var(--_rp-adv-bd));
+  border-radius: .35rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.rp-title input:focus {
+  outline: 0;
+  border-color: var(--rp-pri, var(--_rp-pri));
+}
+.rp-hint {
+  font-size: .7rem;
+  color: var(--rp-muted, var(--_rp-mut));
+}
 .rp-block-list {
   --cl-gap: .35rem;
   --cl-list-max-h: none;
