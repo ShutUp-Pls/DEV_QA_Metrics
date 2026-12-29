@@ -27,6 +27,7 @@ import {
   unbindFeatureController
 } from '../interactions.js';
 import {
+  $,
   createStyleManager,
   setupFactory,
   getThemeAttr,
@@ -1152,7 +1153,7 @@ registerFeatureState(FEATURE_NAME, {
 });
 setFeatureState(FEATURE_NAME, { formats: PROJECT_FORMATS });
 
-/** Única función del software autorizada a interpretar RUTAS_DEFECTO desde config.json. */
+/** Única función del software autorizada a interpretar RUTAS_DEFECTO (config.local.json). */
 function extractDefaultProjectRoute(cfg = {}) {
   return String(cfg?.RUTAS_DEFECTO?.proyecto || '').trim();
 }
@@ -1210,7 +1211,7 @@ async function pickDirectoryNative(initialDir = '') {
 
 export class QaProjectRoute extends HTMLElement {
   static get observedAttributes() {
-    return ['theme', 'placeholder', 'show-refresh', 'auto-hydrate', 'disabled', 'flat'];
+    return ['theme', 'placeholder', 'auto-hydrate', 'disabled', 'flat'];
   }
 
   constructor() {
@@ -1220,6 +1221,8 @@ export class QaProjectRoute extends HTMLElement {
     this._fullPath = '';
     this._locked = false;
     this._refreshing = false;
+    this._btnRefresh = null; // externo: lo vincula setRefreshTrigger()
+    this._onRefreshClick = () => this._requestRefresh();
     this._defaultRoute = '';
     this._lastAppliedPath = '';
     this._lastAttemptedInput = '';
@@ -1247,32 +1250,13 @@ export class QaProjectRoute extends HTMLElement {
     wrap.innerHTML = `
       <section class="pr-panel" part="panel">
         <div class="pr-box" data-ref="box" part="box">
-          <div class="pr-bar-row" part="bar-row">
-            <div class="pr-git-meta hidden" data-ref="gitMeta" part="git-meta">
-              <span class="pr-git-seg" data-ref="gitCountSeg">
-                <b data-ref="gitCount">0</b>
-                <span class="pr-git-lbl" data-ref="gitCountLbl">commits</span>
-              </span>
-              <span class="pr-git-seg" data-ref="gitCommitSeg">
-                <code class="pr-git-hash" data-ref="gitLastHash">—</code>
-                <qa-button
-                  class="pr-copy-btn"
-                  data-ref="btnCopyCommit"
-                  variant="ghost"
-                  size="xs"
-                  disabled
-                  title="Copiar hash completo del último commit"
-                  aria-label="Copiar último commit"
-                >📋</qa-button>
-              </span>
-            </div>
+          <div class="pr-sec" part="bar-row">
             <div class="pr-path-bar" data-ref="pathBar" part="path-bar">
               <input
                 type="text"
                 class="pr-path-input"
                 data-ref="input"
                 part="input"
-                placeholder="Ingresa, pega o selecciona la ruta de la carpeta del proyecto..."
                 aria-label="Ruta del proyecto"
                 autocomplete="off"
                 spellcheck="false"
@@ -1280,46 +1264,55 @@ export class QaProjectRoute extends HTMLElement {
               <qa-button
                 class="pr-select-btn"
                 data-ref="btnSelect"
+                variant="ghost"
                 size="sm"
-                title="Seleccionar carpeta del proyecto"
-              >📂 Seleccionar</qa-button>
+                icon="carpeta"
+                title="Seleccionar la carpeta del proyecto"
+                aria-label="Seleccionar la carpeta del proyecto"
+              ></qa-button>
             </div>
-            <qa-button
-              class="hidden"
-              data-ref="btnRefresh"
-              size="sm"
-              disabled
-              title="Recargar datos desde disco sin reiniciar la vista"
-            >🔄 Actualizar datos</qa-button>
-            <qa-button
-              data-ref="btnToggleLock"
-              variant="primary"
-              size="sm"
-              disabled
-              title="Establecer ruta por defecto y bloquear edición"
-            >🔒 Establecer Ruta</qa-button>
+            <div class="pr-meta-row">
+              <span class="pr-git hidden" data-ref="gitMeta" part="git-meta">
+                <span data-ref="gitCountSeg"><b data-ref="gitCount">0</b> <span data-ref="gitCountLbl">commits</span></span>
+                <span class="pr-git-commit" data-ref="gitCommitSeg">
+                  <code data-ref="gitLastHash">—</code>
+                  <qa-button
+                    data-ref="btnCopyCommit"
+                    variant="ghost"
+                    size="xs"
+                    icon="copiar"
+                    disabled
+                    title="Copiar el hash completo del último commit"
+                    aria-label="Copiar el último commit"
+                  ></qa-button>
+                </span>
+              </span>
+              <qa-button
+                class="pr-lock-btn"
+                data-ref="btnToggleLock"
+                variant="primary"
+                size="xs"
+                disabled
+                title="Guardar esta ruta como la del proyecto y bloquear su edición"
+              >Establecer ruta</qa-button>
+            </div>
           </div>
 
-          <div class="pr-story-bar hidden" data-ref="storyBar" part="story-bar">
-            <div class="pr-story-col">
-              <span class="pr-story-lbl">Historia</span>
-              <qa-selector
-                class="pr-story-selector"
-                data-ref="storySelector"
-                size="xs"
-                full-width
-                allow-add
-                empty-label="— Sin historias detectadas —"
-                add-label="➕ Nueva historia de usuario..."
-                delete-label="🗑️"
-                prev-title="Historia anterior"
-                next-title="Historia siguiente"
-                delete-title="Eliminar la historia de usuario seleccionada (.md, .csv y .py)"
-                aria-label="Seleccionar historia de usuario"
-              ></qa-selector>
-            </div>
-
-            <div class="pr-files-col">
+          <div class="pr-sec hidden" data-ref="storyBar" part="story-bar">
+            <qa-selector
+              class="pr-story-selector"
+              data-ref="storySelector"
+              size="sm"
+              full-width
+              allow-add
+              empty-label="Sin historias detectadas"
+              add-label="Nueva historia de usuario"
+              prev-title="Historia anterior"
+              next-title="Historia siguiente"
+              delete-title="Eliminar la historia de usuario seleccionada (.md, .csv y .py)"
+              aria-label="Historia de usuario"
+            ></qa-selector>
+            <div class="pr-files">
               <div class="pr-file-row">
                 <span class="pr-ext-tag">.csv</span>
                 <qa-selector
@@ -1328,12 +1321,11 @@ export class QaProjectRoute extends HTMLElement {
                   variant="plain"
                   size="xs"
                   full-width
-                  empty-label="— Sin archivo .csv —"
-                  aria-label="Seleccionar archivo .csv"
+                  empty-label="Sin archivo .csv"
+                  aria-label="Archivo .csv de la historia"
                 ></qa-selector>
-                <qa-badge class="pr-file-ind" data-ref="csvInd" tone="danger" pill bordered size="xs">✕ Sin archivo</qa-badge>
+                <span class="pr-file-ind" data-ref="csvInd">Sin archivo</span>
               </div>
-
               <div class="pr-file-row">
                 <span class="pr-ext-tag">.md</span>
                 <qa-selector
@@ -1342,12 +1334,11 @@ export class QaProjectRoute extends HTMLElement {
                   variant="plain"
                   size="xs"
                   full-width
-                  empty-label="— Sin archivo .md —"
-                  aria-label="Seleccionar archivo .md"
+                  empty-label="Sin archivo .md"
+                  aria-label="Archivo .md de la historia"
                 ></qa-selector>
-                <qa-badge class="pr-file-ind" data-ref="mdInd" tone="danger" pill bordered size="xs">✕ Sin archivo</qa-badge>
+                <span class="pr-file-ind" data-ref="mdInd">Sin archivo</span>
               </div>
-
               <div class="pr-file-row">
                 <span class="pr-ext-tag">.py</span>
                 <qa-selector
@@ -1356,10 +1347,10 @@ export class QaProjectRoute extends HTMLElement {
                   variant="plain"
                   size="xs"
                   full-width
-                  empty-label="— Sin archivo .py —"
-                  aria-label="Seleccionar archivo .py"
+                  empty-label="Sin archivo .py"
+                  aria-label="Archivo .py de la historia"
                 ></qa-selector>
-                <qa-badge class="pr-file-ind" data-ref="pyInd" tone="danger" pill bordered size="xs">✕ Sin archivo</qa-badge>
+                <span class="pr-file-ind" data-ref="pyInd">Sin archivo</span>
               </div>
             </div>
           </div>
@@ -1383,7 +1374,6 @@ export class QaProjectRoute extends HTMLElement {
     this._pathBar = q('pathBar');
     this._input = q('input');
     this._btnSelect = q('btnSelect');
-    this._btnRefresh = q('btnRefresh');
     this._btnToggleLock = q('btnToggleLock');
     this._storyBar = q('storyBar');
     this._fileInds = { csv: q('csvInd'), md: q('mdInd'), py: q('pyInd') };
@@ -1427,7 +1417,6 @@ export class QaProjectRoute extends HTMLElement {
   connectedCallback() {
     this._syncTheme();
     this._syncPlaceholder();
-    this._syncShowRefresh();
     this._renderUI();
     activeController = this;
     bindFeatureController(FEATURE_NAME, this);
@@ -1445,7 +1434,6 @@ export class QaProjectRoute extends HTMLElement {
     if (oldVal === newVal) return;
     if (name === 'theme') return void this._syncTheme();
     if (name === 'placeholder') return void this._syncPlaceholder();
-    if (name === 'show-refresh') return void this._syncShowRefresh();
     if (name === 'disabled') this._renderUI();
   }
 
@@ -1453,9 +1441,6 @@ export class QaProjectRoute extends HTMLElement {
 
   get theme() { return getThemeAttr(this); }
   set theme(val) { setThemeAttr(this, val); }
-
-  get showRefresh() { return this.hasAttribute('show-refresh'); }
-  set showRefresh(flag) { this.toggleAttribute('show-refresh', Boolean(flag)); }
 
   get flat() { return this.hasAttribute('flat'); }
   set flat(flag) { this.toggleAttribute('flat', Boolean(flag)); }
@@ -1497,6 +1482,25 @@ export class QaProjectRoute extends HTMLElement {
 
   setVisible(visible) {
     setElementVisible(this, visible);
+  }
+
+  /**
+   * Vincula el botón «Actualizar» (id o elemento), que vive fuera de la feature para estar
+   * a mano desde cualquier pestaña. La feature lo habilita con el proyecto conectado y pone su texto.
+   */
+  setRefreshTrigger(target) {
+    this._btnRefresh?.removeEventListener('click', this._onRefreshClick);
+    this._btnRefresh = (typeof target === 'string' ? $(target) : target) || null;
+    this._btnRefresh?.addEventListener('click', this._onRefreshClick);
+    this._renderUI();
+  }
+
+  _requestRefresh() {
+    if (!this._dirHandle || this._refreshing || this.disabled) return;
+    this._emit('project-refresh', {
+      dirHandle: this._dirHandle,
+      fullPath: this._fullPath
+    });
   }
 
   setRefreshing(flag) {
@@ -1922,7 +1926,7 @@ export class QaProjectRoute extends HTMLElement {
     return true;
   }
 
-  /** Alterna entre editar la ruta y establecerla/guardarla en config.json. */
+  /** Alterna entre editar la ruta y establecerla/guardarla en config.local.json. */
   async toggleLock() {
     if (this.disabled) return false;
 
@@ -1955,7 +1959,7 @@ export class QaProjectRoute extends HTMLElement {
     }));
 
     if (!res.ok) {
-      showToast(res.error || 'No se pudo guardar config.json en el servidor.', 'err');
+      showToast(res.error || 'No se pudo guardar la ruta en el servidor.', 'err');
       return false;
     }
 
@@ -1967,11 +1971,11 @@ export class QaProjectRoute extends HTMLElement {
     this._emit('project-config-change', { config: res.config, route: routeToSave, mode: res.mode });
     this._emit('project-lock-change', { locked: true, path: routeToSave });
 
-    showToast('🔒 Ruta establecida y guardada en config.json.', 'ok');
+    showToast('Ruta establecida y guardada en este equipo.', 'ok');
     return true;
   }
 
-  /** Elimina la ruta por defecto de config.json y desconecta. */
+  /** Elimina la ruta por defecto de config.local.json y desconecta. */
   async clearDefaultRoute() {
     const res = await updateConfigJson(cfg => ({
       ...cfg,
@@ -1979,7 +1983,7 @@ export class QaProjectRoute extends HTMLElement {
     }));
 
     if (!res.ok) {
-      showToast(res.error || 'No se pudo actualizar config.json en el servidor.', 'err');
+      showToast(res.error || 'No se pudo eliminar la ruta en el servidor.', 'err');
       return false;
     }
 
@@ -1993,7 +1997,7 @@ export class QaProjectRoute extends HTMLElement {
   }
 
   /**
-   * Hidrata la ruta por defecto leyendo config.json (exclusivo de esta feature)
+   * Hidrata la ruta por defecto leyendo la configuración (exclusivo de esta feature)
    * y conectando vía server.py. Evita ejecuciones paralelas duplicadas.
    */
   async hydrateFromConfig() {
@@ -2249,7 +2253,7 @@ export class QaProjectRoute extends HTMLElement {
 
     if (!fileOpts.length) return [];
     return [
-      { value: '', label: `— Sin archivo .${ext} —`, title: `Sin archivo .${ext}` },
+      { value: '', label: `Sin archivo .${ext}`, title: `Sin archivo .${ext}` },
       ...fileOpts
     ];
   }
@@ -2267,7 +2271,7 @@ export class QaProjectRoute extends HTMLElement {
   _storyHealthScore(key) {
     const health = this._storyHealth?.[key];
     if (health === undefined) {
-      return { value: null, label: '…', title: 'Calculando la salud global de la historia...' };
+      return { value: null, label: '…', title: 'Calculando la salud global de la historia' };
     }
     return {
       value: health,
@@ -2343,16 +2347,10 @@ export class QaProjectRoute extends HTMLElement {
       });
 
       ind.title = reason;
-      if (status === 'ok') {
-        ind.tone = 'ok';
-        ind.textContent = '✔ Válido';
-      } else if (status === 'invalid') {
-        ind.tone = 'warn';
-        ind.textContent = '⚠ Inválido';
-      } else {
-        ind.tone = 'danger';
-        ind.textContent = pathVal ? '✕ No existe' : '✕ Sin archivo';
-      }
+      ind.className = `pr-file-ind is-${status}`;
+      if (status === 'ok') ind.textContent = 'Válido';
+      else if (status === 'invalid') ind.textContent = 'Inválido';
+      else ind.textContent = pathVal ? 'No existe' : 'Sin archivo';
     }
     this._syncStorySelector();
   }
@@ -2384,24 +2382,16 @@ export class QaProjectRoute extends HTMLElement {
     this._styles.setTheme(t);
     this._btnCopyCommit.theme = t;
     this._btnSelect.theme = t;
-    this._btnRefresh.theme = t;
     this._btnToggleLock.theme = t;
     if (this._storySelector) this._storySelector.theme = t;
     for (const sel of Object.values(this._fileSelectors)) {
       if (sel) sel.theme = t;
     }
-    for (const ind of Object.values(this._fileInds)) {
-      if (ind) ind.theme = t;
-    }
   }
 
   _syncPlaceholder() {
     const ph = this.getAttribute('placeholder');
-    this._input.placeholder = ph || 'Ingresa, pega o selecciona la ruta de la carpeta del proyecto...';
-  }
-
-  _syncShowRefresh() {
-    this._btnRefresh.setVisible(this.showRefresh);
+    this._input.placeholder = ph || 'Ruta de la carpeta del proyecto';
   }
 
   _renderUI() {
@@ -2425,16 +2415,18 @@ export class QaProjectRoute extends HTMLElement {
 
     this._btnSelect.disabled = locked || disabled;
 
-    this._btnRefresh.disabled = !connected || this._refreshing || disabled;
-    this._btnRefresh.textContent = this._refreshing ? '⏳ Actualizando...' : '🔄 Actualizar datos';
+    if (this._btnRefresh) {
+      this._btnRefresh.disabled = !connected || this._refreshing || disabled;
+      this._btnRefresh.textContent = this._refreshing ? 'Actualizando…' : 'Actualizar';
+    }
 
     const hasCandidate = connected || Boolean(this._input.value.trim());
     this._btnToggleLock.disabled = disabled || (!locked && !hasCandidate);
-    this._btnToggleLock.textContent = locked ? '🔓 Editar Ruta' : '🔒 Establecer Ruta';
-    this._btnToggleLock.variant = locked ? 'default' : 'primary';
+    this._btnToggleLock.textContent = locked ? 'Editar ruta' : 'Establecer ruta';
+    this._btnToggleLock.variant = locked ? 'link' : 'primary';
     this._btnToggleLock.title = locked
-      ? 'Desbloquear para editar o seleccionar otra ruta'
-      : 'Establecer ruta por defecto y bloquear edición';
+      ? 'Desbloquear para escribir o seleccionar otra ruta'
+      : 'Guardar esta ruta como la del proyecto y bloquear su edición';
 
     this._renderGitMeta();
     this._renderStoriesUI();
@@ -2456,7 +2448,7 @@ export class QaProjectRoute extends HTMLElement {
 
     this._gitCount.textContent = String(count);
     const unit = count === 1 ? 'commit' : 'commits';
-    this._gitCountLbl.textContent = branch ? `${unit} (${branch})` : unit;
+    this._gitCountLbl.textContent = branch ? `${unit} en ${branch}` : unit;
     const localNote = curBranch && curBranch !== branch ? ` · Worktree local: ${curBranch}` : '';
     this._gitCountSeg.title = branch
       ? `${count} ${unit} en rama ${branch}${localNote}`
@@ -2518,14 +2510,6 @@ export class QaProjectRoute extends HTMLElement {
     this._btnToggleLock.addEventListener('click', () => {
       this._skipNextBlur = false;
       this.toggleLock();
-    });
-
-    this._btnRefresh.addEventListener('click', () => {
-      if (!this._dirHandle || this._refreshing || this.disabled) return;
-      this._emit('project-refresh', {
-        dirHandle: this._dirHandle,
-        fullPath: this._fullPath
-      });
     });
   }
 }
@@ -2635,7 +2619,7 @@ export function syncActiveProjectStory(story) {
 }
 
 /**
- * Punto único para obtener la ruta del proyecto consultando config.json
+ * Punto único para obtener la ruta del proyecto consultando la configuración
  * (exclusivamente desde esta feature) si aún no se ha hidratado.
  */
 export async function resolveProjectRoute() {
@@ -2706,7 +2690,7 @@ export async function resolveProjectRoute() {
 export function createProjectRoute(target = null, {
   theme,
   placeholder,
-  showRefresh,
+  refreshTrigger,
   flat,
   disabled,
   onConnect = null,
@@ -2734,7 +2718,7 @@ export function createProjectRoute(target = null, {
 
   if (theme !== undefined) el.theme = theme;
   if (placeholder !== undefined) el.setAttribute('placeholder', String(placeholder));
-  if (showRefresh !== undefined) el.showRefresh = Boolean(showRefresh);
+  if (refreshTrigger !== undefined) el.setRefreshTrigger(refreshTrigger);
   if (flat !== undefined) el.flat = Boolean(flat);
   if (disabled !== undefined) el.disabled = Boolean(disabled);
   return el;

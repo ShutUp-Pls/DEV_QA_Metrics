@@ -3,31 +3,36 @@
 :host {
   display: inline-flex; vertical-align: middle;
   --_bg: #e5e5e5; --_col: inherit; --_bd: #999; --_rad: 3px; --_fw: 600; --_tr: none;
+  --_h: 30px; --_px: 10px; --_fs: 13px;
 }
 :host([hidden]), :host(.hidden) { display: none !important; }
 :host([full-width]) { display: flex; width: 100%; }
 :host([variant="ghost"]) { --_bg: transparent; --_bd: transparent; }
+:host([size="sm"]) { --_h: 28px; }
+:host([size="xs"]) { --_h: 24px; --_px: 7px; --_fs: 12px; }
 
 :host([theme]:not([theme="default"])) {
-  --_bd: transparent; --_rad: 0.375rem;
-  --_tr: background-color .12s, color .12s, border-color .12s, box-shadow .12s;
+  --_rad: 6px; --_fw: 400;
+  --_tr: background-color .12s, color .12s, border-color .12s;
 }
 :host([theme="light"]) {
-  --_bg: var(--n-200, #e5e7eb); --_hbg: var(--n-300, #d1d5db); --_col: var(--txt, #1f2937); --_focus: var(--pri, #2563eb);
-  --_gh-col: var(--sec, #4b5563); --_gh-hbg: var(--n-200, #e5e7eb); --_gh-hcol: var(--txt, #1f2937);
-  --_dg-bg: #fee2e2; --_dg-hbg: #fecaca; --_dg-col: #991b1b; --_dg-hcol: #7f1d1d; --_dg-bd: #fca5a5;
-  --_wn-bg: #fef3c7; --_wn-hbg: #fde68a; --_wn-col: #92400e; --_wn-bd: #fcd34d;
+  --_bg: var(--card, #fff); --_bd: var(--n-300, #d1d5db); --_hbg: var(--n-200, #f3f4f6); --_col: var(--txt, #1f2937); --_focus: var(--pri, #2563eb);
+  --_gh-col: var(--txt, #1f2937); --_gh-hbg: var(--n-200, #e5e7eb); --_gh-hcol: var(--txt, #1f2937);
+  --_ac-bg: color-mix(in srgb, var(--pri, #2563eb) 16%, transparent); --_ac-col: var(--pri, #2563eb);
+  --_dg-bg: var(--card, #fff); --_dg-hbg: var(--crit-f, #fee2e2); --_dg-col: var(--crit, #991b1b); --_dg-hcol: var(--crit, #7f1d1d); --_dg-bd: var(--crit-b, #fca5a5);
+  --_wn-bg: var(--risk-f, #fef3c7); --_wn-hbg: var(--risk-b, #fde68a); --_wn-col: var(--risk, #92400e); --_wn-bd: var(--risk-b, #fcd34d);
 }
 :host([theme="dark"]) {
-  --_bg: #3c3c3c; --_hbg: #4b4b4b; --_col: #f3f4f6; --_focus: #60a5fa;
+  --_bg: #3c3c3c; --_bd: transparent; --_hbg: #4b4b4b; --_col: #f3f4f6; --_focus: #60a5fa;
   --_gh-col: #cbd5e1; --_gh-hbg: #334155; --_gh-hcol: #fff;
+  --_ac-bg: #334155; --_ac-col: #fff;
   --_dg-bg: rgba(220, 38, 38, .22); --_dg-hbg: rgba(220, 38, 38, .35); --_dg-col: #fecaca; --_dg-hcol: #fff; --_dg-bd: #ef4444;
   --_wn-bg: #f59e0b; --_wn-hbg: #fbbf24; --_wn-col: #111827; --_wn-bd: #fde68a;
 }
 
 :host([theme]:not([theme="default"])[variant="primary"]),
 :host([theme]:not([theme="default"])[variant="dark"][active]) {
-  --_bg: var(--pri, #2563eb); --_hbg: var(--pri-d, #1d4ed8); --_col: #fff; --_hcol: #fff; --_bd: transparent;
+  --_bg: var(--pri, #2563eb); --_hbg: var(--pri-d, #1d4ed8); --_col: var(--sobre, #fff); --_hcol: var(--sobre, #fff); --_bd: transparent; --_fw: 600;
 }
 :host([theme]:not([theme="default"])[variant="ghost"]) {
   --_bg: transparent; --_hbg: var(--_gh-hbg); --_col: var(--_gh-col); --_hcol: var(--_gh-hcol); --_bd: transparent;
@@ -35,32 +40,40 @@
 :host([theme]:not([theme="default"])[variant="dark"]) {
   --_bg: #3c3c3c; --_hbg: #4b4b4b; --_col: #f3f4f6; --_bd: transparent;
 }
+/* Enlace de acción: texto en el color de acento, sin caja (como «Abrir código» en el mapa) */
+:host([theme]:not([theme="default"])[variant="link"]) {
+  --_bg: transparent; --_hbg: transparent; --_col: var(--pri, #2563eb); --_hcol: var(--pri-d, #1d4ed8); --_bd: transparent; --_px: 0;
+}
+:host([variant="link"]) .qa-btn:hover:not(:disabled) { text-decoration: underline; }
 :host([theme]:not([theme="default"])[variant="danger"]) {
   --_bg: var(--_dg-bg); --_hbg: var(--_dg-hbg); --_col: var(--_dg-col); --_hcol: var(--_dg-hcol); --_bd: var(--_dg-bd);
 }
 :host([theme]:not([theme="default"])[variant="warning"]) {
-  --_bg: var(--_wn-bg); --_hbg: var(--_wn-hbg); --_col: var(--_wn-col); --_bd: var(--_wn-bd); --_hbd: #fff; --_fw: 700;
+  --_bg: var(--_wn-bg); --_hbg: var(--_wn-hbg); --_col: var(--_wn-col); --_bd: var(--_wn-bd);
+}
+:host([theme]:not([theme="default"])[active]:not([variant="primary"]):not([variant="dark"])) {
+  --_bg: var(--_ac-bg); --_hbg: var(--_ac-bg); --_col: var(--_ac-col); --_hcol: var(--_ac-col);
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 .qa-btn {
-  display: inline-flex; align-items: center; justify-content: var(--btn-justify, center); gap: var(--btn-gap, 0.35rem);
-  width: 100%; height: 100%; padding: var(--btn-pad, 0.46rem 0.95rem);
+  display: inline-flex; align-items: center; justify-content: var(--btn-justify, center); gap: var(--btn-gap, 6px);
+  width: 100%; min-height: var(--btn-height, var(--_h)); padding: var(--btn-pad, 0 var(--_px));
   border: var(--btn-border-width, 1px) solid var(--btn-border, var(--_bd));
   border-radius: var(--btn-radius, var(--_rad));
-  font-family: inherit; font-size: var(--btn-font-size, 0.84rem); font-weight: var(--btn-font-weight, var(--_fw)); line-height: 1.2;
+  font-family: inherit; font-size: var(--btn-font-size, var(--_fs)); font-weight: var(--btn-font-weight, var(--_fw)); line-height: 1.2;
   color: var(--btn-color, var(--_col)); background: var(--btn-bg, var(--_bg));
   cursor: pointer; white-space: nowrap; transition: var(--_tr);
 }
+.qa-btn-ic { display: inline-flex; flex: none; }
 .qa-btn:hover:not(:disabled) {
   background: var(--btn-hover-bg, var(--_hbg, var(--btn-bg, var(--_bg))));
   color: var(--btn-hover-color, var(--_hcol, var(--btn-color, var(--_col))));
-  border-color: var(--_hbd, var(--btn-border, var(--_bd)));
 }
 :host([theme]:not([theme="default"])) .qa-btn:focus-visible { outline: 2px solid var(--_focus, #2563eb); outline-offset: 1px; }
-:host([size="sm"]) .qa-btn { padding: var(--btn-pad, 0.36rem 0.72rem); font-size: var(--btn-font-size, 0.8rem); }
-:host([size="xs"]) .qa-btn { padding: var(--btn-pad, 0.24rem 0.52rem); font-size: var(--btn-font-size, 0.75rem); }
+.qa-btn.solo { padding: 0; min-width: var(--btn-height, var(--_h)); }
+:host([size="xs"]) .qa-btn-ic svg { width: 14px; height: 14px; }
 :host([pill]) .qa-btn { border-radius: 999px; }
-:host([active]) .qa-btn { font-weight: 700; }
-.qa-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.qa-btn:disabled { opacity: 0.45; cursor: default; }

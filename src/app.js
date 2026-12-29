@@ -1,7 +1,8 @@
 // En src/app.js — bloque de imports y variables de módulo completo
 import {
   state, analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
-  mdInfoDe, paresValidos, inferUsMarker, resumirHistoriaSinActivar, saludHistoriaSinActivar,
+  mdInfoDe, paresValidos, inferUsMarker, resumirHistoriaSinActivar, estadoHistoriaSinActivar, medicionDe,
+  informeHistoriaSinActivar, documentacionDeInforme, describirMetodologia,
   upsertDocCampoEnMd, observacionesQaDe, verificarEtiquetas, setEtiquetaSistema, reemplazarEtiquetaSistema, marcaSkipPorEtiquetasDe,
   testScoreLabel, resetMd, resetRegistry,
   syncRegistryFromState, registerTestInRegistry, unregisterTestFromRegistry,
@@ -10,13 +11,13 @@ import {
   asegurarIntegridadMd, detectarEliminacionesEnMd, restaurarEliminacionesCanceladasEnMd, limpiarSubitemsHuerfanosEnMd
 } from './domain.js';
 import {
-  render, showTab, initDetailTabs, resetDetalleUiState,
-  refrescarListaTests, seleccionarTest, drawGlobalCharts,
+  render, showTab, initDetailTabs, enMedicion, abrirTestEnDetalle, resetDetalleUiState,
+  refrescarListaTests, seleccionarTest, drawGlobalCharts, redibujarGraficos,
   destroyAllCharts, openAddTestDialog, openCreateStoryDialog,
   sincronizarVistaDesdeMd, guardarMdActualizado, notificarMdGuardado,
   guardarDocCampoEnInforme, anadirCriterioEnInforme,
   guardarNotaEnInforme, renderCodeReportPanel,
-  metricChartSpec, globalChartSpec
+  metricChartSpec, globalChartSpec, projectChartSpec
 } from './views.js';
 import {
   initWorkspace, resetWorkspace, flushWorkspaceMdSync,
@@ -26,8 +27,12 @@ import {
   asegurarIntegridadPy, detectarEliminacionesEnPy, restaurarEliminacionesCanceladasEnPy,
   writePyContentToDisk, setTestSkipInPy
 } from './workspace.js';
+import { initMedicion } from './medicion.js';
 import {
-  $, createSegmentedSwitch, createSelector, createTabs, showToast
+  initShell, abrirVista, listarVistas, ponerEstadoVista, apartarLado
+} from './shell.js';
+import {
+  $, createSegmentedSwitch, createSelector, showToast
 } from '../components/index.js';
 import {
   CFG, setCFG, loadConfig,
@@ -41,6 +46,7 @@ import {
   createRunner,
   createReport,
   createAdmin,
+  createRepoMap,
   ensurePermission,
   locatePythonTest,
   verifyTestStepsInPython,
@@ -54,33 +60,33 @@ const TEXT_CSV_COLS = new Set([
 ]);
 const csvDynamicTyping = col => !TEXT_CSV_COLS.has(col);
 
-let topTabsCtrl = null;
 let projectRouteCtrl = null;
 let runnerCtrl = null;
 let refModeSwitch = null;
 let adminCtrl = null;
+let mapaCtrl = null;
 
-const RUNNER_TAB_INDICATOR = {
-  idle: ['idle', 'Consola sin ejecuciones'],
-  running: ['run', 'Ejecución en curso'],
-  done: ['ok', 'Última ejecución terminada'],
-  error: ['err', 'Última ejecución terminada con error']
+/** Fase de la consola → [tono del punto, frase completa, texto breve del selector de vistas]. */
+const RUNNER_INDICATOR = {
+  idle: ['idle', 'Consola sin ejecuciones', 'sin ejecuciones'],
+  running: ['run', 'Ejecución en curso', 'en curso'],
+  done: ['ok', 'Última ejecución terminada', 'terminada'],
+  error: ['err', 'Última ejecución terminada con error', 'con error']
 };
 
-/** Indicador de la pestaña de la consola: nada ejecutado, en curso o terminado. */
-function syncRunnerTabIndicator({ phase = 'idle', exitCode = null } = {}) {
-  const [tone, title] = RUNNER_TAB_INDICATOR[phase] || RUNNER_TAB_INDICATOR.idle;
+/** Estado de la consola en el selector de vistas: nada ejecutado, en curso o terminado. */
+function syncRunnerIndicator({ phase = 'idle', exitCode = null } = {}) {
+  const [tone, title, breve] = RUNNER_INDICATOR[phase] || RUNNER_INDICATOR.idle;
   const detail = (phase === 'error' && exitCode != null) ? ` (código ${exitCode})` : '';
-  topTabsCtrl?.setTabIndicator('consola', tone, title + detail);
+  ponerEstadoVista('consola', tone, title + detail, { breve });
 }
 
-/** Muestra la fila de selección de tests, salud y referencia (dentro de la pestaña Proyecto, historias y tests). */
+/** Muestra la lista de tests, la salud y la referencia (en el panel lateral de la vista del proyecto). */
 function setTopTestsTabEnabled(enabled) {
   $('panelTestControls')?.classList.toggle('hidden', !enabled);
-  for (const id of ['btnPdf', 'btnMd']) {
-    const btn = $(id);
-    if (btn) btn.disabled = !enabled;
-  }
+  // Sin historia activa aún se puede descargar el informe del proyecto si hay otras historias
+  const hayInforme = enabled || paresValidos(state.pairs.map).length > 0;
+  $('btnDescargar').disabled = !hayInforme;
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -119,7 +125,7 @@ async function verificarEtiquetasDelInforme() {
     refrescarListaTests(true, true);
     drawGlobalCharts();
     renderCodeReportPanel({ skipMdEditor: true, preserveMdScroll: true, preserveMdFocusRange: true });
-    showToast(`🏷 Etiquetas añadidas en ${n} ${n === 1 ? 'test' : 'tests'} tras verificar`, 'ok');
+    showToast(`Etiquetas añadidas en ${n} ${n === 1 ? 'test' : 'tests'} tras verificar`, 'ok');
     return n;
   } catch (e) {
     showToast('No se pudieron verificar las etiquetas: ' + e.message, 'warn');
@@ -138,12 +144,9 @@ async function actualizarDatosSinReiniciar() {
   }
 
   projectRouteCtrl?.setRefreshing(true);
+  mediciones.clear();
 
   const prevPairKey = state.pairs.activeKey;
-  const prevTab = state.ui.tab;
-  const prevSpecialIdx = prevTab === 'detalle' && state.ui.testIdx < 0 ? state.ui.testIdx : null;
-  const prevTestName = prevSpecialIdx !== null ? null : (state.report.data?.tests?.[state.ui.testIdx]?.name || null);
-  const prevScroll = getWorkspaceScroll();
 
   try {
     if (dirHandle && projectRouteCtrl) {
@@ -175,6 +178,10 @@ async function actualizarDatosSinReiniciar() {
     }
 
     const newReport = await analizarParCsv(pair);
+    // La selección se toma ahora y no al empezar: durante la lectura se puede haber elegido otro test
+    const prevSpecialIdx = state.ui.tab === 'detalle' && state.ui.testIdx < 0 ? state.ui.testIdx : null;
+    const prevTestName = prevSpecialIdx !== null ? null : (state.report.data?.tests?.[state.ui.testIdx]?.name || null);
+    const prevScroll = getWorkspaceScroll();
     state.report.data = newReport;
     syncRegistryFromState(state.report.data, { usMarker: inferUsMarker() });
     $('err').textContent = '';
@@ -196,16 +203,15 @@ async function actualizarDatosSinReiniciar() {
     destroyAllCharts();
     render();
 
-    state.ui.tab = prevTab;
     await refrescarListaTests(true, true);
-    if (prevTab === 'detalle') {
+    if (state.ui.tab === 'detalle') {
       drawGlobalCharts();
       requestAnimationFrame(() => restoreWorkspaceScroll(prevScroll));
     }
 
     await verificarEtiquetasDelInforme();
     syncRunner(false);
-    showToast('✔ Datos actualizados sin reiniciar la vista', 'ok');
+    showToast('Datos actualizados', 'ok');
   } catch (e) {
     $('err').textContent = 'Error al actualizar datos: ' + e.message;
     showToast('Error al actualizar: ' + e.message, 'err');
@@ -221,6 +227,7 @@ async function actualizarDatosSinReiniciar() {
 /** Carga las historias ya detectadas por la feature project-route. */
 async function cargarParesDetectados(pairs = getProjectPairs(), preferredKey = '') {
   $('err').textContent = '';
+  mediciones.clear();
   state.pairs.map.clear();
   for (const p of (pairs || [])) {
     state.pairs.map.set(p.key, p);
@@ -267,7 +274,7 @@ async function analizarParCsv(pair) {
       const w = await pair.csvHandle.createWritable();
       await w.write(csvText);
       await w.close();
-      showToast(`🛡 Plantilla mínima restaurada en ${pair.csvName} (${check.reason})`, 'warn');
+      showToast(`Plantilla mínima restaurada en ${pair.csvName} (${check.reason})`, 'warn');
     }
   }
 
@@ -296,6 +303,8 @@ async function cargarParActivo(key, { preserveView = false, forceReloadMd = true
     : null;
   const prevScroll = preserveView ? getWorkspaceScroll() : null;
 
+  // La que deja de ser la activa pudo cambiar mientras lo era
+  mediciones.delete(state.pairs.activeKey);
   state.pairs.activeKey = key;
 
   if (!pair.csvHandle && !pair.mdHandle) {
@@ -361,7 +370,7 @@ async function cargarParActivo(key, { preserveView = false, forceReloadMd = true
         requestAnimationFrame(() => restoreWorkspaceScroll(prevScroll));
       }
     } else {
-      showTab(report.tests.length ? 'resumen' : 'detalle');
+      showTab(report.tests.length && !enMedicion() ? 'resumen' : 'detalle');
     }
 
     await verificarEtiquetasDelInforme();
@@ -442,7 +451,7 @@ async function crearNuevaHistoria(spec) {
       await cargarParActivo(res.story.key, { preserveView: false, forceReloadMd: true });
     }
     showToast(
-      `✔ Historia "${spec.usCode}: ${spec.cleanName}" creada (${spec.csvRelPath}, ${spec.mdRelPath} y ${spec.pyRelPath})`,
+      `Historia «${spec.usCode}: ${spec.cleanName}» creada (${spec.csvRelPath}, ${spec.mdRelPath} y ${spec.pyRelPath})`,
       'ok'
     );
   } catch (e) {
@@ -498,7 +507,7 @@ async function eliminarHistoriaSeleccionada({ key, story, toDelete = [], shared 
         'warn'
       );
     } else {
-      showToast(`🗑️ Historia "${story.label}" eliminada (${res.deleted.join(', ')})`, 'ok');
+      showToast(`Historia «${story.label}» eliminada (${res.deleted.join(', ')})`, 'ok');
     }
   } catch (e) {
     $('err').textContent = 'Error al eliminar historia: ' + e.message;
@@ -562,7 +571,7 @@ async function anadirNuevoTest(spec) {
     syncRunner(false);
 
     showToast(
-      `✔ Test "${registered.testName}" añadido (${registered.labelId} en .md y ${pyRes.path || registered.rutaImpl})`,
+      `Test «${registered.testName}» añadido (${registered.labelId} en .md y ${pyRes.path || registered.rutaImpl})`,
       'ok'
     );
   } catch (e) {
@@ -697,7 +706,7 @@ async function guardarEtiquetaSistema({ id = '', estado = '' } = {}) {
     } else if (!res.found) {
       showToast('No se encontró la función del test en el .py: la etiqueta quedó solo en el .md.', 'warn');
     } else if (res.changed) {
-      showToast(wantSkip ? '⏭ Marca @pytest.mark.skip añadida al código del test.' : 'Marca skip retirada del código del test.', 'ok');
+      showToast(wantSkip ? 'Marca @pytest.mark.skip añadida al código del test.' : 'Marca skip retirada del código del test.', 'ok');
     }
   }
   syncRunner();
@@ -800,8 +809,8 @@ async function eliminarTestSeleccionado() {
 
     showToast(
       detalles.length
-        ? `🗑️ Test "${t.name}" eliminado de: ${detalles.join(', ')}`
-        : `🗑️ Test "${t.name}" eliminado`,
+        ? `Test «${t.name}» eliminado de: ${detalles.join(', ')}`
+        : `Test «${t.name}» eliminado`,
       'ok'
     );
   } catch (e) {
@@ -915,11 +924,11 @@ async function eliminarCriterioSeleccionado(fieldId) {
         pyRemovedCount > 0 ? `.py (${pyRemovedCount})` : null
       ].filter(Boolean);
       showToast(
-        `🗑️ Criterio AC${acNum} y ${listedNames.length} ${listedNames.length === 1 ? 'test eliminado' : 'tests eliminados'} (${detalles.join(', ')})`,
+        `Criterio AC${acNum} y ${listedNames.length} ${listedNames.length === 1 ? 'test eliminado' : 'tests eliminados'} (${detalles.join(', ')})`,
         'ok'
       );
     } else {
-      showToast(`🗑️ Criterio AC${acNum} eliminado`, 'ok');
+      showToast(`Criterio AC${acNum} eliminado`, 'ok');
     }
   } catch (e) {
     $('err').textContent = 'Error al eliminar criterio: ' + e.message;
@@ -1028,11 +1037,11 @@ async function eliminarSubcampoAcSeleccionado(fieldId) {
         pyRemovedCount > 0 ? `.py (${pyRemovedCount})` : null
       ].filter(Boolean);
       showToast(
-        `🗑️ Campo [${token}] de AC${acNum} y caso asociado eliminados (${detalles.join(', ')})`,
+        `Campo [${token}] de AC${acNum} y caso asociado eliminados (${detalles.join(', ')})`,
         'ok'
       );
     } else {
-      showToast(`🗑️ Campo [${token}] eliminado de AC${acNum}`, 'ok');
+      showToast(`Campo [${token}] eliminado de AC${acNum}`, 'ok');
     }
   } catch (e) {
     $('err').textContent = 'Error al eliminar campo: ' + e.message;
@@ -1051,19 +1060,19 @@ function buildEditorDeletionToast(confirmed, deletedTests, { csvRemoved = 0, pyR
     const it = confirmed[0];
     if (it.kind === 'ac') {
       return deletedTests.length
-        ? `🗑️ Criterio AC${it.acNum} y ${deletedTests.length} ${deletedTests.length === 1 ? 'test eliminado' : 'tests eliminados'} (${detalles.join(', ')})`
-        : `🗑️ Criterio AC${it.acNum} eliminado`;
+        ? `Criterio AC${it.acNum} y ${deletedTests.length} ${deletedTests.length === 1 ? 'test eliminado' : 'tests eliminados'} (${detalles.join(', ')})`
+        : `Criterio AC${it.acNum} eliminado`;
     }
     if (it.kind === 'ac-item') {
       return deletedTests.length
-        ? `🗑️ Campo [${it.token}] de AC${it.acNum} y caso asociado eliminados (${detalles.join(', ')})`
-        : `🗑️ Campo [${it.token}] eliminado de AC${it.acNum}`;
+        ? `Campo [${it.token}] de AC${it.acNum} y caso asociado eliminados (${detalles.join(', ')})`
+        : `Campo [${it.token}] eliminado de AC${it.acNum}`;
     }
     if (it.kind === 'test') {
-      return `🗑️ Test "${it.testName}" eliminado de: ${detalles.join(', ')}`;
+      return `Test «${it.testName}» eliminado de: ${detalles.join(', ')}`;
     }
   }
-  return `🗑️ ${confirmed.length} elementos eliminados (${detalles.join(', ')})`;
+  return `${confirmed.length} elementos eliminados (${detalles.join(', ')})`;
 }
 
 /**
@@ -1362,9 +1371,9 @@ async function manejarEliminacionesDesdeEditorPy({ content, savedContent, path, 
       `.py (${path})`
     ].filter(Boolean);
     const nombreResumen = deletedTests.length === 1
-      ? `Test "${deletedTests[0].name}" eliminado`
+      ? `Test «${deletedTests[0].name}» eliminado`
       : `${deletedTests.length} tests eliminados`;
-    showToast(`🗑️ ${nombreResumen} de: ${detalles.join(', ')}`, 'ok');
+    showToast(`${nombreResumen} de: ${detalles.join(', ')}`, 'ok');
     return { handled: true };
   } catch (e) {
     $('err').textContent = 'Error al eliminar test: ' + e.message;
@@ -1379,16 +1388,32 @@ async function manejarEliminacionesDesdeEditorPy({ content, savedContent, path, 
 
 // En src/app.js — bindEvents() e initApp() completos
 function bindEvents() {
-  // Contenedores de pestañas (<qa-tabs>)
-  topTabsCtrl = createTabs('topTabs', {
-    theme: 'light',
-    stableSize: true
-  });
-  topTabsCtrl.addEventListener('tab-change', ({ detail }) => {
-    if (detail.value === 'admin') adminCtrl?.refresh();
-    if (detail.value === 'consola') runnerCtrl?.setOpen(true, { silent: true });
+  // Barra, selector de vistas y tema
+  initShell({
+    onVista: vista => {
+      if (vista === 'admin') adminCtrl?.refresh();
+      if (vista === 'consola') runnerCtrl?.setOpen(true, { silent: true });
+      if (vista === 'mapa') mapaCtrl?.abrir();
+      else mapaCtrl?.apartar();
+    },
+    onTema: () => redibujarGraficos()
   });
   initDetailTabs();
+  initMedicion({
+    leerProyecto: leerMediciones,
+    getNombre: () => getProjectDirHandle()?.name || '',
+    onHistoria: key => projectRouteCtrl?.selectStory(key),
+    onTest: name => {
+      flushWorkspaceMdSync();
+      abrirTestEnDetalle(state.report.data?.tests.findIndex(t => t.name === name) ?? -1);
+    }
+  });
+
+  // Feature: mapa del repositorio (<qa-repo-map>); su barra ofrece el mismo selector de vistas
+  mapaCtrl = createRepoMap('repoMap', {
+    getVistas: () => listarVistas(),
+    onVista: id => abrirVista(id)
+  });
 
   // Feature: panel de administración (<qa-admin>)
   adminCtrl = createAdmin('adminPanel', {
@@ -1402,7 +1427,7 @@ function bindEvents() {
   projectRouteCtrl = createProjectRoute('projectRoute', {
     theme: 'light',
     flat: true,
-    showRefresh: true,
+    refreshTrigger: 'btnRefresh',
     onConnect: detail => alConectarProyecto(detail),
     onDisconnect: () => alDesconectarProyecto(),
     onRefresh: () => actualizarDatosSinReiniciar(),
@@ -1427,14 +1452,14 @@ function bindEvents() {
     }
   });
 
-  // Feature: consola de ejecución (<qa-runner>), pestaña propia ligada a la historia activa
+  // Feature: consola de ejecución (<qa-runner>), vista propia ligada a la historia activa
   runnerCtrl = createRunner('runnerConsole', {
     theme: 'light',
     describeStory: key => describirHistoriaParaRunner(key),
     onRunSuccess: () => actualizarDatosSinReiniciar(),
-    onPhase: detail => syncRunnerTabIndicator(detail)
+    onPhase: detail => syncRunnerIndicator(detail)
   });
-  syncRunnerTabIndicator(runnerCtrl?.getPhase());
+  syncRunnerIndicator(runnerCtrl?.getPhase());
 
   // Feature: espacio de trabajo del test (<qa-workspace>: ficha + editor .md + editor .py)
   initWorkspace({
@@ -1489,12 +1514,13 @@ function bindEvents() {
   // Feature: alcance, formato y descarga de informes (<qa-report>)
   createReport('reportExport', {
     theme: 'light',
-    triggers: { pdf: 'btnPdf', md: 'btnMd' },
+    trigger: 'btnDescargar',
     getContext: () => reportContext(),
+    getProject: () => contextoProyecto(),
     getTestDoc: t => mdInfoDe(t)?.data || null,
     getTestObservations: t => observacionesQaDe(t),
     getTestSteps: (t, codeInfo) => pasosDeInforme(t, codeInfo),
-    chartSpecs: { metric: metricChartSpec, global: globalChartSpec },
+    chartSpecs: { metric: metricChartSpec, global: globalChartSpec, project: projectChartSpec },
     collectCode: tests => collectTestsCode(tests),
     onBeforeOpen: () => {
       flushWorkspaceMdSync();
@@ -1508,6 +1534,7 @@ function bindEvents() {
   createSelector('testSelector', {
     onChange: async ({ value }) => {
       flushWorkspaceMdSync();
+      apartarLado();
       await seleccionarTest(value);
     },
     onAdd: () => {
@@ -1574,6 +1601,23 @@ function saludGlobalDe(R) {
   return R?.globalEvaluable ? R.global : null;
 }
 
+/** Lee del disco, sin escribir ni activar nada, el .csv y el .md de una historia. */
+async function leerHistoria(pair) {
+  let rows = [];
+  let esquemaValido = false;
+  if (pair.csvHandle) {
+    const text = await (await pair.csvHandle.getFile()).text();
+    if (text.replace(/^\uFEFF/, '').trim()) {
+      const parsed = await parseCsvAsync(text);
+      rows = parsed.data || [];
+      const fields = (parsed.meta?.fields || []).map(f => f.trim().toLowerCase());
+      esquemaValido = CSV_FORMAT.matchesSchema(fields);
+    }
+  }
+  const mdText = pair.mdHandle ? await (await pair.mdHandle.getFile()).text() : '';
+  return { rows, esquemaValido, mdText };
+}
+
 /**
  * Tests, marcador y salud global de cualquier historia para la consola, que arma lotes de
  * varias historias. La activa sale del informe cargado; las demás se leen de su .csv y .md
@@ -1590,22 +1634,45 @@ async function describirHistoriaParaRunner(key) {
   const pair = state.pairs.map.get(key);
   // La aplicación aún no registró la historia: la consola volverá a preguntar más tarde
   if (!pair) return null;
-  let rows = [];
-  let esquemaValido = false;
-  if (pair.csvHandle) {
-    const text = await (await pair.csvHandle.getFile()).text();
-    if (text.replace(/^\uFEFF/, '').trim()) {
-      const parsed = await parseCsvAsync(text);
-      rows = parsed.data || [];
-      const fields = (parsed.meta?.fields || []).map(f => f.trim().toLowerCase());
-      esquemaValido = CSV_FORMAT.matchesSchema(fields);
-    }
-  }
-  const mdText = pair.mdHandle ? await (await pair.mdHandle.getFile()).text() : '';
-  return {
-    ...resumirHistoriaSinActivar(rows, mdText, pair),
-    health: esquemaValido ? saludHistoriaSinActivar(rows, mdText, pair.mdName) : null
-  };
+  const { rows, mdText, health } = await analizarHistoriaSinActivar(pair);
+  return { ...resumirHistoriaSinActivar(rows, mdText, pair), health };
+}
+
+/**
+ * Hasta dónde está medida cada historia no activa: clave → promesa de `medicionDe`, o de null si no se
+ * pudo leer. La consola analiza todas las historias para mostrar su salud y esto queda hecho de paso.
+ */
+const mediciones = new Map();
+
+/** Lee y analiza una historia sin activarla: `{ rows, mdText, health, medicion }`. */
+function analizarHistoriaSinActivar(pair) {
+  const lectura = (async () => {
+    const { rows, esquemaValido, mdText } = await leerHistoria(pair);
+    const estado = esquemaValido || !rows.length
+      ? estadoHistoriaSinActivar(rows, mdText, pair.mdName)
+      : { health: null, medicion: null };
+    return { rows, mdText, ...estado };
+  })();
+  const medicion = lectura.then(r => r.medicion, () => {
+    // Si no se pudo leer no se recuerda: se vuelve a intentar la próxima vez que haga falta
+    if (mediciones.get(pair.key) === medicion) mediciones.delete(pair.key);
+    return null;
+  });
+  mediciones.set(pair.key, medicion);
+  return lectura;
+}
+
+/** Historias del proyecto con hasta dónde está medida cada una, para la pestaña «Medido hasta». */
+function leerMediciones() {
+  return Promise.all(paresValidos(state.pairs.map).map(async pair => {
+    const activa = pair.key === state.pairs.activeKey && state.report.data;
+    if (!activa && !mediciones.has(pair.key)) analizarHistoriaSinActivar(pair).catch(() => {});
+    return {
+      key: pair.key,
+      label: pair.label || pair.key,
+      medicion: activa ? medicionDe(state.report.data) : await mediciones.get(pair.key)
+    };
+  }));
 }
 
 /** Re-sincroniza la consola con el estado actual de la aplicación. */
@@ -1630,22 +1697,69 @@ function pasosDeInforme(t, codeInfo) {
 function reportContext() {
   const R = state.report.data;
   const actual = (state.ui.tab === 'detalle' && state.ui.testIdx >= 0) ? R?.tests?.[state.ui.testIdx] : null;
-  const report = R && {
-    ...R,
-    perCommit: R.commits.map((_, i) => ({ n: R.tests.filter(t => t.xs.includes(i)).length }))
-  };
   return {
-    report,
-    tests: describirTests(report),
-    currentIndex: R.tests.indexOf(actual),
+    report: informeConEjecuciones(R),
+    tests: describirTests(R),
+    currentIndex: R?.tests?.indexOf(actual) ?? -1,
     fileBase: state.pairs.activeKey || 'metricas',
-    story: {
-      title: state.md.usTitle,
-      text: state.md.usStory,
-      fields: state.md.storyFields,
-      acs: state.md.acs
-    }
+    story: documentacionDeInforme(R).story
   };
+}
+
+/** Informe con los tests ejecutados en cada commit, que usan la evolución y su gráfico. */
+const informeConEjecuciones = R => R && {
+  ...R,
+  perCommit: R.commits.map((_, i) => ({ n: R.tests.filter(t => t.xs.includes(i)).length }))
+};
+
+/**
+ * Datos de todas las historias del proyecto para el informe por historia. La activa sale del
+ * informe cargado (con sus cambios en memoria); las demás se leen y analizan sin activarlas.
+ */
+async function contextoProyecto() {
+  const pares = paresValidos(state.pairs.map);
+  const activeKey = state.pairs.activeKey;
+  const leidas = await Promise.all(pares.map(async pair => {
+    try {
+      if (pair.key === activeKey && state.report.data) {
+        return { report: state.report.data, ...documentacionDeInforme(state.report.data) };
+      }
+      const { rows, esquemaValido, mdText } = await leerHistoria(pair);
+      if (rows.length && !esquemaValido) throw new Error('el .csv no tiene el esquema esperado');
+      return informeHistoriaSinActivar(rows, mdText, pair.mdName);
+    } catch (e) {
+      return { error: e?.message || String(e) };
+    }
+  }));
+
+  const historias = pares.map((pair, i) => ({
+    key: pair.key,
+    label: pair.label || pair.key,
+    csvPath: pair.csvHandle?.fullPath || '',
+    ...leidas[i]
+  }));
+  const stories = historias.filter(h => !h.error).map(h => ({
+    ...h,
+    report: informeConEjecuciones(h.report),
+    short: idHistoria(h.story.title, h.label, h.key)
+  }));
+  return {
+    name: getProjectDirHandle()?.name || '',
+    stories,
+    errors: historias.filter(h => h.error).map(({ label, error }) => ({ label, error })),
+    currentIndex: stories.findIndex(h => h.key === activeKey),
+    currentTest: state.report.data?.tests?.[state.ui.testIdx]?.name || '',
+    metodologia: describirMetodologia(stories.find(h => h.report.commits.length)?.report.cols)
+  };
+}
+
+/** Identificador corto de una historia (`US-07`), sacado del primer texto que lo lleve; si no hay, el último. */
+function idHistoria(...textos) {
+  for (const txt of textos) {
+    const m = String(txt || '').match(/us[-_ ]?(\d+)/i);
+    if (m) return `US-${m[1].padStart(2, '0')}`;
+  }
+  return String(textos.at(-1) || '');
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -1664,7 +1778,7 @@ async function initApp() {
   runnerCtrl?.checkServer();
 
   if (!cfgRes.ok) {
-    $('err').textContent = 'No se pudo cargar config.json (ejecuta la app desde un servidor local como http://localhost).';
+    $('err').textContent = `No se pudo cargar la configuración: ${cfgRes.error?.message || cfgRes.error}. La app necesita server.py (python3 server.py).`;
   }
   await resolveProjectRoute();
 }

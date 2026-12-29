@@ -431,7 +431,7 @@ export class QaEditor extends HTMLElement {
       rangeLabel: 'Rango',
       emptyText: 'Sin archivo cargado.',
       emptyStatus: 'Sin archivo',
-      searchPlaceholder: 'Buscar...',
+      searchPlaceholder: 'Buscar',
       tabSpaces: '    ',
       mode: '',
       modeOptions: [],
@@ -461,15 +461,16 @@ export class QaEditor extends HTMLElement {
             title="Buscar (Ctrl+F)"
             aria-label="Buscar"
             aria-expanded="false"
+            icon="lupa"
             disabled
-          >🔍</qa-button>
+          ></qa-button>
         </div>
       </div>
       <div class="ed-subbar hidden" data-ref="searchBar" part="subbar">
-        <input type="text" class="ed-search-input" data-ref="searchInput" placeholder="Buscar..." autocomplete="off" spellcheck="false">
-        <qa-button size="xs" data-ref="searchPrev" title="Anterior (Shift+Enter)">▲</qa-button>
-        <qa-button size="xs" data-ref="searchNext" title="Siguiente (Enter)">▼</qa-button>
-        <qa-button size="xs" variant="ghost" data-ref="searchClose" title="Cerrar búsqueda (Esc)">✕</qa-button>
+        <input type="text" class="ed-search-input" data-ref="searchInput" placeholder="Buscar" autocomplete="off" spellcheck="false">
+        <qa-button size="xs" data-ref="searchPrev" variant="ghost" icon="izquierda" title="Anterior (Mayús+Intro)" aria-label="Coincidencia anterior"></qa-button>
+        <qa-button size="xs" data-ref="searchNext" variant="ghost" icon="derecha" title="Siguiente (Intro)" aria-label="Coincidencia siguiente"></qa-button>
+        <qa-button size="xs" variant="ghost" data-ref="searchClose" icon="cerrar" title="Cerrar la búsqueda (Esc)" aria-label="Cerrar la búsqueda"></qa-button>
       </div>
       <div class="ed-body" part="body">
         <div class="ed-empty-hint" data-ref="emptyHint">Sin archivo cargado.</div>
@@ -529,7 +530,7 @@ export class QaEditor extends HTMLElement {
     this._syncTheme();
     this._syncAriaLabel();
     if (this.hasAttribute('search-placeholder')) {
-      this._state.searchPlaceholder = this.getAttribute('search-placeholder') || 'Buscar...';
+      this._state.searchPlaceholder = this.getAttribute('search-placeholder') || 'Buscar';
     }
     if (this.hasAttribute('empty-text')) {
       this._state.emptyText = this.getAttribute('empty-text') || '';
@@ -554,7 +555,7 @@ export class QaEditor extends HTMLElement {
       return;
     }
     if (name === 'search-placeholder') {
-      this._state.searchPlaceholder = newVal || 'Buscar...';
+      this._state.searchPlaceholder = newVal || 'Buscar';
       this._searchInput.placeholder = this._state.searchPlaceholder;
       return;
     }
@@ -797,7 +798,7 @@ export class QaEditor extends HTMLElement {
     this._saveBtn.disabled = !dirty;
     this._saveBtn.variant = dirty ? 'warning' : 'ghost';
     this._saveBtn.classList.toggle('is-dirty', dirty);
-    this._saveBtn.textContent = dirty ? '💾 Sin guardar' : 'Guardado';
+    this._saveBtn.textContent = dirty ? 'Guardar cambios' : 'Guardado';
     this._saveBtn.title = dirty
       ? 'Haz clic para guardar los cambios (Ctrl+S)'
       : 'Todos los cambios están guardados';

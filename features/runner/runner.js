@@ -13,6 +13,8 @@ import {
   getProjectRouteCommits,
   getProjectRouteGitBranch
 } from '../interactions.js';
+import { CFG } from '../common.js';
+import { hayComando, leerComandos, resolverCommits } from './comando.js';
 import {
   createStyleManager,
   setupFactory,
@@ -40,18 +42,12 @@ const controllers = new WeakMap();
 registerFeatureState(FEATURE_NAME, RUNNER_INITIAL_STATE);
 
 const DEFAULT_CONFIG = Object.freeze({
-  script: 'features/runner/pytest_history_oev.sh',
   rama: 'main',
-  ejecuciones: 7,
+  ejecuciones: 5,
   fuente: 'worktree',
   venv: '',
   timeout: 0
 });
-
-function shellQuote(arg) {
-  const s = String(arg);
-  return /^[a-zA-Z0-9_./:@=^,+~-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
-}
 
 function loadPrefs() {
   try { return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}'); }
@@ -67,7 +63,8 @@ function storyFileRoute(story, ext) {
 
 /**
  * <qa-runner>: consola de pytest_history_oev.sh. Cada historia guarda su propia selección
- * de tests y commits; las historias marcadas forman el lote que se envía a la cola de server.py.
+ * de tests y commits; las historias marcadas forman el lote que se envía a la cola de server.py. Las
+ * que piden todos sus tests en los mismos commits van en una sola corrida (`_batchRuns`).
  */
 export class QaRunner extends HTMLElement {
   static get observedAttributes() {
@@ -91,6 +88,9 @@ export class QaRunner extends HTMLElement {
     this._eventSource = null;
     this._consolePinned = true;
     this._configLoaded = false;
+    this._cmdId = null;             // selección del comando mostrado; null = hay que volver a pedirlo
+    this._cmdSeq = 0;
+    this._cmdPending = null;
     this._readyPromise = null;
     this._config = { ...DEFAULT_CONFIG };
     this._linkedRepo = '';
@@ -123,28 +123,20 @@ export class QaRunner extends HTMLElement {
       <div class="rn-head" part="head">
         <div class="rn-title-wrap">
           <span data-ref="serverDot" class="rn-dot warn"></span>
-          <b>Ejecutar pytest_history_oev.sh</b>
-          <qa-badge data-ref="serverBadge" class="rn-server-badge" pill bordered size="sm" tone="neutral">Comprobando servidor...</qa-badge>
-        </div>
-        <div class="rn-quick" part="quick">
-          <label class="rn-inline-field">
-            <span>Ejecuciones</span>
-            <input type="number" data-ref="execs" min="1" max="50" value="7">
-          </label>
-          <label class="rn-chk-label">
-            <input type="checkbox" data-ref="autoRefresh" checked> Actualizar datos al terminar
-          </label>
+          <span data-ref="serverBadge">Comprobando el servidor…</span>
+          <span class="rn-script">pytest_history_oev.sh</span>
         </div>
       </div>
 
       <div class="rn-steps" part="steps">
         <div class="rn-step">
-          <div class="rn-step-lbl">1 · ¿Qué historias ejecutar?</div>
+          <div class="rn-step-lbl">Historias que se ejecutan</div>
           <qa-checklist
             data-ref="storyChecklist"
+            fill
             part="story-checklist"
             activatable
-            search-placeholder="Buscar historia..."
+            search-placeholder="Buscar historia"
             empty-text="Sin historias detectadas."
             no-match-text="No hay historias que coincidan con la búsqueda."
             aria-label="Historias de usuario del lote"
@@ -152,22 +144,24 @@ export class QaRunner extends HTMLElement {
         </div>
 
         <div class="rn-step">
-          <div class="rn-step-lbl" data-ref="commitsLbl">2 · Commits de la historia</div>
+          <div class="rn-step-lbl" data-ref="commitsLbl">Commits de la historia</div>
           <qa-checklist
             data-ref="commitsChecklist"
+            fill
             part="commits-checklist"
-            search-placeholder="Buscar por hash, fecha o mensaje..."
+            search-placeholder="Buscar por hash, fecha o mensaje"
             empty-text="Sin commits detectados en el repositorio git."
             no-match-text="No hay commits que coincidan con la búsqueda."
           ></qa-checklist>
         </div>
 
         <div class="rn-step">
-          <div class="rn-step-lbl" data-ref="testsLbl">3 · Tests de la historia</div>
+          <div class="rn-step-lbl" data-ref="testsLbl">Tests de la historia</div>
           <qa-checklist
             data-ref="testsChecklist"
+            fill
             part="tests-checklist"
-            search-placeholder="Buscar por nombre o AC..."
+            search-placeholder="Buscar por nombre o AC"
             empty-text="Sin tests en la historia."
             no-match-text="No hay tests que coincidan con la búsqueda."
           ></qa-checklist>
@@ -179,32 +173,37 @@ export class QaRunner extends HTMLElement {
           <span class="rn-step-lbl">Cola de ejecución</span>
           <span data-ref="queueState" class="rn-queue-state"></span>
           <div class="rn-row rn-ml-auto">
-            <qa-button data-ref="btnResume" class="hidden" variant="primary" size="xs" title="Lanzar la siguiente corrida de la cola y seguir con el resto">▶ Reanudar cola</qa-button>
+            <qa-button data-ref="btnResume" class="hidden" variant="primary" size="xs" icon="ejecutar" title="Lanzar la siguiente corrida de la cola y seguir con el resto">Reanudar cola</qa-button>
             <qa-button data-ref="btnClearQueue" size="xs" title="Quitar todas las corridas pendientes">Vaciar cola</qa-button>
           </div>
         </div>
         <div class="rn-qstrip">
-          <qa-button data-ref="qPrev" class="rn-qarrow" size="xs" title="Desplazar la cola a la izquierda" aria-label="Desplazar la cola a la izquierda">‹</qa-button>
+          <qa-button data-ref="qPrev" class="rn-qarrow" size="xs" title="Desplazar la cola a la izquierda" icon="izquierda" aria-label="Desplazar la cola a la izquierda"></qa-button>
           <ol data-ref="queueList" class="rn-queue-list"></ol>
-          <qa-button data-ref="qNext" class="rn-qarrow" size="xs" title="Desplazar la cola a la derecha" aria-label="Desplazar la cola a la derecha">›</qa-button>
+          <qa-button data-ref="qNext" class="rn-qarrow" size="xs" title="Desplazar la cola a la derecha" icon="derecha" aria-label="Desplazar la cola a la derecha"></qa-button>
         </div>
       </div>
 
       <div class="rn-term" part="terminal">
         <div class="rn-term-bar">
           <span class="rn-prompt">$</span>
-          <code data-ref="cmdPreview">./features/runner/pytest_history_oev.sh</code>
+          <code data-ref="cmdPreview"></code>
           <div class="rn-row">
-            <qa-button data-ref="btnCopyCmd" size="xs" title="Copiar comandos del lote">📋 Copiar</qa-button>
-            <qa-button data-ref="btnRun" variant="primary" size="xs">▶ Ejecutar</qa-button>
-            <qa-button data-ref="btnStop" class="hidden" size="xs">⏹ Detener</qa-button>
-            <qa-button data-ref="btnClear" size="xs" title="Limpiar salida">🧹</qa-button>
+            <label class="rn-inline-field" title="Máximo por test: el motor deja de repetir un test cuando sus dos mejores tiempos coinciden">
+              <span>Ejecuciones por commit</span>
+              <input type="number" data-ref="execs" min="1" max="50" value="7">
+            </label>
+            <qa-button data-ref="btnCopyCmd" size="sm" variant="ghost" icon="copiar" title="Copiar los comandos del lote">Copiar</qa-button>
+            <qa-button data-ref="btnPasteCmd" size="sm" variant="ghost" icon="pegar" title="Pegar un comando y marcar arriba lo que pide (también con Ctrl+V)">Pegar</qa-button>
+            <qa-button data-ref="btnRun" variant="primary" size="sm" icon="ejecutar">Ejecutar</qa-button>
+            <qa-button data-ref="btnStop" class="hidden" size="sm" icon="detener">Detener</qa-button>
+            <qa-button data-ref="btnClear" size="sm" variant="ghost" title="Vaciar la salida de la consola">Limpiar</qa-button>
           </div>
         </div>
-        <pre data-ref="consoleOutput" class="rn-console">Listo. Marca las historias del lote y presiona Ejecutar.</pre>
+        <pre data-ref="consoleOutput" class="rn-console">Marca las historias del lote y pulsa Ejecutar, o pega un comando (Ctrl+V) para marcar lo que pide.</pre>
         <div class="rn-term-foot">
           <span data-ref="statusTxt">En espera</span>
-          <qa-button data-ref="btnPin" class="hidden" size="xs" title="Volver al final y reactivar seguimiento automático">↓ Seguir últimos mensajes</qa-button>
+          <qa-button data-ref="btnPin" class="hidden" size="xs" icon="fin" title="Volver al final y seguir la salida">Seguir la salida</qa-button>
         </div>
       </div>
     `;
@@ -240,10 +239,7 @@ export class QaRunner extends HTMLElement {
         this._renderCommandPreview();
       },
       onActivate: ({ id }) => {
-        if (!id || id === getProjectRouteActiveStory()?.key) return;
-        // Se vacía antes para que volver a pedir la misma historia también dispare la interacción
-        this._publishState({ storyKey: '' });
-        this._publishState({ storyKey: id });
+        if (id && id !== getProjectRouteActiveStory()?.key) this._viewStory(id);
       }
     });
 
@@ -295,10 +291,10 @@ export class QaRunner extends HTMLElement {
     });
 
     this._execs = q('execs');
-    this._autoRefresh = q('autoRefresh');
 
     this._cmdPreview = q('cmdPreview');
     this._btnCopyCmd = q('btnCopyCmd');
+    this._btnPasteCmd = q('btnPasteCmd');
     this._btnRun = q('btnRun');
     this._btnStop = q('btnStop');
     this._btnClear = q('btnClear');
@@ -315,8 +311,9 @@ export class QaRunner extends HTMLElement {
     this._btnQNext = q('qNext');
 
     this._panelButtons = [this._btnResume, this._btnClearQueue, this._btnQPrev, this._btnQNext];
-    this._termButtons = [this._btnCopyCmd, this._btnRun, this._btnStop, this._btnClear, this._btnPin];
+    this._termButtons = [this._btnCopyCmd, this._btnPasteCmd, this._btnRun, this._btnStop, this._btnClear, this._btnPin];
 
+    this._onPaste = e => this._handlePaste(e);
     this._bindEvents();
   }
 
@@ -325,11 +322,13 @@ export class QaRunner extends HTMLElement {
     this._open = this.hasAttribute('open');
     this._panel.classList.toggle('hidden', !this._open);
     this._syncRunningUI();
+    document.addEventListener('paste', this._onPaste);
     bindFeatureController(FEATURE_NAME, this);
     this.ready();
   }
 
   disconnectedCallback() {
+    document.removeEventListener('paste', this._onPaste);
     this._closeStream();
     clearTimeout(this._finishTimer);
     unbindFeatureController(FEATURE_NAME, this);
@@ -459,11 +458,74 @@ export class QaRunner extends HTMLElement {
   }
 
   getCommand() {
-    return this._buildBatchPreview();
+    return this._cmdPreview.textContent;
   }
 
-  copyCommand() {
-    copiarAlPortapapeles(this._buildBatchPreview(), 'Comandos copiados al portapapeles');
+  async copyCommand() {
+    const text = await this._renderCommandPreview();
+    const lines = text.split('\n');
+    if (lines.every(l => l.startsWith('#'))) {
+      showToast(lines[0].slice(2), 'warn');
+      return;
+    }
+    copiarAlPortapapeles(text, 'Comandos copiados al portapapeles');
+  }
+
+  /** Pega el comando del portapapeles: ver `applyCommand`. */
+  async pasteCommand() {
+    let text;
+    try {
+      text = await navigator.clipboard.readText();
+    } catch (_) {
+      showToast('El navegador no deja leer el portapapeles. Pulsa Ctrl+V en esta vista.', 'warn');
+      return false;
+    }
+    return this.applyCommand(text);
+  }
+
+  /**
+   * Marca arriba lo que pide un comando de pytest_history_oev.sh (o varios, uno por historia): historias,
+   * tests, commits y ejecuciones. No ejecuta nada. Si algo no se reconoce, no cambia la selección y dice qué.
+   */
+  async applyCommand(text) {
+    if (this.disabled) return false;
+    let found;
+    try {
+      if (!hayComando(text)) throw new Error('no es un comando de pytest_history_oev.sh');
+      found = await this._matchCommands(leerComandos(text));
+    } catch (e) {
+      const msg = `No se aplicó lo pegado: ${e.message}.`;
+      this._statusTxt.textContent = msg;
+      showToast(msg, 'warn');
+      return false;
+    }
+
+    this._batch = new Set(found.map(f => f.key));
+    this._batchInitialized = true;
+    for (const { st, tests, commits } of found) {
+      st.allTests = !tests;
+      st.selTests = new Set(tests || st.tests);
+      st.allCommits = !commits;
+      st.selCommits = new Set(commits || this._resolveCommits().map(c => c.hash));
+    }
+    const execs = found.find(f => f.cmd.ejecuciones)?.cmd.ejecuciones;
+    if (execs) this._execs.value = String(Number(execs));
+    this._savePrefs();
+    this._renderStoryPicker();
+    this._renderTestPicker();
+    this._renderCommitPicker();
+    this._renderCommandPreview();
+    // Los cuadros de tests y commits son los de la historia que se ve: tiene que ser una de las pegadas
+    if (!this._batch.has(getProjectRouteActiveStory()?.key)) this._viewStory(found[0].key);
+
+    const changes = [...new Set(found.flatMap(f => this._commandDifferences(f)))];
+    const summary = found.length === 1
+      ? `${this._storyLabel(found[0].key)}, ${this._storyCounts(found[0].key).text}`
+      : `${found.length} historias`;
+    const msg = `Comando reconocido: ${summary}.${changes.length ? ` Con diferencias: ${changes.join('; ')}.` : ''}`;
+    this._statusTxt.textContent = msg;
+    showToast(msg, changes.length ? 'warn' : 'ok');
+    return true;
   }
 
   clearConsole() {
@@ -483,7 +545,7 @@ export class QaRunner extends HTMLElement {
     return getProjectRoutePairs().filter(s => this._batch.has(s.key)).map(s => s.key);
   }
 
-  /** Corridas pendientes de la cola: [{ id, storyKey, label, detail, command }]. */
+  /** Corridas pendientes de la cola: [{ id, storyKeys, label, detail, command }]. */
   getQueue() {
     return this._queue.map(item => ({ ...item }));
   }
@@ -512,9 +574,10 @@ export class QaRunner extends HTMLElement {
         : null;
       if (data.running && data.progress) this._progress = { runId: data.runId, ...data.progress };
       this._applyQueueStatus(data);
+      if (this._cmdId === null) this._renderCommandPreview();
 
       if (data.scriptFound) {
-        this._setServerVisual(data.running ? 'run' : 'ok', data.running ? 'Ejecutando...' : 'Servidor listo');
+        this._setServerVisual(data.running ? 'run' : 'ok', data.running ? 'Ejecutando…' : 'Servidor listo');
         // Sin stream abierto: se sigue la siguiente corrida que la consola no ha mostrado
         // (la cola pudo lanzar, e incluso terminar, otras mientras tanto)
         if (!this._eventSource) {
@@ -539,7 +602,7 @@ export class QaRunner extends HTMLElement {
       });
     } catch (_) {
       this._serverAvailable = false;
-      this._setServerVisual('warn', 'Solo copiar comando (inicia con: python3 server.py)');
+      this._setServerVisual('warn', 'Sin conexión (inicia con: python3 server.py)');
       this._setRunning(false);
       this._publishState({
         serverAvailable: false,
@@ -549,8 +612,8 @@ export class QaRunner extends HTMLElement {
   }
 
   /**
-   * Envía el lote a la cola de server.py, una corrida por historia marcada. Si no hay nada
-   * en curso, la primera arranca de inmediato; si hay, esperan a que termine.
+   * Envía el lote a la cola de server.py (ver `_batchRuns`). Si no hay nada en curso, la
+   * primera corrida arranca de inmediato; si hay, esperan a que termine.
    */
   async run() {
     if (this.disabled) return;
@@ -577,26 +640,28 @@ export class QaRunner extends HTMLElement {
 
     this._savePrefs();
     const wasRunning = this._running;
+    const runs = this._batchRuns(keys);
     let added = 0;
     try {
-      for (const key of keys) {
-        await this._queueRequest({ action: 'add', payload: this._buildStoryPayload(key) });
+      for (const payload of runs) {
+        await this._queueRequest({ action: 'add', payload });
         added++;
       }
       if (!wasRunning && this._queuePaused) await this._queueRequest({ action: 'resume' });
     } catch (e) {
-      showToast(`No se pudo enviar ${this._storyLabel(keys[added])}: ${e.message}`, 'err');
+      showToast(added < runs.length ? `No se pudo enviar ${runs[added].meta.label}: ${e.message}` : e.message, 'err');
     }
 
     if (added) {
+      const sent = runs.slice(0, added).reduce((n, r) => n + r.meta.storyKeys.length, 0);
       this._batch.clear();
       this._batchInitialized = true;
       this._renderStoryPicker();
       this._renderCommandPreview();
       showToast(
         wasRunning
-          ? `${added} historia(s) en cola: se ejecutarán al terminar la corrida en curso.`
-          : `Ejecutando ${added} historia(s) en orden.`,
+          ? `${sent} historia(s) en cola: se ejecutarán al terminar la corrida en curso.`
+          : `Ejecutando ${sent} historia(s)${added > 1 ? ` en ${added} corridas` : ''}.`,
         'ok'
       );
     }
@@ -607,7 +672,7 @@ export class QaRunner extends HTMLElement {
     try {
       const resp = await fetch('/api/runner/stop', { method: 'POST' });
       const data = await resp.json();
-      this._statusTxt.textContent = data.message || 'Deteniendo...';
+      this._statusTxt.textContent = data.message || 'Deteniendo…';
       showToast(data.message || 'Señal de detención enviada', 'warn');
     } catch (e) {
       showToast('No se pudo detener el proceso: ' + e.message, 'err');
@@ -652,10 +717,7 @@ export class QaRunner extends HTMLElement {
     }
 
     const prefs = loadPrefs();
-    this._execs.value = prefs.execs || this._config.ejecuciones || 7;
-    if (typeof prefs.autoRefresh === 'boolean') {
-      this._autoRefresh.checked = prefs.autoRefresh;
-    }
+    this._execs.value = prefs.execs || this._config.ejecuciones || 5;
 
     this._configLoaded = true;
     this._renderCommandPreview();
@@ -665,8 +727,7 @@ export class QaRunner extends HTMLElement {
   _savePrefs() {
     try {
       localStorage.setItem(PREFS_KEY, JSON.stringify({
-        execs: this._execs.value || '',
-        autoRefresh: Boolean(this._autoRefresh.checked)
+        execs: this._execs.value || ''
       }));
     } catch (_) {}
   }
@@ -685,7 +746,7 @@ export class QaRunner extends HTMLElement {
         selTests: new Set(),
         allCommits: false,
         selCommits: null,       // null = por defecto, el último commit
-        describing: false
+        describing: null        // promesa de la lectura en curso
       };
       this._stories.set(key, st);
     }
@@ -695,6 +756,13 @@ export class QaRunner extends HTMLElement {
   _viewedStory() {
     const key = getProjectRouteActiveStory()?.key;
     return key ? this._ensureStory(key) : null;
+  }
+
+  /** Pide a `projectRoute` que la historia que se ve sea esta. */
+  _viewStory(key) {
+    // Se vacía antes para que volver a pedir la misma historia también dispare la interacción
+    this._publishState({ storyKey: '' });
+    this._publishState({ storyKey: key });
   }
 
   _storyLabel(key) {
@@ -764,10 +832,15 @@ export class QaRunner extends HTMLElement {
     st.health = undefined;
   }
 
-  async _describeIfNeeded(key) {
+  /** Lee los tests y la salud de una historia si aún no se conocen; la promesa se cumple al tenerlos. */
+  _describeIfNeeded(key) {
     const st = this._ensureStory(key);
-    if (st.tests || st.describing || !this._describeStory) return;
-    st.describing = true;
+    if (st.tests || !this._describeStory) return Promise.resolve();
+    st.describing ||= this._readStory(key, st);
+    return st.describing;
+  }
+
+  async _readStory(key, st) {
     try {
       const info = await this._describeStory(key);
       // La historia activa recibe su contexto completo desde la aplicación; no se pisa
@@ -783,7 +856,7 @@ export class QaRunner extends HTMLElement {
         st.health = null;
       }
     } finally {
-      st.describing = false;
+      st.describing = null;
     }
     this._renderStoryPicker();
     if (key === getProjectRouteActiveStory()?.key) this._renderTestPicker();
@@ -812,7 +885,7 @@ export class QaRunner extends HTMLElement {
   _storyHealthScore(key) {
     const health = this._ensureStory(key).health;
     if (health === undefined) {
-      return { value: null, label: '…', title: 'Calculando la salud de la historia...' };
+      return { value: null, label: '…', title: 'Calculando la salud de la historia…' };
     }
     return {
       value: health,
@@ -866,7 +939,7 @@ export class QaRunner extends HTMLElement {
   _renderTestPicker() {
     const active = getProjectRouteActiveStory();
     const st = active ? this._ensureStory(active.key) : null;
-    this._testsLbl.textContent = active ? `3 · Tests de ${active.label}` : '3 · Tests de la historia';
+    this._testsLbl.textContent = active ? `Tests de ${active.label}` : 'Tests de la historia';
     const items = (st?.tests || []).map(name => ({
       id: name,
       label: name,
@@ -876,7 +949,7 @@ export class QaRunner extends HTMLElement {
     this._testsChecklist?.setState({
       items,
       selected: st ? (st.allTests ? new Set(st.tests || []) : st.selTests) : [],
-      emptyText: st && !st.tests ? 'Cargando tests de la historia...' : 'Sin tests en la historia.',
+      emptyText: st && !st.tests ? 'Cargando tests de la historia…' : 'Sin tests en la historia.',
       disabled: this.disabled || !st
     });
     this._renderTestSummary();
@@ -897,7 +970,7 @@ export class QaRunner extends HTMLElement {
   _renderCommitPicker() {
     const active = getProjectRouteActiveStory();
     const st = active ? this._ensureStory(active.key) : null;
-    this._commitsLbl.textContent = active ? `2 · Commits de ${active.label}` : '2 · Commits de la historia';
+    this._commitsLbl.textContent = active ? `Commits de ${active.label}` : 'Commits de la historia';
     const items = [...this._resolveCommits()].reverse().map(c => {
       const titleParts = [c.hash];
       if (c.asunto) titleParts.push(c.asunto);
@@ -997,8 +1070,6 @@ export class QaRunner extends HTMLElement {
       csv,
       py,
       tests,
-      // Tests concretos: solo se tocan sus filas (--estricto), nunca las de otros tests
-      strict: Boolean(tests),
       commits,
       replace: st.allCommits || !specific,
       execs,
@@ -1008,52 +1079,201 @@ export class QaRunner extends HTMLElement {
       timeout: Math.max(0, parseInt(this._config.timeout, 10) || 0),
       repo: this._resolveRepo(),
       meta: {
-        storyKey: key,
+        storyKeys: [key],
         label: this._storyLabel(key),
-        detail: `${this._storyCounts(key).text} · ${execs} ejecuciones`
+        detail: `${this._storyCounts(key).text} · hasta ${execs} ejecuciones`
       }
     };
   }
 
-  _scriptCommand() {
-    const scriptName = this._config.script || DEFAULT_CONFIG.script;
-    if (scriptName.startsWith('/')) return scriptName;
-    return `./${scriptName.replace(/^\.\//, '')}`;
+  /**
+   * Corridas de unas historias, como payloads para server.py. Las que piden todos sus tests en los mismos
+   * commits se juntan en una (`--us us01,us02`): pytest arranca una vez por commit para todas. Al juntarlas
+   * no viajan --csv ni --py, así que su CSV debe ser el que les da el script por su marcador.
+   */
+  _batchRuns(keys) {
+    const runs = [];
+    const joint = new Map();
+    for (const key of keys) {
+      const st = this._ensureStory(key);
+      const payload = this._buildStoryPayload(key);
+      const num = /^us0*(\d+)$/i.exec(payload.us)?.[1];
+      const ownCsv = num && payload.csv === `docs/tests/1-us-${num.padStart(2, '0')}.csv`;
+      const first = st.allTests && ownCsv ? joint.get(payload.commits) : null;
+      if (first) {
+        first.us += `,${payload.us}`;
+        first.csv = first.py = '';
+        first.meta.storyKeys.push(key);
+        const { storyKeys } = first.meta;
+        const tests = storyKeys.reduce((n, k) => n + (this._ensureStory(k).tests?.length || 0), 0);
+        first.meta.label = `${storyKeys.length} historias`;
+        first.meta.detail = `${tests} tests · ${this._commitSelection(st).size}/${this._resolveCommits().length} commits · hasta ${payload.execs} ejecuciones`;
+        continue;
+      }
+      if (st.allTests && ownCsv) joint.set(payload.commits, payload);
+      runs.push(payload);
+    }
+    return runs;
   }
 
-  _buildCliPreview(p) {
-    const parts = [];
-    if (p.repo) parts.push(`REPO=${shellQuote(p.repo)}`);
-    if (p.branch && p.branch !== 'main') parts.push(`RAMA=${shellQuote(p.branch)}`);
-    if (p.execs !== 7) parts.push(`EJECUCIONES=${p.execs}`);
-    if (p.fuente && p.fuente !== 'worktree') parts.push(`FUENTE=${shellQuote(p.fuente)}`);
-    if (p.venv) parts.push(`VENV=${shellQuote(p.venv)}`);
-    if (p.timeout > 0) parts.push(`TIMEOUT=${p.timeout}`);
+  /* ── Internos: comando pegado ── */
 
-    parts.push(this._scriptCommand());
-
-    if (p.us) parts.push('--us', shellQuote(p.us));
-    if (p.csv) parts.push('--csv', shellQuote(p.csv));
-    if (p.py) parts.push('--py', shellQuote(p.py));
-    if (p.commits) parts.push('--commit', shellQuote(p.commits));
-    if (p.tests) parts.push('--test', shellQuote(p.tests));
-    if (p.strict) parts.push('--estricto');
-    if (p.replace) parts.push('--reemplazar');
-
-    return parts.join(' ');
+  /** Ctrl+V en la vista, fuera de un campo de texto: se intenta reconocer como comando. */
+  _handlePaste(e) {
+    if (this.disabled || !this._open || !this.getClientRects().length) return;
+    const el = e.composedPath()[0];
+    if (el instanceof Element && (el.matches('input, textarea, select') || el.isContentEditable)) return;
+    const text = e.clipboardData?.getData('text') || '';
+    if (!text.trim()) return;
+    e.preventDefault();
+    this.applyCommand(text);
   }
 
-  /** Un comando por historia del lote (o el de la historia que se ve, si el lote está vacío). */
-  _buildBatchPreview() {
+  /**
+   * A qué corresponde cada comando: [{ key, st, cmd, tests, commits }], con `tests` y `commits` nulos si son
+   * todos. Lanza un error con el motivo si alguno no corresponde a este proyecto.
+   */
+  async _matchCommands(commands) {
+    // Un comando de varias historias (--us us01,us02) son tantos como historias, con lo demás igual
+    const cmds = commands.flatMap(cmd => {
+      const us = String(cmd.us || '').split(',').map(v => v.trim()).filter(Boolean);
+      if (us.length < 2) return [cmd];
+      if (cmd.csv || cmd.py || cmd.tests.length) throw new Error('con varias historias en --us no se admiten --csv, --py ni --test');
+      return us.map(u => ({ ...cmd, us: u }));
+    });
+    const repo = this._resolveRepo().replace(/\/+$/, '');
+    if (!repo) throw new Error('conecta primero la ruta local del proyecto');
+    const all = this._resolveCommits();
+    const found = [];
+    for (const cmd of cmds) {
+      if (cmd.repo && cmd.repo.replace(/\/+$/, '') !== repo) throw new Error(`es de otro proyecto (${cmd.repo})`);
+      if (cmd.ejecuciones && !(/^\d+$/.test(cmd.ejecuciones) && Number(cmd.ejecuciones) >= 1)) throw new Error(`«${cmd.ejecuciones}» no es un número de ejecuciones`);
+      const key = await this._commandStory(cmd, repo);
+      const label = this._storyLabel(key);
+      if (found.some(f => f.key === key)) throw new Error(`${label} está en varios comandos, y aquí cada historia tiene una sola selección`);
+      const st = this._ensureStory(key);
+      await this._describeIfNeeded(key);
+      if (!st.tests?.length) throw new Error(`no se encontraron los tests de ${label}`);
+      const tests = this._commandTests(cmd, st, label);
+      const commits = cmd.commits.length ? resolverCommits(cmd.commits, all, this._resolveBranch()) : null;
+      found.push({
+        key, st, cmd,
+        tests: tests && tests.size < st.tests.length ? tests : null,
+        commits: commits && commits.size < all.length ? commits : null
+      });
+    }
+    return found;
+  }
+
+  /** Historia de un comando: la de su .csv o su .py; sin ellos, la de su marcador o la que tiene sus tests. */
+  async _commandStory(cmd, repo) {
+    const keys = getProjectRoutePairs().map(s => s.key);
+    const byFile = (path, resolve) => {
+      if (!path) return null;
+      const rel = (path.startsWith(`${repo}/`) ? path.slice(repo.length + 1) : path).replace(/^\.\//, '');
+      const key = keys.find(k => { const own = resolve(k); return own && (own === rel || own.endsWith(`/${rel}`)); });
+      if (!key) throw new Error(`ninguna historia usa ${path}`);
+      return key;
+    };
+    const csv = byFile(cmd.csv, k => this._resolveStoryCsv(k));
+    const py = byFile(cmd.py, k => this._resolveStoryPy(k));
+    if (csv && py && csv !== py) throw new Error('su .csv y su .py son de historias distintas');
+    if (csv || py) return csv || py;
+
+    if (!cmd.us && !cmd.tests.length) throw new Error('no dice de qué historia es (--us, --csv o --py)');
+    await Promise.all(keys.map(k => this._describeIfNeeded(k)));
+    const plain = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const number = s => /^us0*(\d+)$/.exec(plain(s))?.[1];
+    const own = keys.filter(k => {
+      const st = this._ensureStory(k);
+      if (!cmd.us) return cmd.tests.every(t => this._testName(t, st));
+      const num = getProjectRoutePairs().find(s => s.key === k)?.storyNum;
+      return plain(st.usHint) === plain(cmd.us) || (number(cmd.us) && Number(num) === Number(number(cmd.us)));
+    });
+    if (own.length === 1) return own[0];
+    const what = cmd.us ? `--us ${cmd.us}` : 'esos tests';
+    throw new Error(own.length ? `${what} vale para varias historias` : `ninguna historia corresponde a ${what}`);
+  }
+
+  /** Test de la historia que nombra `ref` (`test_a`, `Clase::test_a`, `archivo.py::test_a`), o ''. */
+  _testName(ref, st) {
+    const name = ref.split('::').at(-1).replace(/\[.*\]$/, '');
+    return st.tests?.includes(name) ? name : '';
+  }
+
+  /** Tests que pide un comando, o null si no los limita. */
+  _commandTests(cmd, st, label) {
+    const refs = cmd.tests.filter(t => !/\.py$/.test(t));
+    if (refs.length < cmd.tests.length || !refs.length) return null;   // un archivo entero son todos los suyos
+    const missing = refs.filter(t => !this._testName(t, st));
+    if (missing.length) throw new Error(`${missing.length === 1 ? `«${missing[0]}» no es un test` : `${missing.length} tests no son`} de ${label}${missing.length > 1 ? ` («${missing[0]}», …)` : ''}`);
+    return new Set(refs.map(t => this._testName(t, st)));
+  }
+
+  /** En qué se aparta de lo pegado el comando que lanzará la app, ya aplicada la selección. */
+  _commandDifferences({ key, cmd }) {
+    const own = this._buildStoryPayload(key);
+    const out = [];
+    for (const [option, value] of [['rama', own.branch], ['fuente', own.fuente], ['venv', own.venv], ['timeout', own.timeout]]) {
+      if (cmd[option] !== undefined && cmd[option] !== String(value)) {
+        out.push(`--${option} es ${value === '' ? 'el de config.json (vacío)' : `«${value}»`} y no «${cmd[option]}»`);
+      }
+    }
+    if (cmd.ejecuciones && Number(cmd.ejecuciones) !== own.execs) out.push(`${own.execs} ejecuciones para todas las historias`);
+    if (!cmd.commits.length && !cmd.reemplazar) out.push('sin --commit el script corre solo los que faltan en el .csv, y aquí quedan marcados todos');
+    else if (own.replace !== cmd.reemplazar) out.push(own.replace ? 'la app añade --reemplazar' : 'la app no usa --reemplazar con esta selección');
+    const ignored = [cmd.listar && '--listar', cmd.estricto && '--estricto', cmd.extra.length && `-- ${cmd.extra.join(' ')}`].filter(Boolean);
+    if (ignored.length) out.push(`la app no admite ${ignored.join(' ni ')}`);
+    return out;
+  }
+
+  /* ── Internos: comando mostrado ── */
+
+  /**
+   * Comandos del lote (o de la historia que se ve, si está vacío), uno por corrida y línea. Los arma
+   * server.py con el mismo payload que ejecuta: lo que se copia es lo que corre la app.
+   * Lo que la app no ejecutaría sale como comentario de shell, para que pegarlo no haga nada.
+   */
+  async _fetchCommands(entries) {
+    if (!entries.length) return '# Elige una historia para ver su comando';
+    const lines = await Promise.all(entries.map(async ({ problem, payload }) => {
+      const { label } = payload.meta;
+      if (problem) return `# ${label}: ${problem}`;
+      const resp = await fetch('/api/runner/command', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (resp.status === 404 || resp.status === 501) throw new Error('reinicia server.py: el que está abierto es anterior');
+      const data = await resp.json();
+      return data.ok ? data.command : `# ${label}: ${data.error}`;
+    }));
+    return lines.join('\n');
+  }
+
+  /** Actualiza el comando mostrado y devuelve su texto; solo consulta si cambió la selección. */
+  _renderCommandPreview() {
     const keys = this.getBatch();
     const active = getProjectRouteActiveStory()?.key;
-    const list = keys.length ? keys : (active ? [active] : []);
-    if (!list.length) return this._scriptCommand();
-    return list.map(k => this._buildCliPreview(this._buildStoryPayload(k))).join('\n');
-  }
-
-  _renderCommandPreview() {
-    this._cmdPreview.textContent = this._buildBatchPreview();
+    const shown = keys.length ? keys : (active ? [active] : []);
+    const entries = [
+      ...this._batchRuns(shown.filter(k => !this._storyProblem(k))).map(payload => ({ payload })),
+      ...shown.filter(k => this._storyProblem(k)).map(k => ({ problem: this._storyProblem(k), payload: this._buildStoryPayload(k) }))
+    ];
+    const id = JSON.stringify(entries);
+    if (id === this._cmdId) return this._cmdPending;
+    this._cmdId = id;
+    const seq = ++this._cmdSeq;
+    this._cmdPending = this._fetchCommands(entries)
+      .catch(e => {
+        if (seq === this._cmdSeq) this._cmdId = null;   // se reintenta en la próxima consulta de estado
+        return `# No se pudo obtener el comando (${e instanceof TypeError ? 'inicia la app con: python3 server.py' : e.message})`;
+      })
+      .then(text => {
+        if (seq === this._cmdSeq) this._cmdPreview.textContent = text;
+        return text;
+      });
+    return this._cmdPending;
   }
 
   /* ── Internos: cola de ejecución ── */
@@ -1087,7 +1307,7 @@ export class QaRunner extends HTMLElement {
    */
   _queueCells() {
     const cells = [];
-    const meta = m => ({ label: m?.label || m?.storyKey || 'Historia', detail: m?.detail || '' });
+    const meta = m => ({ label: m?.label || 'Historia', detail: m?.detail || '' });
     if (this._finishing) {
       cells.push({ key: `run-${this._finishing.runId}`, kind: 'finished', pos: 'Terminada', pct: 100,
         ...meta(this._finishing.meta), command: this._finishing.command });
@@ -1116,8 +1336,8 @@ export class QaRunner extends HTMLElement {
     const queued = this._queue.length;
     this._queueBox.classList.toggle('hidden', !cells.length);
     this._queueState.textContent = this._queuePaused
-      ? '· En pausa: se detuvo la corrida anterior'
-      : (queued ? `· ${queued} pendiente${queued === 1 ? '' : 's'}` : '');
+      ? 'En pausa: se detuvo la corrida anterior'
+      : (queued ? `${queued} pendiente${queued === 1 ? '' : 's'}` : '');
     this._btnResume.classList.toggle('hidden', !this._queuePaused);
     this._btnResume.disabled = this.disabled;
     this._btnClearQueue.classList.toggle('hidden', !queued);
@@ -1149,7 +1369,7 @@ export class QaRunner extends HTMLElement {
         <div class="rn-qcell-top">
           <span class="rn-qcell-pos"></span>
           <span class="rn-qcell-pct"></span>
-          <qa-button class="rn-qcell-rm" size="xs" variant="ghost" title="Quitar de la cola">✕</qa-button>
+          <qa-button class="rn-qcell-rm" size="xs" variant="ghost" icon="cerrar" title="Quitar de la cola" aria-label="Quitar de la cola"></qa-button>
         </div>
         <div class="rn-qcell-label"></div>
         <div class="rn-qcell-detail"></div>
@@ -1215,7 +1435,7 @@ export class QaRunner extends HTMLElement {
 
   _runHeader(meta) {
     if (!meta?.label) return '';
-    return `▶ ${meta.label}${meta.detail ? ` · ${meta.detail}` : ''}\n`;
+    return `${meta.label}${meta.detail ? ` · ${meta.detail}` : ''}\n`;
   }
 
   /**
@@ -1246,8 +1466,8 @@ export class QaRunner extends HTMLElement {
     }
     if (this._consolePinned) this._scrollConsoleToBottom();
     this._statusTxt.textContent = meta?.label
-      ? `Ejecutando ${meta.label}...`
-      : 'Ejecutando pytest_history_oev.sh...';
+      ? `Ejecutando ${meta.label}…`
+      : 'Ejecutando pytest_history_oev.sh…';
     this._setPhase('running');
     this._emit('runner-start', { kind: 'run', command: run.command || '', meta });
   }
@@ -1274,8 +1494,10 @@ export class QaRunner extends HTMLElement {
     const hasRepo = Boolean(this._resolveRepo());
 
     // Sin nada en curso el lote arranca de inmediato; con algo en curso, espera en la cola
-    this._btnRun.textContent = running ? '➕ Añadir a la cola' : '▶ Ejecutar';
+    this._btnRun.textContent = running ? 'Añadir a la cola' : 'Ejecutar';
+    this._btnRun.icon = running ? 'mas' : 'ejecutar';
     this._btnRun.disabled = disabled || !this._serverAvailable || !hasRepo;
+    this._btnPasteCmd.disabled = disabled;
     this._btnRun.title = !hasRepo
       ? 'Conecta primero una ruta local del proyecto (con server.py)'
       : (running
@@ -1337,10 +1559,11 @@ export class QaRunner extends HTMLElement {
       let rc = -1;
       try { rc = JSON.parse(e.data).exitCode; } catch (_) {}
 
-      const ranKey = this._current?.runId === runId ? this._current.meta?.storyKey : '';
-      if (ranKey && ranKey !== this._context?.storyKey && this._stories.has(ranKey)) {
-        this._invalidateStory(ranKey);
-        this._describeIfNeeded(ranKey);
+      const ranKeys = (this._current?.runId === runId && this._current.meta?.storyKeys) || [];
+      for (const key of ranKeys) {
+        if (key === this._context?.storyKey || !this._stories.has(key)) continue;
+        this._invalidateStory(key);
+        this._describeIfNeeded(key);
       }
       this._finishCurrentCell(runId);
       this._setRunning(false);
@@ -1349,16 +1572,17 @@ export class QaRunner extends HTMLElement {
       const ok = rc === 0;
       this._setPhase(ok ? 'done' : 'error', rc);
       if (ok) {
-        this._appendConsole('\n[✔ Ejecución finalizada con éxito (exit 0)]');
-        this._statusTxt.textContent = 'Finalizado correctamente (exit 0)';
-        showToast('✔ Script finalizado correctamente', 'ok');
+        this._appendConsole('\n[Ejecución terminada sin errores (código 0)]');
+        this._statusTxt.textContent = 'Terminada sin errores (código 0)';
+        showToast('Ejecución terminada sin errores', 'ok');
       } else {
-        this._appendConsole(`\n[✖ Ejecución terminada con código ${rc}]`);
-        this._statusTxt.textContent = `Finalizado con código ${rc}`;
-        showToast(`El script terminó con código ${rc}`, rc === 130 ? 'warn' : 'err');
+        this._appendConsole(`\n[Ejecución terminada con código ${rc}]`);
+        this._statusTxt.textContent = `Terminada con código ${rc}`;
+        showToast(`La ejecución terminó con código ${rc}`, rc === 130 ? 'warn' : 'err');
       }
 
-      const autoRefresh = Boolean(this._autoRefresh.checked);
+      // Se decide en el panel de administración («Actualizar los datos al terminar una corrida»)
+      const autoRefresh = CFG.ACTUALIZAR_AL_TERMINAR !== false;
       this._emit('runner-done', { exitCode: rc, ok, autoRefresh });
       if (ok && autoRefresh) {
         this._emit('runner-success', { exitCode: rc });
@@ -1418,25 +1642,22 @@ export class QaRunner extends HTMLElement {
     const t = this.theme;
     this._styles.setTheme(t);
     for (const btn of this._panelButtons) btn.theme = t;
-    const termTheme = t === 'default' ? 'default' : 'dark';
-    for (const btn of this._termButtons) btn.theme = termTheme;
+    for (const btn of this._termButtons) btn.theme = t;
     this._queueList?.querySelectorAll('qa-button').forEach(b => { b.theme = t; });
-    if (this._serverBadge) this._serverBadge.theme = t;
     if (this._storyChecklist) this._storyChecklist.theme = t;
     if (this._testsChecklist) this._testsChecklist.theme = t;
     if (this._commitsChecklist) this._commitsChecklist.theme = t;
   }
 
   _bindEvents() {
-    for (const el of [this._execs, this._autoRefresh]) {
-      el.addEventListener('change', () => {
-        this._renderCommandPreview();
-        this._savePrefs();
-      });
-      el.addEventListener('input', () => { this._renderCommandPreview(); });
-    }
+    this._execs.addEventListener('change', () => {
+      this._renderCommandPreview();
+      this._savePrefs();
+    });
+    this._execs.addEventListener('input', () => { this._renderCommandPreview(); });
 
     this._btnCopyCmd.addEventListener('click', () => this.copyCommand());
+    this._btnPasteCmd.addEventListener('click', () => this.pasteCommand());
     this._btnRun.addEventListener('click', () => this.run());
     this._btnStop.addEventListener('click', () => this.stop());
     this._btnClear.addEventListener('click', () => this.clearConsole());

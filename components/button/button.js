@@ -2,6 +2,7 @@
 
 import {
   escapeHtml,
+  iconSvg,
   createStyleManager,
   getThemeAttr,
   setThemeAttr,
@@ -14,7 +15,7 @@ const ARIA_FORWARD_ATTRS = ['aria-label', 'aria-expanded', 'aria-pressed', 'aria
 
 export class QaButton extends HTMLElement {
   static get observedAttributes() {
-    return ['variant', 'size', 'type', 'theme', 'disabled', 'active', 'pill', 'full-width', ...ARIA_FORWARD_ATTRS];
+    return ['variant', 'size', 'type', 'theme', 'disabled', 'active', 'pill', 'full-width', 'icon', 'icon-end', ...ARIA_FORWARD_ATTRS];
   }
 
   constructor() {
@@ -26,9 +27,11 @@ export class QaButton extends HTMLElement {
     btn.type = 'button';
     btn.className = 'qa-btn';
     btn.setAttribute('part', 'button');
-    btn.innerHTML = '<slot></slot>';
+    btn.innerHTML = '<span class="qa-btn-ic" hidden></span><slot></slot><span class="qa-btn-ic" hidden></span>';
     root.append(btn);
     this._btn = btn;
+    [this._icStart, this._icEnd] = btn.querySelectorAll('.qa-btn-ic');
+    btn.querySelector('slot').addEventListener('slotchange', () => this._syncSolo());
 
     this.addEventListener('click', e => {
       if (this.disabled) {
@@ -57,6 +60,8 @@ export class QaButton extends HTMLElement {
     if (oldVal === newVal) return;
     if (name === 'theme') return void this._styles.setTheme(newVal);
     if (name === 'disabled') return void (this._btn.disabled = this.hasAttribute('disabled'));
+    if (name === 'icon') return void this._setIcon(this._icStart, newVal);
+    if (name === 'icon-end') return void this._setIcon(this._icEnd, newVal);
     if (name === 'type') return void (this._btn.type = this.type);
     if (ARIA_FORWARD_ATTRS.includes(name)) {
       if (newVal == null) this._btn.removeAttribute(name);
@@ -74,6 +79,13 @@ export class QaButton extends HTMLElement {
   set size(val) {
     if (val && val !== 'md') this.setAttribute('size', val);
     else this.removeAttribute('size');
+  }
+
+  /** Icono (de `ICONS` en ../common.js) delante del texto; sin texto, el botón queda cuadrado. */
+  get icon() { return this.getAttribute('icon') || ''; }
+  set icon(name) {
+    if (name) this.setAttribute('icon', name);
+    else this.removeAttribute('icon');
   }
 
   get type() {
@@ -103,6 +115,17 @@ export class QaButton extends HTMLElement {
   focus(options) { this._btn.focus(options); }
   blur() { this._btn.blur(); }
   setVisible(visible) { setElementVisible(this, visible); }
+
+  _setIcon(el, name) {
+    el.innerHTML = iconSvg(name);
+    el.hidden = !el.firstChild;
+    this._syncSolo();
+  }
+
+  /** Con icono y sin texto, el botón queda cuadrado. */
+  _syncSolo() {
+    this._btn.classList.toggle('solo', Boolean(this.icon) && !this.textContent.trim());
+  }
 }
 
 if (!customElements.get(TAG_NAME)) {
@@ -111,6 +134,8 @@ if (!customElements.get(TAG_NAME)) {
 
 export function renderButton({
   label = '',
+  icon = '',
+  iconEnd = '',
   variant = 'default',
   size = 'md',
   type = 'button',
@@ -134,6 +159,8 @@ export function renderButton({
   if (theme && theme !== 'default') attrs.push(`theme="${escapeHtml(theme)}"`);
   if (variant && variant !== 'default') attrs.push(`variant="${escapeHtml(variant)}"`);
   if (size && size !== 'md') attrs.push(`size="${escapeHtml(size)}"`);
+  if (icon) attrs.push(`icon="${escapeHtml(icon)}"`);
+  if (iconEnd) attrs.push(`icon-end="${escapeHtml(iconEnd)}"`);
   if (type && type !== 'button') attrs.push(`type="${escapeHtml(type)}"`);
   if (title) attrs.push(`title="${escapeHtml(title)}"`);
   if (disabled) attrs.push('disabled');

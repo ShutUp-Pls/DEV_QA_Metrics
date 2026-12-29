@@ -12,13 +12,13 @@
 :host([full-width]) { display: flex; width: 100%; }
 
 :host([theme]:not([theme="default"])) {
-  --_sw-radius: 0.45rem; --_sw-fw: 600;
+  --_sw-radius: 6px; --_sw-fw: 400;
   --_sw-tr: background-color .14s, color .14s, box-shadow .14s;
 }
 :host([theme="light"]) {
   --_sw-bg: var(--n-200, #e5e7eb); --_sw-border: var(--n-300, #d1d5db); --_sw-color: var(--sec, #4b5563);
-  --_sw-hover-bg: rgba(255, 255, 255, .65); --_sw-hover-color: var(--txt, #1f2937);
-  --_sw-active-bg: #fff; --_sw-active-color: var(--pri-d, #1d4ed8); --_sw-active-shadow: 0 1px 2px rgba(15, 23, 42, .12);
+  --_sw-hover-bg: color-mix(in srgb, var(--card, #fff) 65%, transparent); --_sw-hover-color: var(--txt, #1f2937);
+  --_sw-active-bg: var(--card, #fff); --_sw-active-color: var(--txt, #1f2937); --_sw-active-shadow: 0 0 0 1px var(--n-300, #d1d5db);
   --_sw-focus: var(--pri, #2563eb);
 }
 :host([theme="dark"]) {
@@ -31,7 +31,7 @@
 * { box-sizing: border-box; }
 
 .seg {
-  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+  display: inline-flex; align-items: center; gap: 0; padding: 1px;
   border: 1px solid var(--sw-border, var(--_sw-border));
   border-radius: var(--sw-radius, var(--_sw-radius));
   background: var(--sw-bg, var(--_sw-bg));
@@ -43,12 +43,12 @@
 .seg-btn {
   border: 0; border-radius: calc(var(--sw-radius, var(--_sw-radius)) - 2px);
   background: transparent; color: var(--sw-color, var(--_sw-color));
-  font-family: inherit; font-size: 0.8rem; font-weight: var(--_sw-fw); line-height: 1.2;
-  padding: 0.3rem 0.65rem; cursor: pointer; white-space: nowrap; transition: var(--_sw-tr);
+  font-family: inherit; font-size: 12.5px; font-weight: var(--_sw-fw); line-height: 1.2;
+  padding: 0 9px; min-height: 24px; cursor: pointer; white-space: nowrap; transition: var(--_sw-tr);
 }
 :host([full-width]) .seg-btn { flex: 1 1 0; text-align: center; }
-:host([size="sm"]) .seg-btn { padding: 0.2rem 0.5rem; font-size: 0.74rem; }
+:host([size="sm"]) .seg-btn { padding: 0 7px; min-height: 20px; font-size: 12px; }
 .seg-btn:hover:not(.active):not(:disabled) { background: var(--sw-hover-bg, var(--_sw-hover-bg)); color: var(--sw-hover-color, var(--_sw-hover-color)); }
-.seg-btn.active { background: var(--sw-active-bg, var(--_sw-active-bg)); color: var(--sw-active-color, var(--_sw-active-color)); box-shadow: var(--sw-active-shadow, var(--_sw-active-shadow)); font-weight: 700; }
+.seg-btn.active { background: var(--sw-active-bg, var(--_sw-active-bg)); color: var(--sw-active-color, var(--_sw-active-color)); box-shadow: var(--sw-active-shadow, var(--_sw-active-shadow)); font-weight: 600; }
 :host([theme]:not([theme="default"])) .seg-btn:focus-visible { outline: 2px solid var(--_sw-focus, #2563eb); outline-offset: 1px; }
-.seg-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.seg-btn:disabled { opacity: 0.45; cursor: default; }

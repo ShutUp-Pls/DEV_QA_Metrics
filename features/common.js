@@ -1,7 +1,7 @@
 // features/common.js — NEXO COMÚN de features/.
 // Conserva intactas las secciones 2 (rutas), 3 (ServerHandles), 4 (permisos) y 5 (config.json).
 
-import { scoreColor } from '../components/index.js';
+import { fmt, scoreColor } from '../components/index.js';
 
 /* ══════════════════════════════════════════════════════════════════════
  * 2 · Utilidades y constantes genéricas de rutas
@@ -147,14 +147,19 @@ export async function ensurePermission(handle, ask = false) {
 }
 
 /* ══════════════════════════════════════════════════════════════════════
- * 5 · Configuración del proyecto (config.json): defaults, lectura y escritura
+ * 5 · Configuración (config.json + config.local.json): defaults, lectura y escritura.
+ *     server.py los une al leer y, al guardar, deja en config.local.json (fuera de git) lo propio del equipo.
  * ══════════════════════════════════════════════════════════════════════ */
 
 export const FALLBACK_CFG = {
   SHORT: {},
+  // Unidad y significado físico por métrica: { unidad, mide }. Sin definir, la unidad sale del nombre de la columna
+  UNIDADES: {},
   DUP_OK: 2,
   DUP_RISK: 10,
   REF_MODE: 'mediana',
+  // Al terminar una corrida sin errores en la consola pytest se vuelven a leer los datos del proyecto
+  ACTUALIZAR_AL_TERMINAR: true,
   PISO: {},
   // Piso de la tolerancia de ruido por métrica (la estimada desde la serie nunca baja de aquí)
   TOLERANCIA_MIN: {},
@@ -256,6 +261,7 @@ export function setCFG(cfg = {}) {
     ...restCfg,
     REF_MODE: restCfg.REF_MODE === 'promedio' ? 'promedio' : FALLBACK_CFG.REF_MODE,
     SHORT: { ...FALLBACK_CFG.SHORT, ...(restCfg.SHORT || {}) },
+    UNIDADES: { ...FALLBACK_CFG.UNIDADES, ...(restCfg.UNIDADES || {}) },
     PISO: { ...FALLBACK_CFG.PISO, ...(restCfg.PISO || {}) },
     TOLERANCIA_MIN: { ...FALLBACK_CFG.TOLERANCIA_MIN, ...(restCfg.TOLERANCIA_MIN || {}) },
     ESCALA_SALUD: restCfg.ESCALA_SALUD === 'historica' ? 'historica' : FALLBACK_CFG.ESCALA_SALUD,
@@ -271,13 +277,15 @@ export function setCFG(cfg = {}) {
 
 let lastConfigSnapshot = null;
 
-/** Lee config.json desde la raíz del proyecto sin depender de src/. */
+/** Lee la configuración ya unida (config.json + config.local.json) vía server.py. */
 export async function readConfigJson() {
-  const url = new URL('../config.json', import.meta.url).href;
+  const url = '/api/config';
   try {
     const resp = await fetch(url, { cache: 'no-store' });
-    if (!resp.ok) throw new Error(`HTTP ${resp.status} al cargar ${url}`);
-    const data = await resp.json();
+    if (resp.status === 404) throw new Error('server.py es de una versión anterior: reinícialo');
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok || !body.config) throw new Error(body.error || `HTTP ${resp.status} al leer la configuración`);
+    const data = body.config;
     lastConfigSnapshot = structuredClone(data);
     return { ok: true, data, url };
   } catch (e) {
@@ -289,18 +297,18 @@ export async function readConfigJson() {
   }
 }
 
-/** Carga config.json e hidrata `CFG` en memoria. */
+/** Carga la configuración e hidrata `CFG` en memoria. */
 export async function loadConfig() {
   const res = await readConfigJson();
   if (res.ok && res.data) {
     setCFG(res.data);
     return { ok: true, url: res.url, data: CFG };
   }
-  console.warn('[config] No se pudo cargar config.json, usando valores por defecto:', res.error);
+  console.warn('[config] No se pudo cargar la configuración, usando valores por defecto:', res.error);
   return { ok: false, error: res.error, data: CFG };
 }
 
-/** Escribe un objeto completo en config.json vía server.py. */
+/** Guarda la configuración completa vía server.py, que la reparte entre los dos archivos. */
 export async function writeConfigJson(cfgData) {
   const jsonText = JSON.stringify(cfgData, null, 2) + '\n';
   try {
@@ -311,22 +319,26 @@ export async function writeConfigJson(cfgData) {
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || !data.ok) {
-      return { ok: false, mode: 'error', error: data.error || `HTTP ${resp.status} al guardar config.json` };
+      return { ok: false, mode: 'error', error: data.error || `HTTP ${resp.status} al guardar la configuración` };
     }
     lastConfigSnapshot = structuredClone(cfgData);
     return { ok: true, mode: 'direct' };
   } catch (e) {
-    return { ok: false, mode: 'error', error: e?.message || 'No se pudo conectar con server.py para guardar config.json.' };
+    return { ok: false, mode: 'error', error: e?.message || 'No se pudo conectar con server.py para guardar la configuración.' };
   }
 }
 
 /**
- * Lee el config.json actual, aplica una transformación parcial sin perder el resto
- * de las secciones, persiste el resultado y sincroniza `CFG`.
+ * Lee la configuración actual, aplica una transformación parcial sin perder el resto
+ * de las secciones, persiste el resultado y sincroniza `CFG`. Si no se puede leer, no
+ * guarda nada: escribir sobre los valores por defecto borraría las demás secciones.
  */
 export async function updateConfigJson(updater) {
   const readRes = await readConfigJson();
-  const base = readRes.data || structuredClone(CFG);
+  if (!readRes.ok) {
+    return { ok: false, mode: 'error', error: `No se pudo leer la configuración: ${readRes.error?.message || readRes.error}`, config: CFG };
+  }
+  const base = readRes.data;
   const next = typeof updater === 'function' ? updater(structuredClone(base)) : { ...base, ...updater };
   const writeRes = await writeConfigJson(next);
   if (writeRes.ok) setCFG(next);
@@ -342,6 +354,22 @@ export const ABSOLUTE = new Set([DUP]);
 
 export const label = c => CFG.SHORT[c] || c.replace(/_/g, ' ');
 export const piso = c => CFG.PISO[c] || 0;
+
+/** Unidad de los valores de una métrica ('' si no se conoce): la de UNIDADES o, si falta, la que dice su nombre. */
+export const unidad = c => CFG.UNIDADES[c]?.unidad
+  ?? (/_mb$/i.test(c) ? 'MB' : /_ms$/i.test(c) ? 'ms' : /^(?:duracion|tiempo)_|_s$/i.test(c) ? 's' : /^consultas_/i.test(c) ? 'consultas' : '');
+
+/** Qué mide una métrica, en una frase ('' si UNIDADES no lo dice). */
+export const mide = c => CFG.UNIDADES[c]?.mide || '';
+
+/** Nombre corto con su unidad: "Ejecución (s)", "Duplicadas (abs., consultas)". */
+export const labelU = c => {
+  const [l, u] = [label(c), unidad(c)];
+  return !u ? l : l.endsWith(')') ? `${l.slice(0, -1)}, ${u})` : `${l} (${u})`;
+};
+
+/** Valor de una métrica con su unidad: "0.0123 s". */
+export const fmtU = (v, c) => (v == null || !Number.isFinite(v) || !unidad(c) ? fmt(v) : `${fmt(v)} ${unidad(c)}`);
 export const isSkip = r => String(r?.resultado_final || '').trim().toUpperCase() === 'SKIPPED';
 export const isPass = r => String(r?.resultado_final || '').trim().toUpperCase() === 'PASSED';
 export const isFail = r => !isSkip(r) && !isPass(r);

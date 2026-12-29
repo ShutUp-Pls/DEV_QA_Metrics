@@ -1,7 +1,7 @@
 {
   "script": "features/runner/pytest_history_oev.sh",
   "rama": "main",
-  "ejecuciones": 7,
+  "ejecuciones": 5,
   "fuente": "worktree",
   "venv": "",
   "timeout": 0

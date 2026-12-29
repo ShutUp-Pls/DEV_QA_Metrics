@@ -3,7 +3,7 @@
 // CAPA: aplicación (src/). Prepara los descriptores de datos del dominio y
 // consume components/index.js y features/index.js.
 //
-//   src/views.js ──► src/{domain,workspace}.js, components/index.js, features/index.js
+//   src/views.js ──► src/{domain,workspace,medicion}.js, components/index.js, features/index.js
 
 import {
   state, mdInfoDe, descDe, parseMd, upsertNotaEnMd, upsertDocCampoEnMd, normalizeDocDisplay,
@@ -25,6 +25,7 @@ import {
   collectTestsCode,
   openObservationEditor
 } from './workspace.js';
+import { dibujarMedicion } from './medicion.js';
 import {
   $, escapeHtml, fmt, rgb, renderButton, showToast, copiarAlPortapapeles,
   createTabs, createLineChart, createBarChart, createEditableLineChart,
@@ -33,8 +34,8 @@ import {
   createModal
 } from '../components/index.js';
 import {
-  CFG, label, metricaOculta, prioridadQaInfo, isProjectRouteConnected, syncActiveProjectStory,
-  colorTest, colorMetrica, locatePythonTest, verifyTestStepsInPython,
+  CFG, ABSOLUTE, label, labelU, unidad, mide, fmtU, metricaOculta, prioridadQaInfo, isProjectRouteConnected, syncActiveProjectStory,
+  colorSalud, colorTest, colorMetrica, locatePythonTest, verifyTestStepsInPython,
   getProjectCsvFiles, getProjectMdFiles, getProjectPyFiles, getProjectPairs
 } from '../features/index.js';
 
@@ -60,7 +61,7 @@ function syncStorySelectorOption() {
   const sel = $('testSelector');
   if (!sel || !state.report.data) return;
   const acCount = listarCriteriosAceptacion(state.report.data, state.md.raw).length;
-  sel.updateOption('story', { label: `📋 Historia de Usuario y Criterios (${acCount})` });
+  sel.updateOption('story', { label: `Historia de usuario y criterios (${acCount})` });
 }
 
 function buildTestSelectorOptions(R = state.report.data) {
@@ -68,14 +69,14 @@ function buildTestSelectorOptions(R = state.report.data) {
   const hasPair = Boolean(state.pairs.activeKey && isProjectRouteConnected());
   const acCount = listarCriteriosAceptacion(R, state.md.raw).length;
   const allLabel = R.tests.length
-    ? `📋 Todos los tests (Resumen · ${R.tests.length})`
-    : '📋 Todos los tests (0)';
+    ? `Resumen de todos los tests (${R.tests.length})`
+    : 'Resumen de todos los tests (0)';
   return [
     { value: 'all', label: allLabel, deletable: false, score: globalOptionScore(R) },
     {
       value: 'story',
-      label: `📋 Historia de Usuario y Criterios (${acCount})`,
-      title: 'Definición de la Historia de Usuario y gestión de Criterios de Aceptación',
+      label: `Historia de usuario y criterios (${acCount})`,
+      title: 'Definición de la historia de usuario y sus criterios de aceptación',
       deletable: false
     },
     ...R.tests.map((t, i) => ({
@@ -108,8 +109,10 @@ function globalOptionScore(R) {
 
 export function showTab(n) {
   state.ui.tab = n;
-  $('tabResumen').classList.toggle('hidden', n !== 'resumen');
-  $('tabDetalle').classList.toggle('hidden', n !== 'detalle');
+  // «Resumen» es la primera pestaña; al volver al detalle se retoma la última que estaba abierta
+  if (n === 'resumen') detailTabsCtrl?.setValue('resumen', { silent: true });
+  else if (detailTabsCtrl?.value === 'resumen') detailTabsCtrl.setValue(ultimaPestanaDetalle, { silent: true });
+  syncDetailTabsAvailability();
   const sel = $('testSelector');
   if (sel && state.report.data) {
     sel.setValue(getTestSelectorValue(), { silent: true });
@@ -138,7 +141,9 @@ export function heatmapTableSpec(R = state.report.data) {
     title: sec.title,
     columns: sec.cols.map(c => ({
       key: c,
-      label: label(c),
+      // Las evolutivas muestran su salud; las absolutas, su valor
+      label: ABSOLUTE.has(c) ? labelU(c) : label(c),
+      title: `${mide(c)}${ABSOLUTE.has(c) ? '' : ` Se mide en ${unidad(c) || 'su propia unidad'}; aquí se ve su salud, en puntos de 0 a 100.`}`.trim(),
       allInactive: R.tests.length > 0 && R.tests.every(t => metricaOculta(t, t.metrics[c]))
     }))
   }));
@@ -205,7 +210,7 @@ export function heatmapTableSpec(R = state.report.data) {
   return {
     fixedColumns: [
       { key: 'test', label: 'Test' },
-      { key: 'score', label: 'Salud' }
+      { key: 'score', label: 'Salud (0-100)', title: 'Puntos de 0 a 100: media de la salud de sus métricas evolutivas' }
     ],
     columnGroups,
     rows,
@@ -222,49 +227,48 @@ export function heatmapTableSpec(R = state.report.data) {
 const trazaPasos = { seq: 0, sig: '', map: new Map() };
 
 const BOTON_CODIGO = {
-  ok: { variant: 'primary', title: 'Todos los pasos están implementados en el código (✓)' },
-  warn: { variant: 'warning', title: 'Hay pasos con su comentario pero sin código debajo (?)' },
-  fail: { variant: 'danger', title: 'Hay pasos documentados que no están en el código (✕)' },
-  '': { variant: 'default', title: 'Sin trazabilidad: falta el caso en el .md, el código o los pasos' }
+  ok: { variant: 'link', title: 'todos los pasos están implementados en el código (✓)' },
+  warn: { variant: 'warning', title: 'hay pasos con su comentario pero sin código debajo (?)' },
+  fail: { variant: 'danger', title: 'hay pasos documentados que no están en el código (✕)' },
+  '': { variant: 'ghost', title: 'sin trazabilidad: falta el caso en el .md, el código o los pasos' }
 };
 
-/** Botón `</>` que abre el test; su color resume la trazabilidad: rojo (✕) > amarillo (?) > azul (todo ✓) > gris. */
+/** Botón de código que abre el test; su color resume la trazabilidad: rojo (✕) > ámbar (?) > acento (todo ✓) > neutro. */
 function botonCodigoDe(t, idx) {
   const info = BOTON_CODIGO[trazaPasos.map.get(t.name) || ''];
   return {
-    label: '</>',
+    icon: 'codigo',
     size: 'xs',
     variant: info.variant,
-    title: `Abrir en Análisis detallado · ${info.title}`,
+    title: `Abrir el test: ${info.title}`,
     dataset: { action: 'open-test', idx }
   };
 }
 
 /** Color de la insignia de observación QA cuando solo tiene prioridad o solo comentario. */
-const OBS_INCOMPLETA = { bg: 'rgb(233, 213, 255)', color: '#6b21a8' };
+const OBS_INCOMPLETA = { bg: 'rgb(200, 170, 245)' };
 
 /** Insignia de la observación QA: color de su prioridad, "Incompleta" si le falta prioridad o comentario, gris si no hay. */
 function insigniaObservacionDe(t, idx) {
   const o = observacionesQaDe(t)[0] || null;
-  const base = { action: 'open-obs', dataset: { idx }, bordered: true };
+  const base = { action: 'open-obs', dataset: { idx }, icon: 'nota' };
   if (!o) {
-    return { ...base, text: '🗒 —', tone: 'neutral', title: 'Sin observación QA · clic para escribirla' };
+    return { ...base, text: '–', className: 'is-vacia', tone: 'neutral', title: 'Sin observación QA. Clic para escribirla' };
   }
   if (!o.priority || !o.comment) {
     return {
       ...base,
-      text: '🗒 Incompleta',
+      text: 'Incompleta',
       ...OBS_INCOMPLETA,
-      title: `${o.priority ? `Prioridad ${o.priority} sin comentario` : `Comentario sin prioridad: ${o.comment}`} · clic para editarla`
+      title: `${o.priority ? `Prioridad ${o.priority} sin comentario` : `Comentario sin prioridad: ${o.comment}`}. Clic para editarla`
     };
   }
   const info = prioridadQaInfo(o.priority);
   return {
     ...base,
-    text: `🗒 ${info.value}`,
+    text: info.value,
     bg: rgb(info.color),
-    color: '#111827',
-    title: `${info.value}: ${o.comment} · clic para editarla`
+    title: `${info.value}: ${o.comment}. Clic para editarla`
   };
 }
 
@@ -279,7 +283,7 @@ function insigniasEtiquetasDe(t, idx) {
       bordered: true,
       action: 'open-obs',
       dataset: { idx },
-      title: `${g.estado === 'off' ? 'Negada: la herramienta no la verifica ni la aplica' : (g.motivo || 'Etiqueta del sistema')} · clic para editar`
+      title: `${g.estado === 'off' ? 'Negada: la herramienta no la verifica ni la aplica' : (g.motivo || 'Etiqueta del sistema')}. Clic para editar`
     }));
   // Ajustes de salud por métrica: "Mem. peak +50%" (sum) o "Mem. peak −50%" (res)
   const ajustes = ajustesSaludDe(t).map(a => {
@@ -295,7 +299,7 @@ function insigniasEtiquetasDe(t, idx) {
       title: `${a.id}: ${sinMetrica ? 'no coincide con ninguna métrica del informe; no tiene efecto'
         : a.estado === 'off' ? 'negada, no se aplica'
         : a.modo === 'res' ? `baja la salud de la métrica un ${a.pct} % de lo que tiene`
-        : `sube la salud de la métrica un ${a.pct} % de lo que le falta para 100`} · clic para editar`
+        : `sube la salud de la métrica un ${a.pct} % de lo que le falta para 100`}. Clic para editar`
     };
   });
   return [...fijas, ...ajustes];
@@ -339,7 +343,7 @@ async function actualizarTrazaPasos(R) {
 export function abrirObservacionDeTest(idx) {
   if (!state.report.data?.tests[idx]) return;
   state.ui.testIdx = idx;
-  detailTabsCtrl?.setValue('workspace', { silent: true });
+  ponerPestanaDetalle('workspace');
   showTab('detalle');
   if (!openObservationEditor()) {
     showToast('El test no tiene caso en el .md: no se puede editar su observación QA.', 'warn');
@@ -379,15 +383,26 @@ const isPendingStoryText = v => !String(v || '').trim() || /^pendiente de defini
 
 const chartEditCols = new Set();
 let detailTabsCtrl = null;
+let ultimaPestanaDetalle = 'workspace';
 let metricsTableCtrl = null;
 let metricsTableCollapseState = { sections: {}, inactive: {} };
 
-/** Inicializa el contenedor de pestañas de Análisis detallado (Workspace / Gráficos / Global). */
+/** Abre sin avisos una pestaña del detalle y la recuerda para cuando se vuelva desde el resumen. */
+function ponerPestanaDetalle(id) {
+  ultimaPestanaDetalle = id;
+  detailTabsCtrl?.setValue(id, { silent: true });
+}
+
+/** Inicializa las pestañas del análisis: Resumen (todos los tests) y las tres del test abierto. */
 export function initDetailTabs() {
   detailTabsCtrl = createTabs('detailTabs', {
     theme: 'light',
     onChange: ({ value, prev }) => {
       if (prev === 'workspace') flushWorkspaceMdSync();
+      if (value === 'resumen') return void seleccionarTest('all');
+      ultimaPestanaDetalle = value;
+      // Desde el resumen se abre el último test visto; showTab ya dibuja la pestaña elegida
+      if (state.ui.tab === 'resumen') return void showTab('detalle');
       if (value === 'graficos') {
         renderTestMetricsTable();
         requestAnimationFrame(() => {
@@ -397,6 +412,8 @@ export function initDetailTabs() {
         requestAnimationFrame(() => {
           try { drawGlobalCharts(); } catch (e) { console.error('[charts:global]', e); }
         });
+      } else if (value === 'medicion') {
+        dibujarMedicion();
       }
     }
   });
@@ -404,26 +421,32 @@ export function initDetailTabs() {
   return detailTabsCtrl;
 }
 
+/** ¿Está abierta la pestaña «Medido hasta»? Compara historias, así que cambiar de historia no sale de ella. */
+export const enMedicion = () => detailTabsCtrl?.value === 'medicion';
+
 /** Sincroniza las pestañas habilitadas en `detailTabs` según haya test individual y datos globales. */
 export function syncDetailTabsAvailability() {
   if (!detailTabsCtrl) return;
   const R = state.report.data;
   const hasTest = Boolean(R && state.ui.testIdx >= 0 && R.tests[state.ui.testIdx]);
   const hasGlobal = Boolean(R && R.tests.length > 0 && R.commits.length > 0);
-  detailTabsCtrl.setTabDisabled('graficos', !hasTest, { fallback: true, silent: true });
-  detailTabsCtrl.setTabDisabled('global', !hasGlobal, { fallback: true, silent: true });
+  detailTabsCtrl.setTabDisabled('graficos', !hasTest, { fallback: false });
+  detailTabsCtrl.setTabDisabled('global', !hasGlobal, { fallback: false });
+  const actual = detailTabsCtrl.value;
+  if ((actual === 'graficos' && !hasTest) || (actual === 'global' && !hasGlobal)) ponerPestanaDetalle('workspace');
 }
 
-onTabShow('detalle', () => (state.report.data ? renderDetalleTab() : undefined));
+onTabShow('detalle', () => {
+  if (enMedicion()) dibujarMedicion();
+  return state.report.data ? renderDetalleTab() : undefined;
+});
 
 /** Cierra los editores abiertos del panel (ficha + gráficos) y reinicia plegado del test. */
 export function resetDetalleUiState({ resetTab = false } = {}) {
   chartEditCols.clear();
   metricsTableCollapseState = { sections: {}, inactive: {} };
   getWorkspaceCtrl()?.closeSheetEditors({ rerender: false });
-  if (resetTab) {
-    detailTabsCtrl?.setValue('workspace', { silent: true });
-  }
+  if (resetTab && !enMedicion()) ponerPestanaDetalle('workspace');
 }
 
 function cerrarEditores() {
@@ -490,6 +513,7 @@ export async function seleccionarTest(rawValue = undefined, { preserveUi = false
   }
   if (raw === 'story') {
     state.ui.testIdx = -1;
+    if (enMedicion()) dibujarMedicion();
     if (state.ui.tab !== 'detalle') {
       if (!preserveUi) cerrarEditores();
       showTab('detalle');
@@ -508,6 +532,7 @@ export async function seleccionarTest(rawValue = undefined, { preserveUi = false
   const val = +raw;
   if (isNaN(val) || !state.report.data?.tests[val]) return;
   state.ui.testIdx = val;
+  if (enMedicion()) dibujarMedicion();
 
   if (state.ui.tab !== 'detalle') {
     if (!preserveUi) cerrarEditores();
@@ -635,7 +660,7 @@ export function metricsTableSpec(t, R = state.report.data) {
       const bg = rgb(colorMetrica(t, m));
       const okLim = m.ok ?? CFG.DUP_OK;
       const riskLim = m.risk ?? CFG.DUP_RISK;
-      const customMark = m.isCustom ? ' ✎' : '';
+      const customMark = m.isCustom ? ' (manual)' : '';
       const rng = m.abs
         ? `${fmt(okLim)}–${fmt(riskLim)}${customMark}`
         : (m.target !== null && limiteCeroVista(m) !== null
@@ -643,9 +668,9 @@ export function metricsTableSpec(t, R = state.report.data) {
             : '-');
       const reasonNote = m.customReason ? ` | Motivo: ${m.customReason}` : '';
       const rngTitle = m.abs
-        ? `100 pts con ≤${fmt(okLim)} · 0 pts con ≥${fmt(riskLim)} (lineal entre ambos)${m.isCustom ? ' (Manual)' : ''}${reasonNote}`
+        ? `100 pts con ≤${fmt(okLim)} · 0 pts con ≥${fmtU(riskLim, c)} (lineal entre ambos)${m.isCustom ? ' (Manual)' : ''}${reasonNote}`
         : (m.target !== null
-            ? `Objetivo 100 pts (${m.targetKind === 'manual' ? 'Manual' : m.targetKind === 'min_especial' ? 'Mín. especial' : (m.refMode === 'promedio' ? 'Promedio' : 'Mediana')}): ${fmt(m.target)} | Límite 0 pts${m.custom?.max != null ? ' (manual)' : ''}: ${fmt(limiteCeroVista(m))} | Máx. (OK): ${fmt(m.hMax)} | Mín. (OK): ${fmt(m.hMin)} | Mediana: ${fmt(m.passMed)} | Promedio: ${fmt(m.passAvg)}${reasonNote}`
+            ? `Objetivo 100 pts (${m.targetKind === 'manual' ? 'Manual' : m.targetKind === 'min_especial' ? 'Mín. especial' : (m.refMode === 'promedio' ? 'Promedio' : 'Mediana')}): ${fmtU(m.target, c)} | Límite 0 pts${m.custom?.max != null ? ' (manual)' : ''}: ${fmtU(limiteCeroVista(m), c)} | Máx. (OK): ${fmtU(m.hMax, c)} | Mín. (OK): ${fmtU(m.hMin, c)} | Mediana: ${fmtU(m.passMed, c)} | Promedio: ${fmtU(m.passAvg, c)}${reasonNote}`
             : 'Sin commits exitosos');
       const marcas = hideBySkip ? '' : `${m.ajustesSalud?.length ? ' ±' : ''}${!m.abs && m.escalon ? ' ⤴' : ''}`;
       const scoreTxt = hideBySkip ? (m.ignored ? 'No aplica' : 'Omitido') : `${m.score}${marcas}`;
@@ -658,7 +683,7 @@ export function metricsTableSpec(t, R = state.report.data) {
               ? `Ajuste de salud (${m.ajustesSalud.map(a => a.id).join(', ')}): ${m.scoreSinAjuste} → ${m.score}. El motivo está en las Notas del caso.`
               : '',
             !m.abs && m.escalon
-              ? `Escalón persistente desde ${commitCorto(R, t, m.escalon.i)}: ${fmt(m.escalon.desde)} → ${fmt(m.escalon.hasta)} (+${fmt(m.escalon.delta)}), aunque la salud no lo muestre.${escalonComunTxt(m.escalon)}`
+              ? `Escalón persistente desde ${commitCorto(R, t, m.escalon.i)}: ${fmtU(m.escalon.desde, c)} → ${fmtU(m.escalon.hasta, c)} (+${fmtU(m.escalon.delta, c)}), aunque la salud no lo muestre.${escalonComunTxt(m.escalon)}`
               : ''
           ].filter(Boolean).join(' ');
 
@@ -666,7 +691,7 @@ export function metricsTableSpec(t, R = state.report.data) {
         id: c,
         inactive: hideBySkip,
         cells: [
-          { text: label(c), bold: true },
+          { text: labelU(c), bold: true, title: mide(c) },
           { text: hideBySkip ? '—' : fmt(m.v) },
           { text: rng, title: rngTitle },
           { text: scoreTxt, bold: true, bg, title: scoreTitle }
@@ -678,14 +703,14 @@ export function metricsTableSpec(t, R = state.report.data) {
   return {
     density: 'compact',
     columns: [
-      { key: 'metric', label: 'Métrica' },
-      { key: 'last', label: 'Último' },
+      { key: 'metric', label: 'Métrica (unidad)' },
+      { key: 'last', label: 'Último', title: 'Valor en el último commit, en la unidad de la métrica' },
       {
         key: 'range',
         label: 'Obj.–Lím. 0',
-        title: 'Objetivo 100 pts – Límite de 0 pts (★ = mínimo especial)'
+        title: 'Objetivo 100 pts – Límite de 0 pts, en la unidad de la métrica (★ = mínimo especial)'
       },
-      { key: 'score', label: 'Score', title: 'Salud de la métrica (0-100). ± = ajuste de salud por etiqueta; ⤴ = escalón persistente' }
+      { key: 'score', label: 'Score (0-100)', title: 'Salud de la métrica, en puntos de 0 a 100. ± = ajuste de salud por etiqueta; ⤴ = escalón persistente' }
     ],
     sections,
     labels: {
@@ -763,15 +788,15 @@ export function renderTestMetricsTable() {
     }
     if (t.unexecuted) {
       notices.push(
-        `<div class="metrics-notice pass"><b>🆕 Test sin ejecuciones en el CSV:</b> todavía no tiene métricas registradas. Ejecútalo desde la Consola pytest para registrar sus resultados.</div>`
+        `<div class="metrics-notice pass"><b>Test sin ejecuciones en el CSV:</b> todavía no tiene métricas registradas. Ejecútalo desde la Consola pytest para registrar sus resultados.</div>`
       );
     } else if (t.absent) {
       notices.push(
-        `<div class="metrics-notice skip"><b>⚠ Ausente en el último commit:</b> este test no figura en el último commit del CSV; las métricas corresponden a su última ejecución registrada.</div>`
+        `<div class="metrics-notice skip"><b>Ausente en el último commit:</b> este test no figura en el último commit del CSV; las métricas corresponden a su última ejecución registrada.</div>`
       );
     }
     for (const a of t.avisos || []) {
-      notices.push(`<div class="metrics-notice skip"><b>⚠</b> ${escapeHtml(a.texto)}</div>`);
+      notices.push(`<div class="metrics-notice skip">${escapeHtml(a.texto)}</div>`);
     }
     noticesEl.innerHTML = notices.join('');
   }
@@ -808,7 +833,7 @@ export function renderCodeReportPanel({
     ws.setRightPaneMode('md');
     ws.setObservationState({ visible: false });
     ws.setHeader({
-      title: '📋 Historia de Usuario:',
+      title: 'Historia de usuario',
       subtitle: cleanTitle,
       emptySubtitle: 'Sin historia cargada',
       tertiary
@@ -845,7 +870,7 @@ export function renderCodeReportPanel({
           meta: linkedTest ? linkedTest.name : (linkedDoc?.firmaImpl || ''),
           value: sub.titulo || '',
           emptyText: 'Sin descripción.',
-          placeholder: 'Descripción del caso...',
+          placeholder: 'Descripción del caso',
           deletable: true,
           deleteTitle: (linkedTest || linkedDoc)
             ? `Eliminar [${sub.token}] junto con su caso de prueba asociado (${linkedTest?.name || sub.labelId})`
@@ -854,26 +879,26 @@ export function renderCodeReportPanel({
       });
       return {
         id: `ac:${ac.num}`,
-        divider: idx === 0 ? `Criterios de Aceptación (${acs.length})` : '',
+        divider: idx === 0 ? `Criterios de aceptación (${acs.length})` : '',
         title: ac.label,
         meta,
         name: ac.name || '',
         nameEditable: true,
-        namePlaceholder: 'Nombre...',
+        namePlaceholder: 'Nombre',
         value: ac.description || '',
         emptyText: 'Pendiente de definir.',
-        placeholder: 'Descripción...',
+        placeholder: 'Descripción',
         deletable: true,
         deleteTitle: linked.length > 0
           ? `Eliminar ${ac.label} junto con ${linked.length === 1 ? 'su test asociado' : `sus ${linked.length} tests asociados`}`
           : `Eliminar ${ac.label}`,
         subfields,
         addSubfield: {
-          label: `➕ Añadir [${ac.next.serialStr}]`,
+          label: `Añadir [${ac.next.serialStr}]`,
           title: `Añadir campo [${ac.next.serialStr}] bajo ${ac.label}`,
           itemTitle: `[${ac.next.serialStr}]`,
-          placeholder: 'Descripción del caso...',
-          saveLabel: '💾 Guardar'
+          placeholder: 'Descripción del caso',
+          saveLabel: 'Guardar'
         }
       };
     });
@@ -883,15 +908,15 @@ export function renderCodeReportPanel({
       emptyText: 'Sin historia de usuario cargada.',
       fields: [...storyFields, ...acFields],
       addField: {
-        divider: acFields.length === 0 ? 'Criterios de Aceptación (0)' : '',
+        divider: acFields.length === 0 ? 'Criterios de aceptación (0)' : '',
         showEmpty: acFields.length === 0,
-        label: `➕ Añadir criterio (AC${nextAcNum})`,
+        label: `Añadir criterio (AC${nextAcNum})`,
         title: 'Añadir un nuevo criterio de aceptación a la historia',
         itemTitle: `AC${nextAcNum}`,
         hasName: true,
-        namePlaceholder: 'Nombre...',
-        placeholder: 'Descripción...',
-        saveLabel: '💾 Guardar criterio',
+        namePlaceholder: 'Nombre',
+        placeholder: 'Descripción',
+        saveLabel: 'Guardar criterio',
         emptyText: 'Sin criterios de aceptación.'
       },
       notices: [],
@@ -917,7 +942,7 @@ export function renderCodeReportPanel({
 
   ws.setRightPaneMode('code');
   ws.setHeader({
-    title: '📋 Documentación:',
+    title: 'Documentación',
     subtitle: docSubtitle,
     tertiary: tertiaryTitle
   });
@@ -927,7 +952,7 @@ export function renderCodeReportPanel({
     title,
     value: dData?.[key] || '',
     emptyText: 'No especificado',
-    placeholder: `${title}...`
+    placeholder: title
   }));
 
   const notices = [];
@@ -943,7 +968,7 @@ export function renderCodeReportPanel({
   for (const o of observaciones) {
     const info = prioridadQaInfo(o.priority);
     notices.push({
-      title: `🗒 QA · ${info.value}:`,
+      title: `Observación QA · ${info.value}`,
       text: o.comment,
       tone: info.tone === 'neutral' ? 'info' : info.tone
     });
@@ -974,11 +999,11 @@ export function renderCodeReportPanel({
     notices,
     tableSection: null,
     note: {
-      title: '📝 Nota (.md)',
+      title: 'Nota (.md)',
       value: desc,
       tone: t.skipping ? 'skip' : 'pass',
       emptyText: 'Sin descripción registrada en el .md.',
-      placeholder: 'Nota del caso de prueba...'
+      placeholder: 'Nota del caso de prueba'
     }
   });
 
@@ -1275,8 +1300,8 @@ export function notificarMdGuardado(res, { silentToast = false } = {}) {
   if (res.restoredOnly) {
     showToast(
       res.dirty
-        ? `🛡 Formato restaurado en ${res.fileName}. Revisa los cambios y guarda nuevamente para confirmar.`
-        : `🛡 Formato restaurado en ${res.fileName} (sin cambios pendientes por guardar).`,
+        ? `Formato restaurado en ${res.fileName}. Revisa los cambios y guarda nuevamente para confirmar.`
+        : `Formato restaurado en ${res.fileName} (sin cambios pendientes por guardar).`,
       'warn'
     );
     return;
@@ -1284,8 +1309,8 @@ export function notificarMdGuardado(res, { silentToast = false } = {}) {
   if (res.ok) {
     showToast(
       res.restored
-        ? `🛡 Estructura mínima y metadatos protegidos restaurados en ${res.fileName}`
-        : `✔ Guardado en ${res.fileName}`,
+        ? `Estructura mínima y metadatos protegidos restaurados en ${res.fileName}`
+        : `Guardado en ${res.fileName}`,
       res.restored ? 'warn' : 'ok'
     );
   } else {
@@ -1314,6 +1339,31 @@ export function destroyAllCharts() {
   charts.test = [];
 }
 
+/** Color de la serie medida: el azul en los informes y el acento de la página en pantalla. */
+const COLOR_SERIE = '#2563eb';
+
+/** Mismos datos de un gráfico con la serie medida en el acento de la página, que cambia con el tema. */
+function enPantalla(spec) {
+  if (!spec.datasets) return spec;
+  const acento = c => (c === COLOR_SERIE ? 'var(--acento)' : c);
+  const cambia = c => (Array.isArray(c) ? c.map(acento) : acento(c));
+  return {
+    ...spec,
+    actualLineColor: 'var(--acento)',
+    datasets: spec.datasets.map(d => ({
+      ...d,
+      borderColor: cambia(d.borderColor),
+      pointBackgroundColor: cambia(d.pointBackgroundColor),
+      pointBorderColor: cambia(d.pointBorderColor)
+    }))
+  };
+}
+
+/** Repinta los gráficos vivos al cambiar de tema, sin cerrar los que se están editando. */
+export function redibujarGraficos() {
+  for (const c of [...charts.global, ...charts.test]) c?.refreshColors?.();
+}
+
 /**
  * Datos del gráfico de evolución de una métrica del test.
  * Se exporta porque el PDF usa exactamente el mismo gráfico que la pantalla.
@@ -1323,7 +1373,7 @@ export function metricChartSpec(t, c, report = state.report.data) {
   const m = t.metrics[c], n = m.vals.length;
   const labels = t.xs.map(i => String(R.commits[i].hash).slice(0, 5));
   const fill = v => Array(n).fill(v);
-  const ptCol = k => t.ok[k] ? '#2563eb' : '#dc2626';
+  const ptCol = k => t.ok[k] ? COLOR_SERIE : '#dc2626';
 
   const passMed = m.passMed;
   const passAvg = m.passAvg;
@@ -1331,7 +1381,7 @@ export function metricChartSpec(t, c, report = state.report.data) {
   const riskLim = m.risk ?? CFG.DUP_RISK;
 
   const datasets = [{
-    label: label(c), data: m.vals, borderColor: '#2563eb', tension: 0.2, borderWidth: 2, order: 0,
+    label: label(c), data: m.vals, borderColor: COLOR_SERIE, tension: 0.2, borderWidth: 2, order: 0,
     pointRadius: m.vals.map((_, k) => k === n - 1 ? 5 : 2.5),
     pointBackgroundColor: m.vals.map((_, k) => ptCol(k)),
     pointBorderColor: m.vals.map((_, k) => ptCol(k))
@@ -1465,8 +1515,10 @@ export function metricChartSpec(t, c, report = state.report.data) {
     refDatasetIndices,
     bands,
     actualY: v,
-    title: `${label(c)}  |  ${m.abs ? `${fmt(m.v)} (${m.score} pts)` : `${m.score} pts`}`,
+    title: `${labelU(c)}  |  ${m.abs ? `${fmt(m.v)} (${m.score} pts)` : `${m.score} pts`}`,
     subtitle,
+    yUnit: unidad(c),
+    panZoom: { formatValue: v => fmtU(v, c) },
     xTicksLimit: 7,
     onPointClick: i => {
       const commit = R.commits[t.xs[i]];
@@ -1501,7 +1553,7 @@ export function globalChartSpec(kind, report = state.report.data) {
     type: 'line',
     labels: R.commits.map(c => String(c.hash).slice(0, 5)),
     datasets: [
-      { label: 'Tests ejecutados', data: P.map(p => p.n), borderColor: '#2563eb', pointRadius: 1.5 }
+      { label: 'Tests ejecutados', data: P.map(p => p.n), borderColor: COLOR_SERIE, pointRadius: 1.5 }
     ],
     title: 'Tests ejecutados por commit',
     legend: false,
@@ -1510,6 +1562,21 @@ export function globalChartSpec(kind, report = state.report.data) {
       const commit = R.commits[i];
       if (commit?.hash) copiarAlPortapapeles(commit.hash, `Commit ${commit.hash.slice(0, 7)} copiado`);
     }
+  };
+}
+
+/** Salud de cada historia del proyecto (0-100) para el informe por historia de usuario. */
+export function projectChartSpec(stories) {
+  const salud = R => (R.globalEvaluable ? R.global : null);
+  return {
+    type: 'bar',
+    labels: stories.map(s => s.short),
+    values: stories.map(s => salud(s.report) ?? 0),
+    colors: stories.map(s => rgb(colorSalud(salud(s.report), { solid: true }))),
+    title: 'Salud por historia de usuario (0-100) en su último commit',
+    horizontal: true,
+    min: 0,
+    max: 100
   };
 }
 
@@ -1523,7 +1590,7 @@ export function drawGlobalCharts() {
   const isTabVisible = !detailTabsCtrl || detailTabsCtrl.value === 'global';
   if (!showGlobal || !isTabVisible || !window.Chart) return;
   for (const [id, kind] of [['gSalud', 'salud'], ['gFallos', 'fallos']]) {
-    const spec = globalChartSpec(kind);
+    const spec = enPantalla(globalChartSpec(kind));
     const ch = spec.type === 'bar'
       ? createBarChart($(id), spec)
       : createLineChart($(id), spec);
@@ -1560,19 +1627,19 @@ export function drawTestMetricCharts() {
     chartEl.setAttribute('theme', 'light');
     grid.appendChild(chartEl);
 
-    const spec = metricChartSpec(t, c);
+    const spec = enPantalla(metricChartSpec(t, c));
     const hideBySkip = metricaOculta(t, m);
 
     const stats = [
-      { label: 'Último', value: hideBySkip ? '—' : fmt(m.v) },
-      { label: 'Mediana (OK)', value: fmt(m.passMed) },
-      { label: 'Promedio (OK)', value: fmt(m.passAvg) }
+      { label: 'Último', value: hideBySkip ? '—' : fmtU(m.v, c) },
+      { label: 'Mediana (OK)', value: fmtU(m.passMed, c) },
+      { label: 'Promedio (OK)', value: fmtU(m.passAvg, c) }
     ];
     if (!m.abs && m.minEspecial !== null) {
-      stats.push({ label: 'Mín. esp.', value: fmt(m.minEspecial) });
+      stats.push({ label: 'Mín. esp.', value: fmtU(m.minEspecial, c) });
     }
     if (!m.abs && m.escalon) {
-      stats.push({ label: 'Escalón', value: `+${fmt(m.escalon.delta)} (${commitCorto(state.report.data, t, m.escalon.i)})` });
+      stats.push({ label: 'Escalón', value: `+${fmtU(m.escalon.delta, c)} (${commitCorto(state.report.data, t, m.escalon.i)})` });
     }
     if (m.ajustesSalud?.length && !hideBySkip) {
       stats.push({ label: 'Ajuste', value: `${m.scoreSinAjuste} → ${m.score} (${m.ajustesSalud.map(a => `${a.modo}_${a.pct}`).join(', ')})` });
@@ -1585,7 +1652,7 @@ export function drawTestMetricCharts() {
             label: 'Límite 100 pts (≤)',
             value: m.ok ?? CFG.DUP_OK,
             defaultValue: m.auto?.ok ?? CFG.DUP_OK,
-            displayDefault: fmt(m.auto?.ok ?? CFG.DUP_OK),
+            displayDefault: fmtU(m.auto?.ok ?? CFG.DUP_OK, c),
             custom: m.custom?.ok != null,
             step: '1',
             min: 0
@@ -1595,7 +1662,7 @@ export function drawTestMetricCharts() {
             label: 'Límite 0 pts (≥)',
             value: m.risk ?? CFG.DUP_RISK,
             defaultValue: m.auto?.risk ?? CFG.DUP_RISK,
-            displayDefault: fmt(m.auto?.risk ?? CFG.DUP_RISK),
+            displayDefault: fmtU(m.auto?.risk ?? CFG.DUP_RISK, c),
             custom: m.custom?.risk != null,
             step: '1',
             min: 0
@@ -1607,7 +1674,7 @@ export function drawTestMetricCharts() {
             label: 'Objetivo (100 pts)',
             value: m.target,
             defaultValue: m.auto?.target ?? null,
-            displayDefault: fmt(m.auto?.target),
+            displayDefault: fmtU(m.auto?.target, c),
             custom: m.custom?.target != null,
             step: 'any',
             min: 0
@@ -1617,7 +1684,7 @@ export function drawTestMetricCharts() {
             label: 'Límite 0 pts',
             value: limiteCeroVista(m),
             defaultValue: m.auto ? limiteCeroVista(m.auto) : null,
-            displayDefault: fmt(m.auto ? limiteCeroVista(m.auto) : null),
+            displayDefault: fmtU(m.auto ? limiteCeroVista(m.auto) : null, c),
             custom: m.custom?.max != null,
             step: 'any',
             min: 0
@@ -1627,7 +1694,7 @@ export function drawTestMetricCharts() {
             label: 'Mínimo (banda)',
             value: m.hMin,
             defaultValue: m.auto?.hMin ?? null,
-            displayDefault: fmt(m.auto?.hMin),
+            displayDefault: fmtU(m.auto?.hMin, c),
             custom: m.custom?.min != null,
             step: 'any',
             min: 0
@@ -1659,7 +1726,7 @@ export function drawTestMetricCharts() {
             step: 1
           }
         ],
-        formatValue: fmt,
+        formatValue: v => fmtU(v, c),
         computeBands: vals => absoluteBands({ ok: vals.ok, risk: vals.risk, v: m.v }),
         onCommit: (key, val) => aplicarAjustePorArrastre(c, key, val)
       };
@@ -1701,7 +1768,7 @@ export function drawTestMetricCharts() {
       if (dragItems.length) {
         draggableLines = {
           items: dragItems,
-          formatValue: fmt,
+          formatValue: v => fmtU(v, c),
           computeBands: vals => evolutionBands({
             hMin: vals.min,
             target: vals.target,
@@ -1714,15 +1781,16 @@ export function drawTestMetricCharts() {
     }
 
     const ctrl = createEditableLineChart(chartEl, {
-      title: label(c),
+      title: labelU(c),
+      titleHint: mide(c),
       score: {
         value: hideBySkip ? null : m.score,
-        label: t.unexecuted ? 'Sin ejecuciones' : hideBySkip ? 'Omitido' : `${m.abs ? `${fmt(m.v)} · ` : ''}${m.score}/100`,
+        label: t.unexecuted ? 'Sin ejecuciones' : hideBySkip ? 'Omitido' : `${m.abs ? `${fmtU(m.v, c)} · ` : ''}${m.score}/100`,
         title: 'Salud de la métrica en el último commit'
       },
       customBadge: m.isCustom
         ? {
-            text: '✎ Manual',
+            text: 'Manual',
             title: m.customReason ? `Ajuste manual: ${m.customReason}` : 'Parámetros ajustados manualmente'
           }
         : null,
@@ -1885,7 +1953,7 @@ function ensureAddTestModalEl() {
   addTestModalEl = createModal(null, {
     id: 'addTestModal',
     theme: 'light',
-    heading: '➕ Añadir nuevo test',
+    heading: 'Añadir test',
     initialFocus: '#addTestSuffix',
     onClose: () => {
       addDlg.onConfirm = null;
@@ -1923,7 +1991,7 @@ function ensureAddTestModalEl() {
 
     <div class="row" slot="footer">
       ${renderButton({ label: 'Cancelar', variant: 'ghost', size: 'sm', dataset: { modalClose: '' } })}
-      ${renderButton({ id: 'addTestConfirmBtn', label: '➕ Crear test', variant: 'primary', size: 'sm', dataset: { addAction: 'confirm' } })}
+      ${renderButton({ id: 'addTestConfirmBtn', label: 'Crear test', variant: 'primary', size: 'sm', dataset: { addAction: 'confirm' } })}
     </div>
   `;
 
@@ -2146,7 +2214,7 @@ function ensureCreateStoryModalEl() {
   createStoryModalEl = createModal(null, {
     id: 'createStoryModal',
     theme: 'light',
-    heading: '➕ Nueva historia de usuario',
+    heading: 'Nueva historia de usuario',
     initialFocus: '#createStoryName',
     onClose: () => {
       storyDlg.onConfirm = null;
@@ -2159,7 +2227,7 @@ function ensureCreateStoryModalEl() {
       <div class="add-form-grid">
         <div class="add-form-field">
           <label for="createStoryNum">
-            <span>N° de Historia</span>
+            <span>Número</span>
             <qa-badge id="createStoryCodeBadge" class="ml-auto" theme="light" tone="info" pill>US-01</qa-badge>
           </label>
           <input type="number" id="createStoryNum" min="1" max="999" step="1" required>
@@ -2174,7 +2242,7 @@ function ensureCreateStoryModalEl() {
           <label for="createStoryCsvDir">Carpeta .csv</label>
           <div class="add-path-row">
             <input type="text" id="createStoryCsvDir" list="createStoryDirsList" placeholder="Raíz del proyecto" autocomplete="off" spellcheck="false">
-            ${renderButton({ id: 'btnPickCsvDir', label: '📂', size: 'sm', title: 'Elegir carpeta', dataset: { storyPick: 'csv' } })}
+            ${renderButton({ id: 'btnPickCsvDir', icon: 'carpeta', size: 'sm', title: 'Elegir carpeta', dataset: { storyPick: 'csv' } })}
           </div>
           <div id="createStoryCsvFile" class="add-path-file hidden"></div>
         </div>
@@ -2183,7 +2251,7 @@ function ensureCreateStoryModalEl() {
           <label for="createStoryMdDir">Carpeta .md</label>
           <div class="add-path-row">
             <input type="text" id="createStoryMdDir" list="createStoryDirsList" placeholder="Raíz del proyecto" autocomplete="off" spellcheck="false">
-            ${renderButton({ id: 'btnPickMdDir', label: '📂', size: 'sm', title: 'Elegir carpeta', dataset: { storyPick: 'md' } })}
+            ${renderButton({ id: 'btnPickMdDir', icon: 'carpeta', size: 'sm', title: 'Elegir carpeta', dataset: { storyPick: 'md' } })}
           </div>
           <div id="createStoryMdFile" class="add-path-file hidden"></div>
         </div>
@@ -2192,7 +2260,7 @@ function ensureCreateStoryModalEl() {
           <label for="createStoryPyDir">Carpeta .py</label>
           <div class="add-path-row">
             <input type="text" id="createStoryPyDir" list="createStoryDirsList" placeholder="Raíz del proyecto" autocomplete="off" spellcheck="false">
-            ${renderButton({ id: 'btnPickPyDir', label: '📂', size: 'sm', title: 'Elegir carpeta', dataset: { storyPick: 'py' } })}
+            ${renderButton({ id: 'btnPickPyDir', icon: 'carpeta', size: 'sm', title: 'Elegir carpeta', dataset: { storyPick: 'py' } })}
           </div>
           <div id="createStoryPyFile" class="add-path-file hidden"></div>
         </div>
@@ -2205,7 +2273,7 @@ function ensureCreateStoryModalEl() {
 
     <div class="row" slot="footer">
       ${renderButton({ label: 'Cancelar', variant: 'ghost', size: 'sm', dataset: { modalClose: '' } })}
-      ${renderButton({ id: 'createStoryConfirmBtn', label: '➕ Crear historia', variant: 'primary', size: 'sm', dataset: { storyAction: 'confirm' } })}
+      ${renderButton({ id: 'createStoryConfirmBtn', label: 'Crear historia', variant: 'primary', size: 'sm', dataset: { storyAction: 'confirm' } })}
     </div>
   `;
 

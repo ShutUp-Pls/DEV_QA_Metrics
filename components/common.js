@@ -66,6 +66,43 @@ export function setElementVisible(el, visible) {
   el.classList.toggle('hidden', !visible);
 }
 
+/* ══════════════════════════════════════════════════════════════════════
+ * Iconos de trazo (viewBox 16 × 16), los mismos de mapa-repo.html y en su estilo
+ * ══════════════════════════════════════════════════════════════════════ */
+
+const ICONS = Object.freeze({
+  lupa: '<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3.5 3.5"/>',
+  actualizar: '<path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.6M13.5 2.4v3.2h-3.2"/>',
+  derecha: '<path d="m6 3.5 4.5 4.5L6 12.5"/>',
+  izquierda: '<path d="M10 3.5 5.5 8l4.5 4.5"/>',
+  abajo: '<path d="M4 6.5 8 10.5l4-4"/>',
+  fin: '<path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3.5 13.5h9"/>',
+  cerrar: '<path d="m4 4 8 8M12 4l-8 8"/>',
+  hecho: '<path d="m3.5 8.5 3 3 6-7"/>',
+  panel: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6.5 3v10"/>',
+  tema: '<circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11M8 5l4-1M8 8h5.4M8 11l4 1"/>',
+  mas: '<path d="M8 3.5v9M3.5 8h9"/>',
+  menos: '<path d="M3.5 8h9"/>',
+  ajustes: '<path d="M2 4.5h6.5M12 4.5h2M2 11.5h2M7.5 11.5H14"/><circle cx="10.2" cy="4.5" r="1.7"/><circle cx="5.7" cy="11.5" r="1.7"/>',
+  copiar: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.3"/><path d="M10.5 3.5v-.2A.8.8 0 0 0 9.7 2.5H3.3a.8.8 0 0 0-.8.8v6.4c0 .4.4.8.8.8h.2"/>',
+  pegar: '<path d="M10.5 3.5h1.7a.8.8 0 0 1 .8.8v8.4a.8.8 0 0 1-.8.8H3.8a.8.8 0 0 1-.8-.8V4.3a.8.8 0 0 1 .8-.8h1.7"/><rect x="5.5" y="2.2" width="5" height="2.6" rx=".7"/><path d="M8 7v4.2M6.2 9.5 8 11.3l1.8-1.8"/>',
+  papelera: '<path d="M3 4.5h10M6.3 4.3V3.2c0-.4.3-.7.7-.7h2c.4 0 .7.3.7.7v1.1M4.3 4.7l.6 7.9c0 .5.4.9.9.9h4.4c.5 0 .9-.4.9-.9l.6-7.9M6.8 7.2v3.8M9.2 7.2v3.8"/>',
+  editar: '<path d="m3 13 .6-2.8 7-7a1 1 0 0 1 1.4 0l.8.8a1 1 0 0 1 0 1.4l-7 7L3 13ZM9.5 4.3l2.2 2.2"/>',
+  descargar: '<path d="M8 2.5v7.3M4.8 6.9 8 10l3.2-3.1M2.8 11.5v1.2c0 .4.4.8.8.8h8.8c.4 0 .8-.4.8-.8v-1.2"/>',
+  carpeta: '<path d="M2 12V4.3c0-.4.4-.8.8-.8h3.1l1.4 1.6h5.9c.4 0 .8.4.8.8V12c0 .4-.4.8-.8.8H2.8A.8.8 0 0 1 2 12Z"/>',
+  ejecutar: '<path d="M5 3.4v9.2L12.4 8 5 3.4Z"/>',
+  detener: '<rect x="4" y="4" width="8" height="8" rx="1"/>',
+  nota: '<path d="M3.5 3.3c0-.4.4-.8.8-.8h7.4c.4 0 .8.4.8.8v6.4l-3.6 3.8H4.3a.8.8 0 0 1-.8-.8V3.3ZM12.3 9.8H9.5c-.4 0-.7.3-.7.7v2.8M6 5.5h4M6 8h2.5"/>',
+  codigo: '<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/>'
+});
+
+/** Marcado del icono `name`, del tamaño `size` en píxeles, o '' si no existe. */
+export function iconSvg(name, size = 16) {
+  const d = ICONS[name];
+  if (!d) return '';
+  return `<svg class="icono" width="${size}" height="${size}" viewBox="0 0 16 16" aria-hidden="true" style="flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round">${d}</svg>`;
+}
+
 const styleCache = new Map();
 const supportsAdoptedSheets = typeof CSSStyleSheet !== 'undefined' && 'adoptedStyleSheets' in Document.prototype;
 

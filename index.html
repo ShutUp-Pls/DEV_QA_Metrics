@@ -3,149 +3,138 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Informe de Salud de Métricas</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<title>Proyecto, historias y tests · QA Metrics</title>
+<script>
+// El tema se aplica antes de pintar; la preferencia es la misma que la de mapa-repo.html
+{
+  let tema = null;
+  try { tema = JSON.parse(localStorage.getItem('mapa-repo:tema')); } catch (_) { /* sin preferencia */ }
+  document.documentElement.dataset.tema = tema || (matchMedia('(prefers-color-scheme: dark)').matches ? 'oscuro' : 'claro');
+}
+</script>
+<script src="vendor/papaparse.min.js"></script>
+<script src="vendor/jspdf.umd.min.js"></script>
+<script src="vendor/jspdf.plugin.autotable.min.js"></script>
+<script src="vendor/chart.umd.min.js"></script>
 <link rel="stylesheet" href="src/styles.css">
 </head>
 <body>
-<div class="c">
-  <h1>Informe de Salud de Métricas por Commit</h1>
 
-  <!-- Contenedor de pestañas superior (altura constante): proyecto, rutas y tests + consola pytest -->
-  <qa-tabs
-    id="topTabs"
-    class="top-tabs"
-    theme="light"
-    value="rutas"
-    stable-size
-    aria-label="Configuración de proyecto, selección de tests y consola de ejecución"
-  >
-    <!-- Feature: ruta del proyecto (features/project-route/); la fila de tests se proyecta en su slot -->
-    <qa-project-route
-      id="projectRoute"
-      data-tab="rutas"
-      data-label="📁 Proyecto, historias y tests"
-      theme="light"
-      flat
-      show-refresh
-      placeholder="Ingresa, pega o selecciona la ruta de la carpeta del proyecto..."
-    >
-      <!-- Selección de vista/test a la izquierda; salud global y referencia a la derecha -->
-      <div id="panelTestControls" class="topbar-row topbar-tests hidden">
-        <qa-selector
-          id="testSelector"
-          theme="light"
-          size="sm"
-          add-label="➕ Añadir test..."
-          delete-label="🗑️ Eliminar test"
-          prev-title="Anterior (Todos los tests / test anterior)"
-          next-title="Siguiente test"
-          delete-title="Eliminar el test seleccionado del .md, .csv y .py"
-          aria-label="Seleccionar vista o test"
-        ></qa-selector>
-        <div class="topbar-health">
-          <qa-score id="codeTestScore" class="code-score-pill hidden" theme="light" pill title="Salud global o puntuación del test en el último commit"></qa-score>
-          <div id="barRefMode" class="ref-mode-wrap" title="Referencia base para calcular la salud (0–100)">
-            <span class="ref-mode-lbl">Referencia:</span>
-            <qa-switch id="segRefMode" theme="light" value="mediana" aria-label="Referencia de puntuación">
-              <option value="mediana">Mediana</option>
-              <option value="promedio">Promedio</option>
-            </qa-switch>
+<!-- Barra de la app (src/shell.js). La vista del mapa trae la suya, igual, con el mismo selector de vistas -->
+<header id="barra">
+  <qa-button id="btnLado" theme="light" variant="ghost" icon="panel" active title="Panel lateral" aria-label="Mostrar u ocultar el panel"></qa-button>
+  <qa-button id="btnVista" theme="light" variant="ghost" icon-end="abajo" aria-haspopup="menu" title="Cambiar de vista"><span id="nombreVista">Proyecto, historias y tests</span><i id="estadoConsola" class="estado" role="img" hidden></i></qa-button>
+  <span class="hueco"></span>
+  <qa-button id="btnRefresh" theme="light" icon="actualizar" disabled title="Volver a leer los datos del disco sin reiniciar la vista">Actualizar</qa-button>
+  <qa-button id="btnDescargar" theme="light" icon="descargar" icon-end="abajo" disabled title="Descargar el informe en PDF, Markdown o XLSX">Descargar</qa-button>
+  <qa-button id="btnTema" theme="light" variant="ghost" icon="tema" title="Tema claro u oscuro" aria-label="Cambiar entre tema claro y oscuro"></qa-button>
+</header>
+
+<p id="err" class="err-msg" role="alert"></p>
+
+<!-- Vistas de la app: las abre el selector de la barra, por eso las pestañas no muestran su cabecera -->
+<qa-tabs id="vistas" theme="light" value="proyecto" flat fill stable-size hide-header>
+
+  <section id="vistaProyecto" class="vista-proyecto" data-tab="proyecto" data-label="Proyecto, historias y tests">
+    <aside id="lado" aria-label="Proyecto, historia y tests">
+      <!-- Feature: ruta del proyecto (features/project-route/); la lista de tests se proyecta en su slot -->
+      <qa-project-route id="projectRoute" theme="light" flat placeholder="Ruta de la carpeta del proyecto">
+        <div id="panelTestControls" class="hidden">
+          <div class="salud">
+            <qa-score id="codeTestScore" class="hidden" theme="light" title="Salud global o puntuación del test en el último commit"></qa-score>
+            <span class="ref" title="Referencia con la que se calcula la salud, de 0 a 100">
+              <qa-switch id="segRefMode" theme="light" value="mediana" aria-label="Referencia de puntuación">
+                <option value="mediana">Mediana</option>
+                <option value="promedio">Promedio</option>
+              </qa-switch>
+            </span>
           </div>
+          <qa-selector
+            id="testSelector"
+            theme="light"
+            variant="list"
+            size="xs"
+            heading="Tests"
+            add-label="Añadir test"
+            prev-title="Anterior"
+            next-title="Siguiente"
+            delete-title="Eliminar el test seleccionado del .md, .csv y .py"
+            aria-label="Vista o test"
+          ></qa-selector>
         </div>
-      </div>
-    </qa-project-route>
+      </qa-project-route>
+    </aside>
 
-    <!-- Feature: consola de ejecución de pytest (features/runner/); trabaja sobre la historia activa -->
-    <qa-runner
-      id="runnerConsole"
-      data-tab="consola"
-      data-tab-collapse
-      data-label="⚡ Consola pytest"
-      data-title="Consola de ejecución de pytest_history_oev.sh"
-      theme="light"
-      open
-    ></qa-runner>
+    <div id="centro">
+      <div id="res" class="hidden">
+        <qa-tabs id="detailTabs" theme="light" value="resumen" flat fill aria-label="Análisis de la historia">
+          <!-- Todos los tests -->
+          <qa-table id="heat" data-tab="resumen" data-label="Resumen" theme="light" variant="grouped-columns" sticky-header></qa-table>
 
-    <!-- Feature: panel de administración (features/admin/): parámetros propios de la herramienta -->
-    <qa-admin
-      id="adminPanel"
-      data-tab="admin"
-      data-tab-collapse
-      data-label="🛠 Panel de administración"
-      theme="light"
-    ></qa-admin>
-    <div id="barDownloads" class="row" slot="header-end">
-      <qa-button id="btnPdf" theme="light" variant="primary" size="sm" disabled>Descargar informe PDF</qa-button>
-      <qa-button id="btnMd" theme="light" size="sm" disabled>Descargar informe MD</qa-button>
-    </div>
-  </qa-tabs>
+          <!-- Feature: espacio de trabajo del test (ficha + editor .md + editor .py) -->
+          <qa-workspace id="testWorkspace" data-tab="workspace" data-label="Workspace" theme="light"></qa-workspace>
 
-  <p id="err" class="err-msg"></p>
-
-  <div id="res" class="hidden">
-    <!-- === ANÁLISIS RESUMIDO (Todos los tests) === -->
-    <div id="tabResumen">
-      <qa-table id="heat" class="card" theme="light" variant="grouped-columns"></qa-table>
-    </div>
-
-    <!-- === ANÁLISIS DETALLADO (Test individual) === -->
-    <div id="tabDetalle" class="hidden">
-      <qa-tabs
-        id="detailTabs"
-        class="detail-tabs"
-        theme="light"
-        value="workspace"
-        aria-label="Vistas de análisis detallado"
-      >
-        <!-- Feature: espacio de trabajo del test (ficha + editor .md + editor .py) -->
-        <qa-workspace
-          id="testWorkspace"
-          data-tab="workspace"
-          data-label="💻 Workspace"
-          theme="light"
-        ></qa-workspace>
-
-        <div
-          class="detail-block"
-          id="secGraficosTest"
-          data-tab="graficos"
-          data-label="📈 Métricas y gráficos"
-        >
-          <h2 class="detail-block-title">📈 Métricas y evolución del test: <code id="grafTestName">—</code></h2>
-          <div class="gm" id="gridM">
-            <div class="card metrics-table-card hidden" id="metricsTableCard">
-              <div class="metrics-table-head">📊 Métricas del último commit</div>
-              <div class="metrics-table-notices" id="metricsTableNotices"></div>
-              <div class="metrics-table-body">
-                <qa-table id="testMetricsTable" theme="light" variant="sectioned" density="compact" sticky-header></qa-table>
+          <div class="detail-block" id="secGraficosTest" data-tab="graficos" data-label="Métricas y gráficos">
+            <h2 class="detail-block-title"><code id="grafTestName">—</code></h2>
+            <div class="gm" id="gridM">
+              <div class="card metrics-table-card hidden" id="metricsTableCard">
+                <div class="metrics-table-head">Último commit</div>
+                <div class="metrics-table-notices" id="metricsTableNotices"></div>
+                <div class="metrics-table-body">
+                  <qa-table id="testMetricsTable" theme="light" variant="sectioned" density="compact" sticky-header></qa-table>
+                </div>
               </div>
             </div>
           </div>
-        </div>
 
-        <div
-          class="detail-block"
-          id="secGraficosGlobal"
-          data-tab="global"
-          data-label="🌐 Visión gráfica global"
-        >
-          <h2 class="detail-block-title">🌐 Visión gráfica global</h2>
-          <div class="gg">
-            <qa-chart id="gSalud" theme="light" type="bar" height="340px"></qa-chart>
-            <qa-chart id="gFallos" theme="light" type="line" height="340px"></qa-chart>
+          <div class="detail-block" id="secGraficosGlobal" data-tab="global" data-label="Visión gráfica global">
+            <div class="gg">
+              <qa-chart id="gSalud" theme="light" type="bar" height="340px"></qa-chart>
+              <qa-chart id="gFallos" theme="light" type="line" height="340px"></qa-chart>
+            </div>
           </div>
-        </div>
-      </qa-tabs>
+
+          <!-- Hasta qué commit está medido el proyecto, la historia y el test (src/medicion.js) -->
+          <section id="secMedicion" data-tab="medicion" data-label="Medido hasta">
+            <div class="medicion-barra">
+              <qa-switch id="segEscala" theme="light" value="time" aria-label="Escala del eje">
+                <option value="time">Por fecha</option>
+                <option value="order">Por commit</option>
+              </qa-switch>
+              <ul class="medicion-clave" aria-label="Clave de colores">
+                <li><i class="todo"></i>Todos los tests medidos</li>
+                <li><i class="parte"></i>Solo una parte</li>
+                <li><i></i>Ninguno todavía</li>
+              </ul>
+            </div>
+            <qa-timeline id="lineaMedicion" theme="light" aria-label="Hasta qué commit está medido el proyecto, la historia y el test">
+              <qa-switch id="segDesglose" slot="desglose" theme="light" value="historias" aria-label="Desglose">
+                <option value="historias">Historias del proyecto</option>
+                <option value="tests">Tests de la historia</option>
+              </qa-switch>
+            </qa-timeline>
+          </section>
+        </qa-tabs>
+      </div>
+      <p id="vacio">Elige la carpeta del proyecto y una de sus historias en el panel lateral.</p>
     </div>
-  </div>
-</div>
-<!-- Feature: alcance, formato y descarga de informes (features/report/); disparada por #btnPdf y #btnMd -->
+  </section>
+
+  <!-- Feature: consola de ejecución de pytest (features/runner/); trabaja sobre la historia activa -->
+  <qa-runner id="runnerConsole" data-tab="consola" data-tab-collapse data-label="Consola pytest" theme="light" open></qa-runner>
+
+  <!-- Feature: panel de administración (features/admin/): parámetros propios de la herramienta -->
+  <qa-admin id="adminPanel" data-tab="admin" data-tab-collapse data-label="Panel de administración" theme="light"></qa-admin>
+
+  <!-- Feature: mapa del repositorio (features/repo-map/): mapa-repo.html dentro de la app -->
+  <qa-repo-map id="repoMap" data-tab="mapa" data-label="Mapa del repositorio" src="mapa-repo.html"></qa-repo-map>
+</qa-tabs>
+
+<qa-context-menu id="menuVistas" theme="light" aria-label="Vistas"></qa-context-menu>
+
+<!-- Feature: alcance, formato y descarga de informes (features/report/); la abre #btnDescargar -->
 <qa-report id="reportExport" theme="light"></qa-report>
-<div id="toast" class="toast"></div>
+<div id="toast" class="toast" role="status"></div>
 <script type="module" src="src/app.js"></script>
 </body>
 </html>

@@ -55,6 +55,7 @@ export const WORKSPACE_INITIAL_STATE = Object.freeze({
 export const REPORT_INITIAL_STATE = Object.freeze({
   open: false,
   format: 'pdf',
+  mode: 'test',
   generating: false,
   status: 'idle'
 });
@@ -323,6 +324,12 @@ defineInteraction({
   effect: ({ sourceState, targetController }) => {
     targetController?.setActivePyRoute?.(getProjectRouteActivePy(sourceState));
   }
+});
+
+onProjectRouteAvailability('repoMap', {
+  id: 'projectRoute:syncDir->repoMap',
+  onLoaded: ({ sourceState, targetController }) => targetController?.setProjectDir?.(sourceState.dirHandle),
+  onUnloaded: ({ targetController }) => targetController?.setProjectDir?.(null)
 });
 
 onProjectRouteAvailability('report', {

@@ -2,6 +2,7 @@
 // acciones rápidas, badges, puntajes y resumen (<qa-checklist>). Hereda <qa-button>, <qa-badge> y <qa-score> (Nivel 0).
 // Con `activatable`, un clic en la fila desde la leyenda hacia la derecha activa el elemento
 // (evento checklist-activate) sin marcarlo; solo el check y el espacio a su izquierda lo marcan.
+// Un elemento con `numbers` lleva a la derecha uno o varios campos numéricos propios (evento checklist-number).
 
 import {
   escapeHtml,
@@ -19,6 +20,21 @@ const TAG_NAME = 'qa-checklist';
 const CSS_URL = new URL('./checklist.css', import.meta.url).href;
 const controllers = new WeakMap();
 
+const intOrNull = v => (Number.isInteger(v) ? v : null);
+
+/** Campo numérico de un elemento, identificado por `key`: `value` nulo lo deja vacío y muestra `placeholder`. */
+const normalizeNumber = n => (n && typeof n === 'object'
+  ? {
+      key: String(n.key ?? ''),
+      value: intOrNull(n.value),
+      min: intOrNull(n.min),
+      max: intOrNull(n.max),
+      label: String(n.label ?? ''),
+      placeholder: String(n.placeholder ?? ''),
+      title: String(n.title ?? '')
+    }
+  : null);
+
 const normalizeItems = (list = []) => (Array.isArray(list) ? list : [])
   .filter(Boolean)
   .map(item => ({
@@ -31,6 +47,7 @@ const normalizeItems = (list = []) => (Array.isArray(list) ? list : [])
     searchText: String(item.searchText ?? ''),
     disabled: Boolean(item.disabled),
     inline: Boolean(item.inline),
+    numbers: (Array.isArray(item.numbers) ? item.numbers : []).map(normalizeNumber).filter(Boolean),
     score: item.score && typeof item.score === 'object' ? { ...item.score } : null,
     badges: Array.isArray(item.badges)
       ? item.badges.filter(b => b && b.label != null && String(b.label) !== '')
@@ -65,7 +82,7 @@ export class QaChecklist extends HTMLElement {
       query: '',
       summary: '',
       activeId: '',
-      searchPlaceholder: 'Buscar...',
+      searchPlaceholder: 'Buscar',
       emptyText: 'Sin elementos.',
       noMatchText: 'No hay elementos que coincidan con la búsqueda.',
       ariaLabel: '',
@@ -80,7 +97,7 @@ export class QaChecklist extends HTMLElement {
     wrap.setAttribute('part', 'root');
     wrap.innerHTML = `
       <div class="cl-toolbar" data-ref="toolbar" part="toolbar">
-        <input type="text" class="cl-search" data-ref="search" part="search" placeholder="Buscar..." autocomplete="off">
+        <input type="text" class="cl-search" data-ref="search" part="search" placeholder="Buscar" autocomplete="off">
         <div class="cl-actions" data-ref="actions" part="actions"></div>
       </div>
       <div class="cl-list" data-ref="list" part="list"></div>
@@ -114,7 +131,7 @@ export class QaChecklist extends HTMLElement {
       return;
     }
     if (name === 'search-placeholder') {
-      this._state.searchPlaceholder = newVal || 'Buscar...';
+      this._state.searchPlaceholder = newVal || 'Buscar';
       this._searchEl.placeholder = this._state.searchPlaceholder;
       return;
     }
@@ -212,7 +229,7 @@ export class QaChecklist extends HTMLElement {
       }
     }
     if ('searchPlaceholder' in patch) {
-      st.searchPlaceholder = String(patch.searchPlaceholder || 'Buscar...');
+      st.searchPlaceholder = String(patch.searchPlaceholder || 'Buscar');
       this._searchEl.placeholder = st.searchPlaceholder;
     }
     if ('emptyText' in patch) {
@@ -349,7 +366,9 @@ export class QaChecklist extends HTMLElement {
     this._listEl.querySelectorAll('input[data-cl-check]').forEach(chk => {
       const itemDisabled = allDisabled || Boolean(byId.get(chk.value)?.disabled);
       chk.disabled = itemDisabled;
-      chk.closest('.cl-item')?.classList.toggle('is-disabled', itemDisabled);
+      const row = chk.closest('.cl-item');
+      row?.classList.toggle('is-disabled', itemDisabled);
+      row?.querySelectorAll('input[data-cl-number]').forEach(num => { num.disabled = itemDisabled; });
     });
   }
 
@@ -437,6 +456,10 @@ export class QaChecklist extends HTMLElement {
           })).join('')}${scoreHtml}</span>`
         : '';
 
+      const numbersHtml = item.numbers.length
+        ? `<span class="cl-item-numbers">${item.numbers.map(num => `<span class="cl-item-number" title="${escapeHtml(num.title)}">${escapeHtml(num.label)}<input type="number" step="1" data-cl-number="${escapeHtml(item.id)}" data-cl-key="${escapeHtml(num.key)}" value="${num.value ?? ''}"${num.min != null ? ` min="${num.min}"` : ''}${num.max != null ? ` max="${num.max}"` : ''} placeholder="${escapeHtml(num.placeholder)}" aria-label="${escapeHtml(`${item.label}: ${num.title || num.label}`)}"${isDisabled ? ' disabled' : ''}></span>`).join('')}</span>`
+        : '';
+
       const isActive = activatable && item.id === this._state.activeId;
       return `<label class="cl-item${activatable ? ' is-activatable' : ''}${checked ? ' is-selected' : ''}${isActive ? ' is-active' : ''}${isDisabled ? ' is-disabled' : ''}"${drag ? ' draggable="true"' : ''} data-cl-id="${escapeHtml(item.id)}">
         ${gripHtml}<input type="checkbox" data-cl-check value="${escapeHtml(item.id)}"${checked ? ' checked' : ''}${isDisabled ? ' disabled' : ''}>
@@ -444,6 +467,7 @@ export class QaChecklist extends HTMLElement {
         <span class="cl-item-label${item.strong ? ' is-strong' : ''}" title="${escapeHtml(item.title)}">${escapeHtml(item.label)}</span>
         ${metaHtml}
         ${badgesHtml}
+        ${numbersHtml}
       </label>`;
     });
 
@@ -550,7 +574,7 @@ export class QaChecklist extends HTMLElement {
     this._listEl.addEventListener('click', e => {
       if (!this.activatable) return;
       const item = e.target.closest?.('.cl-item[data-cl-id]');
-      if (!item || e.target.matches?.('input[data-cl-check]')) return;
+      if (!item || e.target.matches?.('input[data-cl-check], input[data-cl-number]')) return;
       const chk = item.querySelector('input[data-cl-check]');
       if (chk && e.clientX <= chk.getBoundingClientRect().right) return;
       e.preventDefault();
@@ -561,7 +585,41 @@ export class QaChecklist extends HTMLElement {
       this._emit('checklist-activate', { id, selected: this.getSelected() });
     });
 
+    // Campo numérico: avisa mientras se escribe si el valor es válido y, al terminar, lo ajusta a su rango
+    const readNumber = (input, commit) => {
+      const field = this._state.items.find(i => i.id === input.dataset.clNumber)
+        ?.numbers.find(n => n.key === input.dataset.clKey);
+      if (!field) return;
+      const { min, max } = field;
+      let value = input.value.trim() === '' && !input.validity.badInput ? null : Math.round(Number(input.value));
+      if (value !== null) {
+        const inRange = input.value.trim() !== '' && Number.isFinite(value)
+          && value >= (min ?? -Infinity) && value <= (max ?? Infinity);
+        if (!inRange) {
+          if (!commit) return;
+          value = input.value.trim() === '' || !Number.isFinite(value)
+            ? field.value
+            : Math.min(max ?? Infinity, Math.max(min ?? -Infinity, value));
+        }
+      }
+      if (commit) input.value = value ?? '';
+      if (value === field.value) return;
+      field.value = value;
+      this._emit('checklist-number', { id: input.dataset.clNumber, key: field.key, value });
+    };
+    this._listEl.addEventListener('input', e => {
+      if (e.target.matches?.('input[data-cl-number]')) readNumber(e.target, false);
+    });
+    // Dentro de una fila arrastrable, el ratón debe poder situar el cursor y seleccionar el número
+    this._listEl.addEventListener('focusin', e => {
+      if (e.target.matches?.('input[data-cl-number]')) e.target.closest('.cl-item').draggable = false;
+    });
+    this._listEl.addEventListener('focusout', e => {
+      if (e.target.matches?.('input[data-cl-number]')) e.target.closest('.cl-item').draggable = this._canSort();
+    });
+
     this._listEl.addEventListener('change', e => {
+      if (e.target.matches?.('input[data-cl-number]')) return void readNumber(e.target, true);
       const chk = e.target.closest('input[data-cl-check]');
       if (!chk || chk.disabled || this.disabled) return;
       const id = chk.value;
@@ -637,6 +695,7 @@ export function createChecklist(target = null, cfg = {}) {
     onSearch = null,
     onReorder = null,
     onActivate = null,
+    onNumber = null,
     theme,
     disabled,
     sortable,
@@ -649,7 +708,8 @@ export function createChecklist(target = null, cfg = {}) {
     'checklist-action': onAction ? e => onAction(e.detail) : null,
     'checklist-search': onSearch ? e => onSearch(e.detail) : null,
     'checklist-reorder': onReorder ? e => onReorder(e.detail) : null,
-    'checklist-activate': onActivate ? e => onActivate(e.detail) : null
+    'checklist-activate': onActivate ? e => onActivate(e.detail) : null,
+    'checklist-number': onNumber ? e => onNumber(e.detail) : null
   }, controllers);
   if (!el) return null;
 

@@ -1,7 +1,4 @@
 {
-  "RUTAS_DEFECTO": {
-    "proyecto": "/home/shutuppls/Documentos/01 - Desarrollo Github/oev-sala-grabacion"
-  },
   "ETIQUETAS": [
     {
       "id": "sin_db",
@@ -94,6 +91,56 @@
     "memoria_peak_mb": "Mem. peak",
     "memoria_final_mb": "Mem. final"
   },
+  "UNIDADES": {
+    "duracion_ejecucion": {
+      "unidad": "s",
+      "mide": "Tiempo de CPU que gasta la fase de Ejecución del test. No incluye esperas, como la de la respuesta de la base de datos."
+    },
+    "duracion_verificacion": {
+      "unidad": "s",
+      "mide": "Tiempo de CPU que gasta la fase de Verificación del test. No incluye esperas."
+    },
+    "duracion_call": {
+      "unidad": "s",
+      "mide": "Duración de la llamada completa al test."
+    },
+    "memoria_peak_mb": {
+      "unidad": "MB",
+      "mide": "Pico de memoria de Python reservada durante la Ejecución (1 MB = 1024 × 1024 bytes)."
+    },
+    "memoria_final_mb": {
+      "unidad": "MB",
+      "mide": "Memoria de Python que sigue reservada al terminar la Ejecución, tras recolectar la basura (1 MB = 1024 × 1024 bytes)."
+    },
+    "consultas_db": {
+      "unidad": "consultas",
+      "mide": "Sentencias SQL que lanza la Ejecución, sin contar las que abren o cierran transacciones."
+    },
+    "consultas_lectura": {
+      "unidad": "consultas",
+      "mide": "Sentencias SQL de la Ejecución que leen (SELECT)."
+    },
+    "consultas_escritura": {
+      "unidad": "consultas",
+      "mide": "Sentencias SQL de la Ejecución que escriben (INSERT, UPDATE y DELETE)."
+    },
+    "tiempo_db_total_s": {
+      "unidad": "s",
+      "mide": "Suma de lo que tardan todas las consultas de la Ejecución, en tiempo de reloj."
+    },
+    "tiempo_db_promedio_s": {
+      "unidad": "s",
+      "mide": "Tiempo medio por consulta: T. DB total dividido por Consultas DB."
+    },
+    "consulta_mas_lenta_s": {
+      "unidad": "s",
+      "mide": "Lo que tarda la consulta más lenta de la Ejecución, en tiempo de reloj."
+    },
+    "consultas_duplicadas": {
+      "unidad": "consultas",
+      "mide": "Sentencias SQL idénticas que se repiten dentro de una misma petición (posible N+1). La primera no cuenta."
+    }
+  },
   "DUP_OK": 2,
   "DUP_RISK": 10,
   "REF_MODE": "mediana",
@@ -136,6 +183,7 @@
         "Métricas no aplicables: se definen con las etiquetas del sistema escritas en la sección \"8. Etiquetas\" de cada caso del .md: con la etiqueta sin_db se marcan como no aplicables las métricas de BD. Al cargar o generar un .csv, la herramienta verifica solo las etiquetas que no están escritas (ni afirmadas ni negadas con \"!\") y añade sin_db si consultas_db y tiempo_db_total_s valen 0 en todas las repeticiones PASSED. La aplicación solo lee la etiqueta, y escribir \"!sin_db\" evita tanto la verificación como la aplicación. Las métricas no aplicables se muestran en gris como \"—\", no generan gráfico y no entran en ningún cálculo de salud, duplicadas ni ranking.",
         "Memoria: se mide en la fase de Ejecución con el recolector de basura desactivado, para que la medición sea determinista. memoria_peak_mb es el pico de la memoria viva más la basura con ciclos que creó la Ejecución (un costo real, que en producción el recolector tiene que recorrer); memoria_final_mb es lo que queda retenido después de recolectar. Un test que guarda la respuesta retiene también su HTML y el contexto de sus plantillas, que el cliente de pruebas de Django copia en ella, y el registro de sus consultas SQL: una memoria final alta no es por sí sola una fuga.",
         "Repetibilidad de la memoria: se mide en una sola repetición por commit. Dos corridas seguidas del mismo commit difieren 0,35 KB de mediana y 2,65 KB como máximo, por debajo de la tolerancia mínima de 8 KB. Antes del primer test, el runner hace crecer la tabla de cadenas internadas de CPython (qa_memoria.py): si crece durante una Ejecución, le suma 1,88 MB que no son del test. Los CSV medidos antes de ese cambio (2026-12-27) pueden tener ese pico.",
+        "Unidades: los tiempos se miden en segundos (s), la memoria en megabytes (MB, de 1024 × 1024 bytes) y los conteos en consultas SQL. El objetivo, los límites, la tolerancia, la mediana, el promedio y los escalones de una métrica van en su misma unidad. La salud no es una medida física: son puntos (pts) de 0 a 100. Qué mide cada métrica y su unidad se definen en UNIDADES de config.json.",
         "Todas las métricas numéricas del CSV se analizan; menor valor se asume como mejor (tiempos, consultas, memoria)."
       ]
     },
@@ -159,7 +207,7 @@
       "items": [
         "No se compara contra su evolución, no entra en la salud del test ni en el puntaje global, y se evalúa igual aunque el test esté omitido. Cuenta las sentencias SQL repetidas dentro de una misma petición: una sentencia que se repite en peticiones distintas (la sesión o el usuario, que se leen en cada una) no es un N+1. Ese conteo lo hace el conftest del proyecto medido.",
         "Puntuación sobre el último commit: 100 puntos con DUP_OK (2) o menos, 0 puntos con DUP_RISK (10) o más y lineal entre ambos límites.",
-        "En el informe se muestra un top 10 con las mayores cantidades."
+        "En el informe se muestra un top con las mayores cantidades (10 filas, salvo que se elija otro número)."
       ]
     },
     {
@@ -173,9 +221,11 @@
     {
       "title": "5. Contenido del informe y gráficos",
       "items": [
-        "El informe tiene tres tipos de hoja: (1) hoja introductoria con el título, los datos del informe y la Historia de Usuario; (2) hoja general con salud global, top 10 métricas débiles, duplicadas, evolución por commit, observaciones QA, mapa de calor y esta metodología; (3) una hoja por cada test con métricas, documentación, histórico de métricas por commit y gráficos.",
+        "El informe se puede organizar por test o por historia de usuario. Por test (historia activa) tiene tres tipos de hoja: (1) hoja introductoria con el título, los datos del informe y la Historia de Usuario; (2) hoja general con salud global, top de métricas débiles, duplicadas, evolución por commit, observaciones QA, mapa de calor y esta metodología (que también puede ir en su propia hoja al final); (3) una hoja por cada test con métricas, documentación, histórico de métricas por commit y gráficos.",
+        "Por historia de usuario (todo el proyecto) tiene también tres: (1) portada con los datos del proyecto y sus historias; (2) resumen del proyecto con la salud por historia y los tops de métricas débiles y consultas duplicadas de todas ellas; (3) una hoja por cada historia, con el mismo resumen y las mismas opciones que la hoja general del informe por test. La salud del proyecto es la media de todos sus tests evaluables, no la media de las historias: una historia con más tests pesa más. Cada historia se mide en su propio último commit, que puede no ser el mismo en todas.",
+        "Las tablas se pueden recortar: una tabla recortada indica en su título cuántas filas muestra del total. En el mapa de calor, las métricas de un test y la salud por historia quedan las filas de menor salud; en los históricos, los commits más recientes. La salud y los totales se calculan siempre con todos los datos, no con las filas visibles. Una tabla también se puede repartir en varias columnas, una al lado de la otra: es la misma tabla y se lee cada columna de arriba abajo.",
         "En PDF, la altura de cada hoja se ajusta al alto de su contenido para evitar cortes de texto en saltos de página.",
-        "Las opciones de contenido del último informe descargado se recuerdan en config.json (REPORT_PREFS) y se aplican en la siguiente descarga.",
+        "Las opciones de contenido del último informe descargado se recuerdan en config.local.json (REPORT_PREFS), propio de cada equipo, por separado para cada tipo de informe, y se aplican en la siguiente descarga.",
         "Ajustes de gráficos (parámetros manuales): si el usuario modifica por teclado el objetivo, máximo, mínimo o los umbrales de una métrica, los cambios se guardan individualmente por test en la sección \"5. Ajustes de gráficos (Parámetros manuales)\" del .md junto con su motivo opcional. Al restablecer los valores por defecto, la entrada y la sección se eliminan automáticamente del .md."
       ]
     },
@@ -224,44 +274,5 @@
     "ℹ": "(i)",
     "⤷": "->",
     "↳": "->"
-  },
-  "REPORT_PREFS": {
-    "blocks": [
-      "info",
-      "states",
-      "duplicates",
-      "commitHistory",
-      "qaObservations",
-      "testHeader",
-      "testError",
-      "testMetrics",
-      "testObservations",
-      "testHistory"
-    ],
-    "order": [
-      "info",
-      "story",
-      "criteria",
-      "states",
-      "heatmap",
-      "weakest",
-      "duplicates",
-      "qaObservations",
-      "commitHistory",
-      "globalCharts",
-      "methodology",
-      "testHeader",
-      "testMetrics",
-      "testError",
-      "testDocs",
-      "testObservations",
-      "testCharts",
-      "testCode",
-      "testHistory"
-    ],
-    "inline": [
-      "testMetrics",
-      "duplicates"
-    ]
   }
 }

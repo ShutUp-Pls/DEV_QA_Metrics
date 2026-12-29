@@ -13,7 +13,7 @@ import {
   median, mean, clamp, approxEq, escapeRegExp, fmt
 } from '../components/index.js';
 import {
-  CFG, label, piso, DUP, ABSOLUTE, isFail, isPass, esEtiquetaOmitida, normalizeRelPath,
+  CFG, label, unidad, mide, piso, DUP, ABSOLUTE, isFail, isPass, esEtiquetaOmitida, normalizeRelPath,
   MD_FORMAT, PY_FORMAT,
   getProjectRouteActiveStory, getProjectRouteActivePy, getProjectRoutePyFiles,
   getProjectRouteCommits
@@ -3162,24 +3162,142 @@ export function inferUsMarker(preferredTest = null) {
 }
 
 /**
- * Salud global (0-100, sin tests omitidos) de una historia que no es la activa, o null si no
- * hay tests evaluables. Usa el mismo motor que la historia activa: interpreta su .md en
- * `state.md` el tiempo justo de analizar su CSV y lo deja como estaba. Es síncrona, así que
- * nada puede leer el estado prestado mientras dura.
+ * Interpreta en `state.md` el .md de una historia que no es la activa el tiempo justo de ejecutar
+ * `fn` y deja la documentación activa como estaba. `fn` debe ser síncrona, así que nada puede leer
+ * el estado prestado mientras dura.
  */
-export function saludHistoriaSinActivar(rows, mdText, mdName = '') {
-  if (!rows?.length) return null;
+function conMdPrestado(mdText, mdName, fn) {
   const guardado = { ...state.md };
   try {
     resetMd();
     if (mdText) parseMd(mdText, mdName || 'documentacion.md');
-    const R = analyze(rows);
-    return R.globalEvaluable ? R.global : null;
-  } catch (_) {
-    return null;
+    return fn();
   } finally {
     Object.assign(state.md, guardado);
   }
+}
+
+/** Etiquetas y ajustes escritos en el .md de un test, tal cual (sin aplicar), para el libro de Excel. */
+function qaDeTest(t, cols) {
+  const etiquetas = etiquetasDe(t);
+  // Un "Omitido" heredado del campo Etiqueta QA equivale a la etiqueta del sistema
+  const omite = etiquetasDefinidas().filter(d => d.omite_test).map(d => String(d.id).toLowerCase());
+  if (omite.length && omisionPorEtiquetasDe(t) && !omite.some(id => etiquetas.get(id) === 'on')) etiquetas.set(omite[0], 'on');
+  return { etiquetas, salud: ajustesSaludDe(t, cols), manuales: ajustesDe(t, cols) };
+}
+
+/** Reglas de cálculo que no salen de config.json tal cual, para que el libro de Excel las replique. */
+export function describirMetodologia(cols = []) {
+  return {
+    refMode: normRefMode(state.ui.refMode),
+    ruidoK: NOISE_K,
+    secciones: agruparColumnasPorSeccion(cols).map(({ title, cols: cs }) => ({ title, cols: cs })),
+    metricas: cols.map(c => ({ id: c, corto: label(c), unidad: unidad(c), mide: mide(c), tiempo: isTimeMetric(c), absoluta: ABSOLUTE.has(c) })),
+    etiquetas: etiquetasDefinidas().map(d => ({
+      ...d,
+      resalta_fila: colorResaltadoDe(d),
+      ...(d.metricas ? { metricas: [...new Set(d.metricas.flatMap(p => columnasDePatron(p, cols)))] } : {})
+    }))
+  };
+}
+
+/** Historia de usuario, observaciones QA y etiquetas y ajustes (por nombre de test) del .md en memoria, para los informes. */
+export function documentacionDeInforme(R) {
+  return {
+    story: {
+      title: state.md.usTitle,
+      text: state.md.usStory,
+      fields: state.md.storyFields,
+      acs: state.md.acs
+    },
+    observations: new Map((R?.tests || [])
+      .map(t => [t.name, observacionesQaDe(t)])
+      .filter(([, list]) => list.length)),
+    qa: new Map((R?.tests || []).map(t => [t.name, qaDeTest(t, R.cols)]))
+  };
+}
+
+/**
+ * Informe completo de una historia que no es la activa, con el mismo motor que la activa:
+ * `{ report, story, observations, qa }`. Lanza si no se puede analizar.
+ */
+export function informeHistoriaSinActivar(rows, mdText, mdName = '') {
+  return conMdPrestado(mdText, mdName, () => {
+    const report = analyze(rows || []);
+    return { report, ...documentacionDeInforme(report) };
+  });
+}
+
+/**
+ * Salud global (0-100, sin tests omitidos; null si no hay tests evaluables) de una historia que no es la
+ * activa y hasta dónde está medida (`medicionDe`), con un solo análisis. Las dos son null si no se puede analizar.
+ */
+export function estadoHistoriaSinActivar(rows, mdText, mdName = '') {
+  try {
+    const { report } = informeHistoriaSinActivar(rows, mdText, mdName);
+    return { health: rows?.length && report.globalEvaluable ? report.global : null, medicion: medicionDe(report) };
+  } catch (_) {
+    return { health: null, medicion: null };
+  }
+}
+
+/* ── Hasta qué commit está medido cada test ── */
+
+/** Último commit con mediciones de cada test: `[{ name, hash, fecha }]`, sin `hash` si nunca se midió. */
+export function medicionDe(R) {
+  return (R?.tests || []).map(t => {
+    const c = t.xs.length ? R.commits[t.xs.at(-1)] : null;
+    return { name: t.name, hash: c?.hash || '', fecha: c?.fecha || '' };
+  });
+}
+
+/** Instante de una fecha `AAAA-MM-DD HH:MM:SS`, o NaN. */
+const instante = fecha => Date.parse(String(fecha || '').trim().replace(' ', 'T'));
+
+/**
+ * Commits de la rama con su instante `t`. Sin repositorio git, los `medidos` (`{ hash, fecha }`), por fecha.
+ */
+export function commitsDeMedicion(medidos = []) {
+  const rama = getProjectRouteCommits();
+  const lista = rama.length ? rama : [...new Map(medidos.filter(m => m.hash).map(m => [m.hash, m])).values()]
+    .sort((a, b) => instante(a.fecha) - instante(b.fecha));
+  return lista.map(({ hash, fecha, autor = '', asunto = '' }) => ({ hash, fecha, autor, asunto, t: instante(fecha) }))
+    .filter(c => Number.isFinite(c.t));
+}
+
+/**
+ * Resume hasta dónde está medido un grupo de tests: `{ total, sinMedir, indices, marcas }`. `indices` es el
+ * último commit medido de cada test, de menor a mayor. `marcas` son la medición más vieja, la media, la
+ * mediana y la más nueva, o una sola (`single`) si todos los tests llegan al mismo commit. Cada marca es
+ * `{ kind, t, index, detras }`: `index` es null si la fecha cae entre dos commits (la media, o la mediana de
+ * un número par de tests) y `detras` cuenta los commits posteriores.
+ */
+export function resumirMedicion(medicion = [], commits = []) {
+  const donde = new Map(commits.map((c, i) => [c.hash, i]));
+  const indices = medicion
+    .map(m => (m.hash ? donde.get(m.hash) ?? findBranchCommitIndex(m.hash, commits) : -1))
+    .filter(i => i >= 0)
+    .sort((a, b) => a - b);
+  const n = indices.length;
+  const base = { total: medicion.length, sinMedir: medicion.length - n, indices, marcas: [] };
+  if (!n) return base;
+
+  const enCommit = (kind, i) => ({ kind, t: commits[i].t, index: i, detras: commits.length - 1 - i });
+  const enFecha = (kind, t) => {
+    const i = commits.findIndex(c => c.t === t);
+    return i >= 0 ? enCommit(kind, i) : { kind, t, index: null, detras: commits.filter(c => c.t > t).length };
+  };
+  const [min, max] = [indices[0], indices[n - 1]];
+  if (min === max) return { ...base, marcas: [enCommit('single', min)] };
+
+  const [a, b] = [indices[(n - 1) >> 1], indices[n >> 1]];
+  base.marcas = [
+    enCommit('min', min),
+    enFecha('mean', mean(indices.map(i => commits[i].t))),
+    a === b ? enCommit('median', a) : enFecha('median', (commits[a].t + commits[b].t) / 2),
+    enCommit('max', max)
+  ];
+  return base;
 }
 
 /**

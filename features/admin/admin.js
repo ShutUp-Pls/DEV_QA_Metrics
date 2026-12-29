@@ -1,6 +1,7 @@
 // features/admin/admin.js — FEATURE: panel de administración (<qa-admin>).
 // Reúne los parámetros, reglas y conclusiones propios de la herramienta que actúan sobre los tests
-// pero que no están definidos en el .csv, el .md ni el .py. Edita los que viven en config.json.
+// pero que no están definidos en el .csv, el .md ni el .py. Edita los que viven en config.json y las
+// preferencias de este equipo, que server.py guarda en config.local.json.
 //
 // Reglas:
 //   · Bebe solo de ../common.js y ../../components/index.js.
@@ -10,6 +11,9 @@
 import {
   CFG,
   label,
+  labelU,
+  unidad,
+  mide,
   QA_PRIORIDADES,
   QA_ETIQUETA_OMITIDO,
   updateConfigJson
@@ -30,10 +34,11 @@ const CSS_URL = new URL('./admin.css', import.meta.url).href;
 const controllers = new WeakMap();
 
 const ORIGINS = Object.freeze({
-  config: { label: 'Editable · config.json', tone: 'info' },
-  file: { label: 'Solo lectura · config.json', tone: 'neutral' },
-  code: { label: 'Fijo en el código', tone: 'neutral' },
-  ui: { label: 'Se cambia en pantalla', tone: 'neutral' }
+  config: { label: 'Editable · config.json', editable: true },
+  local: { label: 'Editable · config.local.json', editable: true },
+  file: { label: 'Solo lectura · config.json' },
+  code: { label: 'Fijo en el código' },
+  ui: { label: 'Se cambia en el panel del proyecto' }
 });
 
 export /** Claves del formulario que apuntan a un mapa por métrica de config.json: "PISO:col" → ['PISO', 'col']. */
@@ -98,7 +103,7 @@ class QaAdmin extends HTMLElement {
 
   _origin(kind) {
     const o = ORIGINS[kind] || ORIGINS.code;
-    return renderBadge({ label: o.label, tone: o.tone, size: 'xs', pill: true, theme: this.theme });
+    return `<span class="ad-origin${o.editable ? ' is-editable' : ''}">${escapeHtml(o.label)}</span>`;
   }
 
   _row({ name, desc = '', control = '', kind = 'code' }) {
@@ -117,6 +122,11 @@ class QaAdmin extends HTMLElement {
       ` value="${escapeHtml(value)}" min="${min}"${max != null ? ` max="${max}"` : ''} step="${step}">`;
   }
 
+  _check(key, text, checked) {
+    return `<label class="ad-check"><input type="checkbox" data-ad-check="${escapeHtml(key)}"${checked ? ' checked' : ''}` +
+      ` aria-label="${escapeHtml(text)}"> <span>Sí</span></label>`;
+  }
+
   _section(title, hint, rows) {
     return `<section class="ad-sec">
       <h3 class="ad-title">${escapeHtml(title)}</h3>
@@ -132,11 +142,34 @@ class QaAdmin extends HTMLElement {
     const escala = Object.keys(CFG.ESCALA_RELATIVA || {});
     const relativa = CFG.ESCALA_SALUD !== 'historica';
     const etiquetas = Array.isArray(CFG.ETIQUETAS) ? CFG.ETIQUETAS : [];
-    const prefs = CFG.REPORT_PREFS || {};
+    // Antes del informe por historia las preferencias se guardaban sin separar: son las de «por test»
+    const saved = CFG.REPORT_PREFS || {};
+    const prefs = { test: saved.test || (saved.blocks ? saved : {}), story: saved.story || {} };
     const refTxt = CFG.REF_MODE === 'promedio' ? 'Promedio' : 'Mediana';
 
     const sections = [];
 
+    const conUnidad = Object.keys(CFG.UNIDADES || {});
+    if (conUnidad.length) {
+      sections.push(this._section(
+        'Qué mide cada métrica y en qué unidad',
+        'El valor, el objetivo, los límites, la tolerancia y los escalones de una métrica van en su unidad. La salud son puntos de 0 a 100.',
+        conUnidad.map(c => this._row({ name: label(c), desc: `${c}. ${mide(c)}`, control: escapeHtml(unidad(c) || 'Sin unidad'), kind: 'file' }))
+      ));
+    }
+
+    sections.push(this._section(
+      'Consola pytest',
+      '',
+      [
+        this._row({
+          name: 'Actualizar los datos al terminar una corrida',
+          desc: 'Cuando una corrida termina sin errores se vuelven a leer los datos del proyecto, sin cambiar de vista. Si se desmarca, se leen con el botón Actualizar.',
+          control: this._check('ACTUALIZAR_AL_TERMINAR', 'Actualizar los datos al terminar una corrida', CFG.ACTUALIZAR_AL_TERMINAR !== false),
+          kind: 'local'
+        })
+      ]
+    ));
 
     sections.push(this._section(
       'Salud de las métricas y del test (0-100)',
@@ -145,7 +178,7 @@ class QaAdmin extends HTMLElement {
         this._row({ name: 'Referencia de puntuación', desc: 'Mediana o promedio de las mediciones de repeticiones PASSED.', control: escapeHtml(refTxt), kind: 'ui' }),
         this._row({
           name: 'Valor de una métrica por commit',
-          desc: 'Métricas de tiempo: mínimo de las repeticiones PASSED. Conteos y memoria: mediana. Una celda vacía significa "no medido", no cero. La fila que el runner copia del commit anterior solo completa el tiempo: en las demás métricas se usa la medición propia del commit si la tiene.'
+          desc: 'Métricas de tiempo: mínimo de las repeticiones PASSED. Conteos y memoria: mediana. Una celda vacía significa «no medido», no cero. La fila que el runner copia del commit anterior solo completa el tiempo: en las demás métricas se usa la medición propia del commit si la tiene.'
         }),
         this._row({
           name: 'Objetivo de 100 puntos',
@@ -186,14 +219,14 @@ class QaAdmin extends HTMLElement {
       'Tolerancia mínima por métrica',
       'Piso de la tolerancia de ruido: la estimada desde el historial nunca baja de este valor. Hace falta porque la mayoría de los commits no toca el código de un test, así que la mediana de sus saltos tiende a 0. Las métricas de conteo no tienen: son deterministas.',
       tolMin.length
-        ? tolMin.map(c => this._row({ name: label(c), desc: c, control: this._num(`TOLERANCIA_MIN:${c}`, `Tolerancia mínima de ${label(c)}`), kind: 'config' }))
+        ? tolMin.map(c => this._row({ name: labelU(c), desc: c, control: this._num(`TOLERANCIA_MIN:${c}`, `Tolerancia mínima de ${label(c)}`), kind: 'config' }))
         : [this._row({ name: 'Sin tolerancias mínimas', desc: 'TOLERANCIA_MIN está vacío en config.json.' })]
     ));
 
     if (relativa) {
       sections.push(this._section(
         'Escala relativa por métrica',
-        'Fracción del objetivo que lleva la métrica de 100 a 0 puntos (0,5 = a la mitad más del objetivo, 0 puntos). "default" vale para las métricas sin valor propio.',
+        'Sin unidad: es la fracción del objetivo que lleva la métrica de 100 a 0 puntos (0,5 = a la mitad más del objetivo, 0 puntos). «default» vale para las métricas sin valor propio.',
         escala.length
           ? escala.map(c => this._row({ name: c === 'default' ? 'Por defecto' : label(c), desc: c, control: this._num(`ESCALA_RELATIVA:${c}`, `Escala de ${c}`), kind: 'config' }))
           : [this._row({ name: 'Sin escala', desc: 'ESCALA_RELATIVA está vacío en config.json: se usa la escala histórica.' })]
@@ -204,7 +237,7 @@ class QaAdmin extends HTMLElement {
       'Piso de ruido por métrica',
       'Tope máximo de la tolerancia de ruido, que se estima desde el historial (2σ de los saltos entre commits exitosos consecutivos) y nunca baja de la tolerancia mínima. Las métricas de tiempo usan el piso fijo y su objetivo es siempre la referencia. Las métricas de conteo no tienen piso.',
       piso.length
-        ? piso.map(c => this._row({ name: label(c), desc: c, control: this._num(`PISO:${c}`, `Piso de ${label(c)}`), kind: 'config' }))
+        ? piso.map(c => this._row({ name: labelU(c), desc: c, control: this._num(`PISO:${c}`, `Piso de ${label(c)}`), kind: 'config' }))
         : [this._row({ name: 'Sin pisos definidos', desc: 'PISO está vacío en config.json.' })]
     ));
 
@@ -212,20 +245,20 @@ class QaAdmin extends HTMLElement {
       'Consultas duplicadas (métrica absoluta)',
       'No se compara con la evolución del test ni entra en su salud; se evalúa sobre el último commit.',
       [
-        this._row({ name: 'Límite de 100 puntos (≤)', desc: 'Con esta cantidad de duplicadas o menos la métrica puntúa 100.', control: this._num('DUP_OK', 'Límite de 100 puntos', { step: '1' }), kind: 'config' }),
-        this._row({ name: 'Límite de 0 puntos (≥)', desc: 'Con esta cantidad o más puntúa 0; lineal entre ambos límites. Debe ser mayor que el anterior.', control: this._num('DUP_RISK', 'Límite de 0 puntos', { step: '1' }), kind: 'config' })
+        this._row({ name: 'Límite de 100 puntos (≤, consultas)', desc: 'Con esta cantidad de duplicadas o menos la métrica puntúa 100.', control: this._num('DUP_OK', 'Límite de 100 puntos', { step: '1' }), kind: 'config' }),
+        this._row({ name: 'Límite de 0 puntos (≥, consultas)', desc: 'Con esta cantidad o más puntúa 0; lineal entre ambos límites. Debe ser mayor que el anterior.', control: this._num('DUP_RISK', 'Límite de 0 puntos', { step: '1' }), kind: 'config' })
       ]
     ));
 
     sections.push(this._section(
       'Métricas no aplicables y etiquetas del sistema',
-      'Una métrica queda sin uso por una etiqueta de la sección 8 del caso. Para cada etiqueta, la verificación escribe y la aplicación solo lee; "!etiqueta" evita ambas.',
+      'Una métrica queda sin uso por una etiqueta de la sección 8 del caso. Para cada etiqueta, la verificación escribe y la aplicación solo lee; «!etiqueta» evita ambas.',
       etiquetas.length
         ? etiquetas.map(r => {
             if (r.dinamica === 'ajuste_salud') {
               return this._row({
                 name: `Etiqueta dinámica: ${r.id}`,
-                desc: `Se escribe a mano como <metrica>:sum_N o <metrica>:res_N (N de 0 a 100), una por métrica, con "!" delante para dejarla sin aplicar. sum_N sube la salud de la métrica un N % de lo que le falta para 100; res_N la baja un N % de lo que tiene. ${r.motivo || ''}`.trim(),
+                desc: `Se escribe a mano como <metrica>:sum_N o <metrica>:res_N (N de 0 a 100), una por métrica, con «!» delante para dejarla sin aplicar. sum_N sube la salud de la métrica un N % de lo que le falta para 100; res_N la baja un N % de lo que tiene. ${r.motivo || ''}`.trim(),
                 kind: 'file'
               });
             }
@@ -264,8 +297,8 @@ class QaAdmin extends HTMLElement {
       [
         this._row({
           name: 'Prioridades disponibles',
-          desc: `Para omitir un test se usa la etiqueta del sistema omitido; un "${QA_ETIQUETA_OMITIDO}" heredado en este campo se migra a ella al cargar el .csv.`,
-          control: QA_PRIORIDADES.map(p => renderBadge({ label: p.value, tone: p.tone, size: 'xs', pill: true, bordered: true, theme: t })).join(' ')
+          desc: `Para omitir un test se usa la etiqueta del sistema omitido; un «${QA_ETIQUETA_OMITIDO}» heredado en este campo se migra a ella al cargar el .csv.`,
+          control: QA_PRIORIDADES.map(p => renderBadge({ label: p.value, tone: p.tone, size: 'xs', theme: t })).join(' ')
         })
       ]
     ));
@@ -274,8 +307,10 @@ class QaAdmin extends HTMLElement {
       'Informes',
       'Preferencias guardadas al descargar un informe.',
       [
-        this._row({ name: 'Secciones activas', desc: 'Bloques de contenido marcados en el último informe descargado.', control: escapeHtml(String(prefs.blocks?.length ?? 0)), kind: 'file' }),
-        this._row({ name: 'Orden de las secciones', desc: 'Orden elegido dentro de cada hoja.', control: escapeHtml(Array.isArray(prefs.order) ? 'Personalizado' : 'Por defecto'), kind: 'file' })
+        ...[['test', 'por test'], ['story', 'por historia de usuario']].flatMap(([mode, lbl]) => [
+          this._row({ name: `Informe ${lbl}: secciones activas`, desc: `Bloques de contenido marcados en el último informe ${lbl} descargado.`, control: escapeHtml(String(prefs[mode].blocks?.length ?? 'Por defecto')), kind: 'file' }),
+          this._row({ name: `Informe ${lbl}: orden de las secciones`, desc: 'Orden elegido dentro de cada hoja.', control: escapeHtml(Array.isArray(prefs[mode].order) ? 'Personalizado' : 'Por defecto'), kind: 'file' })
+        ])
       ]
     ));
 
@@ -285,7 +320,7 @@ class QaAdmin extends HTMLElement {
         <div class="ad-err hidden" role="alert"></div>
         <div class="ad-actions">
           ${renderButton({ label: 'Descartar cambios', variant: 'ghost', size: 'sm', theme: t, dataset: { adAction: 'discard' } })}
-          ${renderButton({ label: '💾 Guardar cambios', variant: 'primary', size: 'sm', theme: t, title: 'Guardar los parámetros editables en config.json y recalcular', dataset: { adAction: 'save' } })}
+          ${renderButton({ label: 'Guardar cambios', variant: 'primary', size: 'sm', theme: t, title: 'Guardar los parámetros editables y recalcular', dataset: { adAction: 'save' } })}
         </div>
       </div>
     `;
@@ -317,6 +352,8 @@ class QaAdmin extends HTMLElement {
       else scalars[key] = num;
     }
 
+    for (const chk of this._wrap.querySelectorAll('[data-ad-check]')) scalars[chk.dataset.adCheck] = chk.checked;
+
     if (!(scalars.DUP_RISK > scalars.DUP_OK)) {
       return this._setErr('El límite de 0 puntos debe ser mayor que el de 100 puntos.');
     }
@@ -335,7 +372,7 @@ class QaAdmin extends HTMLElement {
         return;
       }
       this._render();
-      showToast('✔ Parámetros guardados en config.json', 'ok');
+      showToast('Parámetros guardados', 'ok');
       this.dispatchEvent(new CustomEvent('admin-config-change', {
         bubbles: true,
         composed: true,

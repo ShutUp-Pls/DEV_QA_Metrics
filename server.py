@@ -26,6 +26,65 @@ from urllib.parse import parse_qs, urlparse
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
+CONFIG_PATH = os.path.join(APP_DIR, "config.json")
+CONFIG_LOCAL_PATH = os.path.join(APP_DIR, "config.local.json")
+# Lo propio de cada equipo: va en config.local.json, que git ignora. El resto, en config.json, es de todos.
+CONFIG_LOCAL_KEYS = ("RUTAS_DEFECTO", "REPORT_PREFS", "ACTUALIZAR_AL_TERMINAR")
+_config_lock = threading.Lock()
+
+
+def _read_json_file(path):
+    """Objeto JSON de un archivo ({} si no existe). Lanza ValueError si no es válido."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except ValueError as e:
+        raise ValueError(f"{os.path.basename(path)} no es un JSON válido: {e}") from e
+    if not isinstance(data, dict):
+        raise ValueError(f"{os.path.basename(path)} debe contener un objeto JSON")
+    return data
+
+
+def _write_json_file(path, data):
+    fd, tmp_path = tempfile.mkstemp(prefix=".qa_cfg_", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
+def read_config():
+    """config.json con lo de config.local.json encima."""
+    with _config_lock:
+        shared = _read_json_file(CONFIG_PATH)
+        if not shared:
+            raise ValueError("No se encontró config.json o está vacío")
+        return {**shared, **_read_json_file(CONFIG_LOCAL_PATH)}
+
+
+def write_config(cfg):
+    """
+    Reparte la configuración completa entre config.local.json (CONFIG_LOCAL_KEYS) y config.json. Solo escribe
+    el archivo que cambia: guardar la ruta o las preferencias no toca el que está en git.
+    """
+    if not isinstance(cfg, dict) or not any(k not in CONFIG_LOCAL_KEYS for k in cfg):
+        raise ValueError("Configuración incompleta: no se guardó nada")
+    shared = {k: v for k, v in cfg.items() if k not in CONFIG_LOCAL_KEYS}
+    with _config_lock:
+        prev_local = _read_json_file(CONFIG_LOCAL_PATH)
+        local = {**prev_local, **{k: cfg[k] for k in CONFIG_LOCAL_KEYS if k in cfg}}
+        # Primero el local: si falla, config.json conserva las claves que aún tuviera de antes
+        if local != prev_local:
+            _write_json_file(CONFIG_LOCAL_PATH, local)
+        if shared != _read_json_file(CONFIG_PATH):
+            _write_json_file(CONFIG_PATH, shared)
+
 
 def _strip_outer_quotes(raw):
     s = str(raw or "").strip()
@@ -354,6 +413,13 @@ class RunnerManager:
                 return False, "Ya hay una ejecución en curso."
             return self._launch_locked(argv, env, self._meta_of(payload), "No se pudo iniciar el proceso")
 
+    def command_for(self, payload):
+        """(True, comando) tal como se lanzaría el payload, o (False, mensaje). No ejecuta nada."""
+        built = self._build_run(payload)
+        if not built[0]:
+            return built
+        return True, " ".join(shlex.quote(a) for a in built[1])
+
     def enqueue(self, payload):
         """Añade una corrida a la cola; si no hay nada en curso ni la cola está en pausa, la lanza."""
         built = self._build_run(payload)
@@ -406,7 +472,7 @@ class RunnerManager:
     def _meta_of(payload):
         meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
         return {
-            "storyKey": str(meta.get("storyKey") or ""),
+            "storyKeys": [str(k) for k in meta.get("storyKeys") or []],
             "label": str(meta.get("label") or ""),
             "detail": str(meta.get("detail") or ""),
         }
@@ -503,7 +569,10 @@ class RunnerManager:
         return h.get("logs", []), False, h.get("exit_code")
 
     def _build_run(self, payload):
-        """Valida el payload y arma (True, argv, env) o (False, mensaje)."""
+        """Valida el payload y arma (True, argv, env) o (False, mensaje).
+
+        Todo lo que decide la corrida va en argv: es el comando que se muestra y se copia, y
+        pegado en una terminal debe hacer lo mismo que aquí. No añadir nada a env."""
         if not os.path.isfile(self.script_path):
             return False, f"No se encontró el script en: {self.script_path}"
 
@@ -513,10 +582,8 @@ class RunnerManager:
         if not os.path.isdir(repo):
             return False, f"La ruta del proyecto no existe: {repo}"
 
-        argv = ["bash", self.script_path]
+        argv = ["bash", self.script_path, "--repo", repo]
         env = os.environ.copy()
-        env["PYTHONUNBUFFERED"] = "1"
-        env["REPO"] = repo
 
         us = str(payload.get("us") or "").strip()
         csv_rel = _normalize_rel_path(payload.get("csv") or "")
@@ -525,7 +592,6 @@ class RunnerManager:
         commits = str(payload.get("commits") or "").strip()
         replace = bool(payload.get("replace", False))
         extra = str(payload.get("extra") or "").strip()
-        strict_test = str(payload.get("strictTest") or "").strip()
 
         branch = str(payload.get("branch") or "").strip()
         fuente = str(payload.get("fuente") or "").strip()
@@ -533,11 +599,16 @@ class RunnerManager:
         execs = payload.get("execs")
         timeout = payload.get("timeout")
 
-        if strict_test:
-            if not csv_rel:
-                return False, "Modo detallado estricto requiere un CSV objetivo (--csv)."
-            tests = strict_test
-
+        if branch:
+            argv += ["--rama", branch]
+        if execs is not None and str(execs).isdigit() and int(execs) >= 1:
+            argv += ["--ejecuciones", str(int(execs))]
+        if fuente in ("worktree", "rama"):
+            argv += ["--fuente", fuente]
+        if venv:
+            argv += ["--venv", venv]
+        if timeout is not None and str(timeout).isdigit():
+            argv += ["--timeout", str(int(timeout))]
         if us:
             argv += ["--us", us]
         if csv_rel:
@@ -546,24 +617,10 @@ class RunnerManager:
             argv += ["--py", py_rel]
         if tests:
             argv += ["--test", tests]
-        if strict_test:
-            argv.append("--estricto")
-            env["SOLO_TEST_ESTRICTO"] = strict_test
         if commits:
             argv += ["--commit", commits]
         if replace:
             argv.append("--reemplazar")
-
-        if branch:
-            env["RAMA"] = branch
-        if fuente in ("worktree", "rama"):
-            env["FUENTE"] = fuente
-        if venv:
-            env["VENV"] = venv
-        if execs is not None and str(execs).isdigit() and int(execs) >= 1:
-            env["EJECUCIONES"] = str(int(execs))
-        if timeout is not None and str(timeout).isdigit():
-            env["TIMEOUT"] = str(int(timeout))
 
         if extra:
             try:
@@ -619,6 +676,32 @@ class RunnerManager:
             return False, str(e)
 
 
+XLSX_SCRIPT = os.path.join(APP_DIR, "features", "report", "libro_xlsx.py")
+XLSX_TIMEOUT_S = 300
+
+
+def build_xlsx(payload):
+    """Libro de Excel del proyecto (features/report/libro_xlsx.py). Va en un proceso aparte: usa mucha memoria y así se libera al terminar."""
+    stories = payload.get("historias") if isinstance(payload, dict) else None
+    if not isinstance(stories, list) or not stories:
+        raise ValueError("No hay historias para exportar")
+    for h in stories:
+        path = str(h.get("csv") or "")
+        if path and not (path.lower().endswith(".csv") and os.path.isfile(path)):
+            raise ValueError(f"No se encuentra el .csv de {h.get('id') or 'una historia'}: {path}")
+    with tempfile.TemporaryDirectory(prefix="qa_xlsx_") as tmp:
+        out = os.path.join(tmp, "libro.xlsx")
+        res = subprocess.run(
+            [sys.executable, "-B", XLSX_SCRIPT, out],
+            input=json.dumps(payload).encode("utf-8"), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=XLSX_TIMEOUT_S,
+        )
+        if res.returncode != 0:
+            lines = res.stderr.decode("utf-8", "replace").strip().splitlines()
+            raise ValueError(lines[-1] if lines else "No se pudo generar el libro")
+        with open(out, "rb") as f:
+            return f.read()
+
+
 def make_handler(runner: RunnerManager):
     class Handler(SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
@@ -645,6 +728,12 @@ def make_handler(runner: RunnerManager):
         def do_GET(self):
             parsed = urlparse(self.path)
             qs = parse_qs(parsed.query)
+
+            if parsed.path == "/api/config":
+                try:
+                    return self._send_json({"ok": True, "config": read_config()})
+                except (OSError, ValueError) as e:
+                    return self._send_json({"ok": False, "error": str(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
             if parsed.path == "/api/runner/status":
                 return self._send_json(runner.status())
@@ -680,13 +769,16 @@ def make_handler(runner: RunnerManager):
                     with os.scandir(resolved) as it:
                         for entry in sorted(it, key=lambda e: e.name.lower()):
                             try:
+                                item = {"name": entry.name, "path": entry.path}
                                 if entry.is_dir():
-                                    kind = "directory"
+                                    item.update(kind="directory", link=entry.is_symlink())
                                 elif entry.is_file():
-                                    kind = "file"
+                                    # El mapa del repositorio compara tamaño y fecha para releer solo lo que cambió
+                                    st = entry.stat()
+                                    item.update(kind="file", size=st.st_size, mtime=int(st.st_mtime * 1000))
                                 else:
                                     continue
-                                entries.append({"name": entry.name, "kind": kind, "path": entry.path})
+                                entries.append(item)
                             except OSError:
                                 continue
                 except PermissionError:
@@ -726,6 +818,28 @@ def make_handler(runner: RunnerManager):
                     "name": os.path.basename(resolved),
                     "content": content,
                 })
+
+            # Los bytes tal cual: el mapa del repositorio enseña también imágenes
+            if parsed.path == "/api/fs/raw":
+                raw = (qs.get("path") or [""])[0]
+                resolved = os.path.abspath(os.path.expanduser(_strip_outer_quotes(raw)))
+                if not os.path.isfile(resolved):
+                    return self._send_json({"ok": False, "error": "Archivo no encontrado"}, HTTPStatus.NOT_FOUND)
+                try:
+                    with open(resolved, "rb") as f:
+                        body = f.read()
+                except OSError as e:
+                    return self._send_json({"ok": False, "error": str(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                # Un .svg solo se pinta en un <img> si declara su tipo; el resto se abre como descarga
+                es_svg = resolved.lower().endswith(".svg")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/svg+xml" if es_svg else "application/octet-stream")
+                self.send_header("Content-Disposition", "attachment")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
 
             if parsed.path == "/api/runner/stream":
                 idx = int(qs.get("from", ["0"])[0])
@@ -827,25 +941,32 @@ def make_handler(runner: RunnerManager):
                     return self._send_json({"ok": False, "error": str(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
                 return self._send_json({"ok": True, "deleted": True, "path": resolved})
 
+            if parsed.path == "/api/report/xlsx":
+                try:
+                    payload = self._read_json_body()
+                except json.JSONDecodeError:
+                    return self._send_json({"ok": False, "error": "JSON inválido"}, HTTPStatus.BAD_REQUEST)
+                try:
+                    body = build_xlsx(payload)
+                except (ValueError, OSError, subprocess.TimeoutExpired) as e:
+                    return self._send_json({"ok": False, "error": str(e)}, HTTPStatus.UNPROCESSABLE_ENTITY)
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
             if parsed.path == "/api/config":
                 try:
                     cfg_data = self._read_json_body()
                 except json.JSONDecodeError:
                     return self._send_json({"ok": False, "error": "JSON inválido"}, HTTPStatus.BAD_REQUEST)
-                cfg_path = os.path.join(APP_DIR, "config.json")
                 try:
-                    fd, tmp_path = tempfile.mkstemp(prefix=".qa_cfg_", dir=APP_DIR)
-                    try:
-                        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-                            f.write(json.dumps(cfg_data, indent=2, ensure_ascii=False) + "\n")
-                        os.replace(tmp_path, cfg_path)
-                    except Exception:
-                        if os.path.exists(tmp_path):
-                            os.unlink(tmp_path)
-                        raise
+                    write_config(cfg_data)
                 except Exception as e:
                     return self._send_json({"ok": False, "error": str(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
-                return self._send_json({"ok": True, "path": cfg_path})
+                return self._send_json({"ok": True})
 
             if parsed.path == "/api/runner/run":
                 try:
@@ -858,6 +979,16 @@ def make_handler(runner: RunnerManager):
                     status = HTTPStatus.CONFLICT if "en curso" in str(info) else HTTPStatus.BAD_REQUEST
                     return self._send_json({"ok": False, "error": info}, status)
                 return self._send_json({"ok": True, **info})
+
+            if parsed.path == "/api/runner/command":
+                try:
+                    payload = self._read_json_body()
+                except json.JSONDecodeError:
+                    return self._send_json({"ok": False, "error": "JSON inválido"}, HTTPStatus.BAD_REQUEST)
+                ok, info = runner.command_for(payload)
+                if not ok:
+                    return self._send_json({"ok": False, "error": info}, HTTPStatus.BAD_REQUEST)
+                return self._send_json({"ok": True, "command": info})
 
             if parsed.path == "/api/runner/queue":
                 try:

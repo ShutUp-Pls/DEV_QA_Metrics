@@ -6,7 +6,7 @@
   gap: var(--cl-gap, 0.45rem);
   min-width: 0;
   width: 100%;
-  --_mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --_mono: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   --_cl-pri: #555;
   --_cl-txt: #111;
   --_cl-sec: #444;
@@ -37,15 +37,15 @@
   --_cl-txt: var(--txt, #1f2937);
   --_cl-sec: var(--sec, #4b5563);
   --_cl-mut: var(--mut, #6b7280);
-  --_cl-in-bg: #fff;
+  --_cl-in-bg: var(--card, #fff);
   --_cl-in-bd: var(--n-300, #d1d5db);
-  --_cl-focus-ring: rgba(37, 99, 235, .15);
-  --_cl-list-bg: #fff;
+  --_cl-focus-ring: color-mix(in srgb, var(--pri, #2563eb) 15%, transparent);
+  --_cl-list-bg: var(--card, #fff);
   --_cl-list-bd: var(--bd, #e5e7eb);
-  --_cl-item-bd: #f3f4f6;
-  --_cl-item-hover: #f8fafc;
-  --_cl-item-sel: #eff6ff;
-  --_cl-item-title: #111827;
+  --_cl-item-bd: var(--bd, #e5e7eb);
+  --_cl-item-hover: var(--n-200, #f3f4f6);
+  --_cl-item-sel: transparent;
+  --_cl-item-title: var(--txt, #111827);
 }
 :host([theme="dark"]) {
   --_cl-pri: #3b82f6;
@@ -62,6 +62,14 @@
   --_cl-item-sel: rgba(37, 99, 235, .22);
   --_cl-item-title: #f3f4f6;
 }
+
+/* fill: la lista ocupa el alto disponible, pegada a los bordes de su contenedor */
+:host([fill]) { flex: 1 1 0; min-height: 0; }
+:host([fill]) .cl-root { flex: 1 1 0; min-height: 0; }
+:host([fill]) .cl-toolbar { padding: 0 14px; }
+:host([fill]) .cl-list { flex: 1 1 0; min-height: 0; max-height: none; border-width: 1px 0; border-radius: 0; background: transparent; }
+:host([fill]) .cl-item { padding: 5px 14px; }
+:host([fill]) .cl-summary { padding: 0 14px 8px; }
 
 * { box-sizing: border-box; }
 .hidden { display: none !important; }
@@ -84,22 +92,23 @@
 .cl-search {
   flex: 1 1 170px;
   min-width: 0;
-  padding: var(--cl-search-pad, 0.36rem 0.55rem);
+  height: 28px;
+  padding: var(--cl-search-pad, 0 9px);
   border: 1px solid var(--cl-input-border, var(--_cl-in-bd));
-  border-radius: var(--cl-input-radius, var(--_cl-in-r));
+  border-radius: 6px;
   background: var(--cl-input-bg, var(--_cl-in-bg));
   color: var(--cl-color, var(--_cl-txt));
   font-family: inherit;
-  font-size: 0.8rem;
+  font-size: 13px;
 }
 .cl-search:focus {
   outline: 0;
   border-color: var(--_cl-focus-bd);
-  box-shadow: 0 0 0 2px var(--_cl-focus-ring);
+  box-shadow: 0 0 0 1px var(--_cl-focus-bd);
 }
 .cl-search:disabled {
   opacity: 0.55;
-  cursor: not-allowed;
+  cursor: default;
 }
 
 .cl-actions {
@@ -126,13 +135,13 @@
   padding: var(--cl-item-pad, 0.38rem 0.6rem);
   border-bottom: 1px solid var(--cl-item-border, var(--_cl-item-bd));
   cursor: pointer;
-  font-size: 0.79rem;
+  font-size: 12.5px;
   transition: background-color 0.1s;
 }
 .cl-item:last-child { border-bottom: 0; }
 .cl-item:hover { background: var(--cl-item-hover, var(--_cl-item-hover)); }
 .cl-item.is-selected { background: var(--cl-item-selected, var(--_cl-item-sel)); }
-.cl-item.is-disabled { opacity: 0.55; cursor: not-allowed; }
+.cl-item.is-disabled { opacity: 0.55; cursor: default; }
 .cl-item.is-disabled:hover { background: transparent; }
 
 .cl-item input {
@@ -141,7 +150,7 @@
   flex-shrink: 0;
   accent-color: var(--cl-pri, var(--_cl-pri));
 }
-.cl-item.is-disabled input { cursor: not-allowed; }
+.cl-item.is-disabled input { cursor: default; }
 
 .cl-item-icon {
   font-size: 0.78rem;
@@ -155,23 +164,23 @@
   text-overflow: ellipsis;
   white-space: var(--cl-label-white-space, nowrap);
   font-family: var(--cl-mono, var(--_mono));
-  font-size: 0.76rem;
+  font-size: 12px;
   color: var(--cl-item-color, var(--_cl-item-title));
 }
 .cl-item-label.is-strong {
   flex: 0 0 auto;
-  font-size: 0.77rem;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 /* Fila activable (atributo activatable): desde la leyenda hacia la derecha abre el elemento sin marcarlo */
 .cl-item.is-activatable:hover .cl-item-label { text-decoration: underline; }
-.cl-item.is-active { box-shadow: inset 3px 0 0 var(--cl-pri, var(--_cl-pri)); }
-.cl-item.is-active .cl-item-label { font-weight: 700; }
+.cl-item.is-active { box-shadow: inset 2px 0 0 var(--cl-pri, var(--_cl-pri)); background: var(--cl-item-hover, var(--_cl-item-hover)); }
+.cl-item.is-active .cl-item-label { font-weight: 600; }
 
 .cl-item-meta {
   font-family: var(--cl-mono, var(--_mono));
-  font-size: 0.73rem;
+  font-size: 12px;
   color: var(--cl-muted, var(--_cl-mut));
   white-space: nowrap;
   flex-shrink: 0;
@@ -186,6 +195,36 @@
   flex-wrap: wrap;
 }
 
+.cl-item-numbers {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  flex-shrink: 0;
+}
+.cl-item-number {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-shrink: 0;
+  font-size: 0.7rem;
+  color: var(--cl-muted, var(--_cl-mut));
+}
+.cl-item-number input {
+  width: 3.5rem;
+  padding: 0.12rem 0.2rem 0.12rem 0.35rem;
+  border: 1px solid var(--cl-input-border, var(--_cl-in-bd));
+  border-radius: var(--cl-input-radius, var(--_cl-in-r));
+  background: var(--cl-input-bg, var(--_cl-in-bg));
+  color: var(--cl-color, var(--_cl-txt));
+  font: inherit;
+  cursor: text;
+}
+.cl-item-number input:focus {
+  outline: 0;
+  border-color: var(--_cl-focus-bd);
+  box-shadow: 0 0 0 1px var(--_cl-focus-bd);
+}
+
 .cl-empty {
   padding: 0.85rem;
   text-align: center;
@@ -194,9 +233,8 @@
 }
 
 .cl-summary {
-  font-size: 0.75rem;
-  color: var(--cl-summary-color, var(--_cl-sec));
-  font-weight: 600;
+  font-size: 12px;
+  color: var(--cl-summary-color, var(--_cl-mut));
 }
 
 /* Reordenamiento por arrastre (atributo sortable) */
@@ -218,5 +256,8 @@
 /* Elementos que comparten fila (atributo columns) */
 .cl-row { display: flex; flex-shrink: 0; border-bottom: 1px solid var(--cl-item-border, var(--_cl-item-bd)); }
 .cl-row:last-child { border-bottom: 0; }
-.cl-row .cl-item { flex: 1 1 0; min-width: 0; border-bottom: 0; }
-.cl-row .cl-item + .cl-item { border-left: 1px dashed var(--cl-list-border, var(--_cl-list-bd)); }
+.cl-row .cl-item { flex: 1 1 0; min-width: 0; border-bottom: 0; flex-wrap: wrap; }
+.cl-row .cl-item-label { flex: 1 1 4rem; }
+/* En columnas no caben el nombre y los números en una línea: los números bajan a la siguiente */
+.cl-row .cl-item-numbers { flex: 1 0 100%; flex-wrap: wrap; justify-content: flex-end; }
+.cl-row .cl-item + .cl-item { border-left: 1px solid var(--cl-list-border, var(--_cl-list-bd)); }

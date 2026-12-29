@@ -25,20 +25,20 @@
 
 :host([theme]:not([theme="default"])) {
   --_tb-rad: var(--rad, 0.5rem);
-  --_tb-btn-rad: 0.4rem;
+  --_tb-btn-rad: 7px;
   --_tb-sep: var(--tabs-border, var(--_tb-bd));
   --_tb-tr: background-color 0.14s, color 0.14s, border-color 0.14s;
 }
 :host([theme="light"]) {
   --_tb-bg: var(--card, #fff);
-  --_tb-bar-bg: #f9fafb;
+  --_tb-bar-bg: var(--card, #f9fafb);
   --_tb-color: var(--txt, #1f2937);
   --_tb-mut: var(--sec, #4b5563);
-  --_tb-bd: var(--bd, #e5e7eb);
-  --_tb-hover-bg: rgba(229, 231, 235, 0.7);
-  --_tb-hover-color: #111827;
+  --_tb-bd: var(--n-300, #d1d5db);
+  --_tb-hover-bg: var(--n-200, #f3f4f6);
+  --_tb-hover-color: var(--txt, #111827);
   --_tb-active-bg: var(--card, #fff);
-  --_tb-active-color: var(--pri-d, #1d4ed8);
+  --_tb-active-color: var(--txt, #1f2937);
   --_tb-accent: var(--pri, #2563eb);
   --_tb-focus: var(--pri, #2563eb);
 }
@@ -75,22 +75,31 @@
   border-radius: 0;
   background: transparent;
 }
+/* fill: el contenedor ocupa el alto de su padre y cada panel resuelve su propio desplazamiento */
+:host([fill]) { height: 100%; min-height: 0; }
+:host([fill]) .tabs-shell { height: 100%; }
+:host([fill]) .tabs-body { flex: 1 1 0; min-height: 0; padding: var(--tabs-body-pad, 0); }
+:host([fill]) ::slotted([data-tab]) { height: 100%; min-height: 0; }
+:host([fill][stable-size]) .tabs-body { grid-template-rows: minmax(0, 1fr); }
+/* hide-header: las pestañas se gobiernan desde fuera (setValue) */
+:host([hide-header]) .tabs-header { display: none; }
 
 .tabs-header {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 0.5rem;
-  padding: var(--tabs-bar-pad, 0.38rem 0.65rem 0);
+  gap: 8px;
+  padding: var(--tabs-bar-pad, 5px 8px 0);
   background: var(--tabs-bar-bg, var(--_tb-bar-bg));
   border-bottom: 1px solid var(--_tb-sep);
   min-width: 0;
+  flex: none;
 }
 
 .tabs-bar {
   display: flex;
   align-items: flex-end;
-  gap: var(--tabs-gap, 0.25rem);
+  gap: var(--tabs-gap, 2px);
   min-width: 0;
   flex: 1 1 auto;
   margin-bottom: -1px;
@@ -102,9 +111,9 @@
 .tabs-header-end {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
+  gap: 6px;
   flex-shrink: 0;
-  padding-bottom: 0.35rem;
+  padding-bottom: 5px;
 }
 
 .tab-btn {
@@ -112,16 +121,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.35rem;
-  padding: var(--tabs-btn-pad, 0.45rem 0.9rem);
+  gap: 6px;
+  height: 30px;
+  padding: var(--tabs-btn-pad, 0 11px);
   border: 1px solid transparent;
-  border-bottom: 1px solid transparent;
   border-radius: var(--_tb-btn-rad) var(--_tb-btn-rad) 0 0;
   background: transparent;
   color: var(--tabs-muted, var(--_tb-mut));
   font-family: inherit;
-  font-size: var(--tabs-font-size, 0.83rem);
-  font-weight: 600;
+  font-size: var(--tabs-font-size, 12.5px);
   line-height: 1.25;
   white-space: nowrap;
   cursor: pointer;
@@ -131,8 +139,7 @@
   flex: 1 1 0;
 }
 :host([size="sm"]) .tab-btn {
-  padding: var(--tabs-btn-pad, 0.34rem 0.72rem);
-  font-size: var(--tabs-font-size, 0.78rem);
+  height: 26px;
 }
 .tab-btn:hover:not(.active):not(:disabled) {
   background: var(--tabs-hover-bg, var(--_tb-hover-bg));
@@ -144,7 +151,7 @@
   border-color: var(--_tb-sep);
   border-bottom-color: var(--tabs-active-bg, var(--_tb-active-bg));
   box-shadow: inset 0 2px 0 var(--tabs-accent, var(--_tb-accent));
-  font-weight: 700;
+  font-weight: 600;
 }
 :host([theme]:not([theme="default"])) .tab-btn:focus-visible {
   outline: 2px solid var(--_tb-focus);
@@ -156,18 +163,18 @@
   height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: var(--tabs-ind-idle, #9ca3af);
+  background: var(--tabs-ind-idle, var(--mut, #9ca3af));
 }
 .tab-ind.run { background: var(--tabs-ind-run, var(--_tb-accent)); animation: tabIndPulse 1.2s infinite; }
-.tab-ind.ok { background: var(--tabs-ind-ok, #16a34a); }
-.tab-ind.warn { background: var(--tabs-ind-warn, #f59e0b); }
-.tab-ind.err { background: var(--tabs-ind-err, #dc2626); }
+.tab-ind.ok { background: var(--tabs-ind-ok, var(--ok, #16a34a)); }
+.tab-ind.warn { background: var(--tabs-ind-warn, var(--risk, #f59e0b)); }
+.tab-ind.err { background: var(--tabs-ind-err, var(--crit, #dc2626)); }
 @keyframes tabIndPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .tab-ind.run { animation: none; } }
 
 .tab-btn:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  cursor: default;
 }
 
 .tabs-body {
