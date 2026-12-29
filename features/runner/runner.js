@@ -42,7 +42,7 @@ registerFeatureState(FEATURE_NAME, RUNNER_INITIAL_STATE);
 
 const DEFAULT_CONFIG = Object.freeze({
   rama: 'main',
-  ejecuciones: 7,
+  ejecuciones: 5,
   fuente: 'worktree',
   venv: '',
   timeout: 0
@@ -654,7 +654,7 @@ export class QaRunner extends HTMLElement {
     }
 
     const prefs = loadPrefs();
-    this._execs.value = prefs.execs || this._config.ejecuciones || 7;
+    this._execs.value = prefs.execs || this._config.ejecuciones || 5;
 
     this._configLoaded = true;
     this._renderCommandPreview();
