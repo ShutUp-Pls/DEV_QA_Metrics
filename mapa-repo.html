@@ -1036,6 +1036,9 @@ function nivelActual() { // entero: hasta dónde está todo abierto; hondo: la c
 const notaDe = o => { const n = E.notas[o.id]; return n && !n.borrada ? n : null; };
 const crecio = (o, n) => n && o.valor != null && n.valor != null && o.valor > n.valor * 1.5;
 const estadoDe = o => { const n = notaDe(o); return !n ? 'obs' : n.estado === 'pendiente' ? 'pen' : crecio(o, n) ? 'obs' : 'jus'; };
+/* Los de un diagrama son los que hablan de lo que enseña: los de relaciones, si alguna de las suyas está; los de un
+   archivo, si está el archivo. En el del proyecto están todos. */
+const deAqui = (o, S = E.ambito) => !S || (o.aristas.length ? o.aristas.some(id => S.aristas.has(id)) : (o.tipo === 'iguales' ? o.archivos : o.archivos.slice(0, 1)).some(r => S.archivos.has(r)));
 const enEstado = (...s) => E.m.observaciones.filter(o => s.includes(estadoDe(o)));
 function guardarNotas() { if (!guardar('notas:' + E.nombre, E.notas)) avisar('El navegador no dejó guardar la nota. Expórtala antes de cerrar.'); }
 function fundirNotas(t) { try { const j = JSON.parse(t); for (const [k, n] of Object.entries(j.notas || {})) if (n && typeof n === 'object' && (n.borrada || typeof n.texto === 'string') && (!E.notas[k] || (n.fecha || '') > (E.notas[k].fecha || ''))) E.notas[k] = n; guardar('notas:' + E.nombre, E.notas); return true; } catch { return false; } }
@@ -1421,7 +1424,7 @@ function dibujar(t) {
     l.p.forEach((q, n) => { const u = n === l.p.length - 1, p = s.o ? q : acortar(q, sR, l.doble && !n, u); if (!n) cx.moveTo(p[0], p[1]); cx.bezierCurveTo(p[2], p[3], p[4], p[5], p[6], p[7]); if (s.o) return; if (u) puntas.push([q, C[l.k]]); if (l.doble && !n) puntas.push([alReves(q), C[l.k]]); }); cx.stroke(); }
   cx.setLineDash([]);
   // nodos
-  const lejanos = [], dif = E.dif, conObs = E.conObs || new Set();
+  const lejanos = [], dif = E.dif, conObs = obsPorArchivo();
   for (const b of E.cajas.values()) { if (b.t === 'c' && !b.plegada) continue; const g = G(b); if (!dentro(g)) continue; const s = R && E.resalte.nod.get(b.id), ap = R && !s && b.id !== selId; cx.globalAlpha = (g.o ?? 1) * (ap ? .38 : 1);
     const esA = b.t === 'a', col = esA ? colorTipo(b.ref.leng) : C.tinta2;
     if (!esA) { rr(g.x + 4, g.y + 4, g.w, g.h, 5); cx.fillStyle = C.p1; cx.fill(); cx.strokeStyle = C.linea; cx.lineWidth = Math.max(1, fino * .8); cx.stroke(); }
@@ -1576,7 +1579,7 @@ function enfocar() {
 function pararEn(p) {
   const f = E.foco || E.ambito; if (!f || !f.ps[p] || p === f.p) return;
   if (f === E.foco) { f.p = p; calcularResalte(); if (E.sel.t === 'a') asomar(idDe(E.sel.id)); return pintar(); }
-  detener(f, p); informar(); if (!vista.manual) nivelLegible(); rehacer(); encajar();
+  detener(f, p); informar(); if (!vista.manual) nivelLegible(); rehacer(); encajar(); if (vista === activa) panel(); // con más o menos relación a la vista, otros code smells
 }
 const pasarParada = d => { const f = E.foco || E.ambito; if (f) pararEn(f.p + d); };
 /* Un diagrama nuevo se abre lo más desglosado que se lea bien. Si nada cabe, como estaban las carpetas donde se
@@ -1705,7 +1708,7 @@ const menuArriba = (b, ops, titulo) => { const v = vista, r = b.getBoundingClien
 /* El nombre y los datos de un nodo, junto al ratón. */
 function globo(q, x, y) {
   const g = $('#globo'); let h = '';
-  if (q.nodo && q.nodo.t === 'a') { const a = q.nodo.ref, o = E.obsDe.get(a.ruta) || [], n = l => l.filter(e => e.k !== 'mencion').length; h = `<b>${esc(a.ruta)}</b><div>Importa de ${n(a.sale)} · Exporta a ${n(a.entra)}${a.externos.size ? ' · ' + plural(a.externos.size, 'paquete externo', 'paquetes externos') : ''}</div>` + [...new Set(o.map(x => TIPOS[x.tipo]))].map(T => `<div style="color:var(--ojo)">${T.n}: ${T.es.toLowerCase()}</div>`).join(''); }
+  if (q.nodo && q.nodo.t === 'a') { const a = q.nodo.ref, o = obsPorArchivo().get(a.ruta) || [], n = l => l.filter(e => e.k !== 'mencion').length; h = `<b>${esc(a.ruta)}</b><div>Importa de ${n(a.sale)} · Exporta a ${n(a.entra)}${a.externos.size ? ' · ' + plural(a.externos.size, 'paquete externo', 'paquetes externos') : ''}</div>` + [...new Set(o.map(x => TIPOS[x.tipo]))].map(T => `<div style="color:var(--ojo)">${T.n}: ${T.es.toLowerCase()}</div>`).join(''); }
   else if (q.nodo) h = `<b>${esc(q.nodo.ref.ruta)}/</b><div>${cuantos(q.nodo)} · doble clic para ${q.nodo.plegada ? 'desplegar' : 'plegar'}</div>`;
   if (!h) { g.hidden = true; return; } g.innerHTML = h; g.hidden = false; const w = g.offsetWidth, a = g.offsetHeight; g.style.left = Math.max(6, x + 14 + w <= innerWidth - 8 ? x + 14 : innerWidth - w - 8) + 'px'; g.style.top = Math.max(6, y + 18 + a <= innerHeight ? y + 18 : y - a - 10 >= 0 ? y - a - 10 : innerHeight - a - 8) + 'px';
 }
@@ -1760,7 +1763,7 @@ function abrir(ruta, op = {}) {
   const a = E.m.archivos.get(ruta); if (!a) return; irDonde([ruta]); revelar([ruta]); E.sel = {t: 'a', id: ruta}; if (op.rel) E.sel.rel = op.rel; if (!op.callado) apuntar({t: 'a', id: ruta, linea: op.linea}); calcularResalte(); verArchivo(a, op); panel(); luego(() => { medirLienzo(); asomar(idDe(ruta), op.quieto); });
 }
 function elegirCarpeta(ruta, callado) { if (E.ambito && ![...E.ambito.archivos].some(r => r.startsWith(ruta + '/'))) irDonde([...N.archivosDe(E.m.carpetas.get(ruta))].map(([r]) => r)); E.sel = {t: 'c', id: ruta}; if (!callado) apuntar({t: 'c', id: ruta}); calcularResalte(); verCarpeta(E.m.carpetas.get(ruta)); panel(); luego(() => { medirLienzo(); const b = E.cajas.get('c:' + ruta); if (b) { const x = b.x * E.cam.z + E.cam.x, y = b.y * E.cam.z + E.cam.y; if (x > VW - 90 || y > VH - 50 || x + b.w * E.cam.z < 40 || y + b.h * E.cam.z < 30) encajar([b]); } pintar(); }); }
-function verObservacion(o) { irDonde(o.archivos); revelar(o.archivos); E.sel = {t: 'o', id: o.id}; cerrarVisor(); calcularResalte(); panel(); luego(() => { medirLienzo(); const ids = new Set(o.archivos.map(idDe)); if (E.resalte) for (const l of E.resalte.lin.keys()) { ids.add(l.A.id); ids.add(l.B.id); } encajar([...ids].map(i => E.cajas.get(i)).filter(Boolean)); }); }
+function verObservacion(o) { if (!deAqui(o)) { activar(proyecto); avisar('Ese code smell no es de esa pestaña: se muestra en el proyecto.'); } revelar(E.ambito ? o.archivos.filter(r => E.ambito.archivos.has(r)) : o.archivos); E.sel = {t: 'o', id: o.id}; cerrarVisor(); calcularResalte(); panel(); luego(() => { medirLienzo(); const ids = new Set(o.archivos.map(idDe)); if (E.resalte) for (const l of E.resalte.lin.keys()) { ids.add(l.A.id); ids.add(l.B.id); } encajar([...ids].map(i => E.cajas.get(i)).filter(Boolean)); }); }
 function aislar(ruta, nivel = 1) { E.aislar = ruta ? {ruta, nivel} : null; rehacer(); avisoAislar(); encajar(); }
 function avisoAislar() { $('#av-aislar')?.remove(); const a = E.aislar; if (!a) return; const d = document.createElement('div'); d.id = 'av-aislar'; d.className = 'aviso'; d.innerHTML = `<span><b class="mono">${ruta(a.ruta)}</b> y ${plural(a.set.size - 1, 'archivo')} a ${plural(a.nivel, 'paso')}</span><button class="b borde" data-m ${a.fin ? 'disabled' : ''}>Un paso más</button><button class="b borde" data-t>Mostrar todo</button>`; d.querySelector('[data-m]').onclick = () => aislar(a.ruta, a.nivel + 1); d.querySelector('[data-t]').onclick = () => aislar(null); $('#avisos').prepend(d); }
 
@@ -1772,7 +1775,7 @@ function mostrarVisor() { const v = $('#visor'); if (v.hidden) { v.style.pointer
 const botonesVisor = extra => `<button class="b solo" data-h="-1" ${E.pos > 0 ? '' : 'disabled'} aria-label="Anterior" title="Anterior (Alt ←)">${ico('atras')}</button><button class="b solo" data-h="1" ${E.pos < E.historia.length - 1 ? '' : 'disabled'} aria-label="Siguiente" title="Siguiente (Alt →)">${ico('flecha')}</button>${extra}<button class="b solo" data-x aria-label="Cerrar" title="Cerrar (Esc)">${ico('x')}</button>`;
 function migas(d) { if (!d) return E.nombre; const p = d.split('/'); return p.map((s, i) => { const r = p.slice(0, i + 1).join('/'); return E.m.carpetas.has(r) ? `<button data-c="${esc(r)}">${esc(s)}</button>` : esc(s); }).join('/'); }
 function verArchivo(a, op) {
-  mostrarVisor(); if (imagen) { URL.revokeObjectURL(imagen); imagen = null; } const v = $('#visor'), obs = E.obsDe.get(a.ruta) || [], alc = N.alcance(E.m, a.ruta).size;
+  mostrarVisor(); if (imagen) { URL.revokeObjectURL(imagen); imagen = null; } const v = $('#visor'), obs = obsPorArchivo(null).get(a.ruta) || [], alc = N.alcance(E.m, a.ruta).size;
   const entra = [...a.entra].sort((x, y) => x.de < y.de ? -1 : 1);
   const porCarpeta = (es, sale) => { const g = new Map(); for (const e of es) { const d = dir(sale ? e.a : e.de); (g.get(d) || g.set(d, []).get(d)).push(e); } return [...g]; };
   const fichas = (es, sale) => porCarpeta(es, sale).map(([d, es]) => `<div class="fichas"><span class="en">${d ? esc(d).split('/').join('/<wbr>') + '/' : '(raíz)'}</span>${es.map(e => { const o = sale ? e.a : e.de; return `<button class="ficha c ${e.k === 'mencion' ? 'deb' : ''}" ${marcaRel(a, e, sale)} ${sale ? `data-l="${e.refs[0].linea}"` : `data-a="${esc(o)}" data-ln="${e.refs[0].linea}"`} title="${esc(o)} · línea ${e.refs[0].linea}${sale ? '' : ' de ese archivo'}">${esc(base(o))}</button>`; }).join('')}</div>`).join('');
@@ -1829,23 +1832,31 @@ function verCarpeta(c) {
 { const t = $('#tirador'); let va = false; const w = traer('visor', null); if (w) $('#visor').style.width = w; t.onpointerdown = e => { va = true; t.setPointerCapture(e.pointerId); t.classList.add('va'); }; t.onpointermove = e => { if (!va) return; const r = $('#cuerpo').getBoundingClientRect(); $('#visor').style.width = Math.min(80, Math.max(22, (r.right - e.clientX) / r.width * 100)) + '%'; medirLienzo(); }; t.onpointerup = t.onpointercancel = () => { va = false; t.classList.remove('va'); guardar('visor', $('#visor').style.width); }; }
 
 /* ── 8. Paneles ────────────────────────────────────────────────────────── */
-function indices() { E.obsDe = new Map(); for (const o of enEstado('obs', 'pen')) for (const r of o.tipo === 'ciclo' || o.tipo === 'iguales' ? o.archivos : o.archivos.slice(0, 1)) if (o.tipo !== 'cicloCarpetas') (E.obsDe.get(r) || E.obsDe.set(r, []).get(r)).push(o); E.conObs = new Set(E.obsDe.keys()); }
+/* Los code smells sin justificar de cada archivo, para señalarlo: en un diagrama de una relación, solo los suyos. */
+let señalados = new Map();
+function obsPorArchivo(S = E.ambito) {
+  const k = S && S.aristas; let m = señalados.get(k); if (m) return m; if (señalados.size > 24) señalados.clear(); señalados.set(k, m = new Map());
+  for (const o of enEstado('obs', 'pen')) if (o.tipo !== 'cicloCarpetas' && deAqui(o, S)) for (const r of o.tipo === 'ciclo' || o.tipo === 'iguales' ? o.archivos : o.archivos.slice(0, 1)) (m.get(r) || m.set(r, []).get(r)).push(o); return m;
+}
+const indices = () => señalados.clear();
 function panel() {
-  cerrarEjemplo(); if (!E.m) return; const por = {obs: enEstado('obs'), pen: enEstado('pen'), jus: enEstado('jus')}, P = $('#panel'), y = P.scrollTop;
+  cerrarEjemplo(); if (!E.m) return; const S = E.ambito, por = {}, P = $('#panel'), y = P.scrollTop; for (const k of ['obs', 'pen', 'jus']) por[k] = enEstado(k).filter(o => deAqui(o));
   document.querySelectorAll('#lado nav button').forEach(b => { b.setAttribute('aria-selected', b.dataset.p === E.pestana); const i = b.querySelector('i'); if (i) i.textContent = por[b.dataset.p].length; });
   if (E.pestana === 'res') return resumen(P);
   const lista = por[E.pestana], gr = new Map(); for (const o of lista) (gr.get(o.tipo) || gr.set(o.tipo, []).get(o.tipo)).push(o);
   if (E.escribiendo && P.querySelector('textarea')) E.borrador = P.querySelector('textarea').value;
-  let h = ''; if (!lista.length) h = `<div class="vacio">${{obs: por.pen.length + por.jus.length ? 'Todos los code smells están revisados.' : 'Ningún code smell en esta lectura.', pen: 'Aquí aparecerán los code smells que dejes pendientes de arreglar, con tu recomendación. Seguirán marcados en el mapa.', jus: 'Aquí aparecerán los code smells que justifiques, con tu explicación. Dejarán de marcarse en el mapa.'}[E.pestana]}</div>`;
+  let h = ''; if (!lista.length) h = `<div class="vacio">${{obs: por.pen.length + por.jus.length ? `Todos los code smells ${S ? 'de este diagrama ' : ''}están revisados.` : `Ningún code smell en ${S ? 'este diagrama' : 'esta lectura'}.`, pen: S ? 'Ninguno pendiente en este diagrama.' : 'Aquí aparecerán los code smells que dejes pendientes de arreglar, con tu recomendación. Seguirán marcados en el mapa.', jus: S ? 'Ninguno justificado en este diagrama.' : 'Aquí aparecerán los code smells que justifiques, con tu explicación. Dejarán de marcarse en el mapa.'}[E.pestana]}</div>`;
   const grupo = (t, n, ab, cuerpo, quieto) => `<div class="grupo ${ab ? 'abierto' : ''} ${quieto ? 'quieto' : ''}"><button data-g="${quieto ? '=' : ''}${t}" aria-expanded="${ab}">${ico('flecha')}<span class="smell">${TIPOS[t].n}<small>${TIPOS[t].es}</small></span><i class="num">${n}</i></button><button class="info" data-info="${t}" aria-label="Ver un ejemplo de ${TIPOS[t].n}">${ico('info')}</button>${ab ? cuerpo() : ''}</div>`;
   const razon = t => `<p>${TIPOS[t].mira}</p><p>Puede estar bien si: ${TIPOS[t].bien[0].toLowerCase() + TIPOS[t].bien.slice(1)}</p>`;
   for (const [t, os] of gr) h += grupo(t, os.length, E.abiertos.has(t) || E.pestana !== 'obs', () => (E.pestana === 'obs' ? `<div class="porque">${razon(t)}${os.length > 1 ? (E.escribiendo === 'grupo:' + t ? `<div class="obs" style="padding:0;border:0" data-id="grupo:${t}">${formulario(os.length)}</div>` : `<div class="obs acciones" style="padding:0;border:0" data-id="grupo:${t}"><div class="acc"><button class="enl" data-m="jus">Justificar los ${os.length}</button><button class="enl" data-m="pen">Dejar los ${os.length} pendientes</button></div></div>`) : ''}</div>` : '') + os.map(o => tarjeta(o)).join(''));
   if (E.pestana === 'obs') { // todos los que el mapa sabe buscar, también los que aquí no hay; se abren aparte, con «=» delante
-    const hay = new Map(); for (const o of E.m.observaciones) hay.set(o.tipo, (hay.get(o.tipo) || 0) + 1); const ts = Object.keys(TIPOS), corte = (n, l, cuerpo) => l.length ? `<h3 class="corte">${n}</h3>` + l.map(t => grupo(t, hay.get(t) || 0, E.abiertos.has('=' + t), () => `<div class="porque">${razon(t)}${cuerpo(t)}</div>`, true)).join('') : '';
-    h = `<p class="cuenta num">El mapa busca <b>${ts.length} code smells</b>: ${hay.size === ts.length ? 'todos aparecen' : hay.size ? `${hay.size} ${hay.size === 1 ? 'aparece' : 'aparecen'}` : 'ninguno aparece'} en esta lectura.</p>` + h +
-      corte('Ya revisados', ts.filter(t => hay.has(t) && !gr.has(t)), t => { const n = k => por[k].filter(o => o.tipo === t).length; return `<p>${[n('jus') && plural(n('jus'), 'justificado'), n('pen') && plural(n('pen'), 'pendiente')].filter(Boolean).join(' y ')}.</p>`; }) + corte('No aparecen en esta lectura', ts.filter(t => !hay.has(t)), () => '');
+    const hay = new Map(); for (const o of E.m.observaciones) if (deAqui(o)) hay.set(o.tipo, (hay.get(o.tipo) || 0) + 1); const ts = Object.keys(TIPOS), corte = (n, l, cuerpo) => l.length ? `<h3 class="corte">${n}</h3>` + l.map(t => grupo(t, hay.get(t) || 0, E.abiertos.has('=' + t), () => `<div class="porque">${razon(t)}${cuerpo(t)}</div>`, true)).join('') : '';
+    h = `<p class="cuenta num">El mapa busca <b>${ts.length} code smells</b>: ${hay.size === ts.length ? 'todos aparecen' : hay.size ? `${hay.size} ${hay.size === 1 ? 'aparece' : 'aparecen'}` : 'ninguno aparece'} en ${S ? 'este diagrama' : 'esta lectura'}.</p>` + h +
+      corte('Ya revisados', ts.filter(t => hay.has(t) && !gr.has(t)), t => { const n = k => por[k].filter(o => o.tipo === t).length; return `<p>${[n('jus') && plural(n('jus'), 'justificado'), n('pen') && plural(n('pen'), 'pendiente')].filter(Boolean).join(' y ')}.</p>`; }) + corte(`No aparecen en ${S ? 'este diagrama' : 'esta lectura'}`, ts.filter(t => !hay.has(t)), () => '');
   }
+  if (S) h = `<p class="cuenta">Solo los de <b>${esc(activa.nombre)}</b>. <button class="enl" data-todos>Ver los del proyecto</button></p>` + h;
   P.innerHTML = h + (E.pestana !== 'obs' ? `<div class="pie"><button class="enl" data-exp ${Object.keys(E.notas).length ? '' : 'hidden'}>Exportar para el repositorio</button><button class="enl" data-imp>Importar</button></div>` : ''); P.scrollTop = y;
+  if (S) P.querySelector('[data-todos]').onclick = () => activar(proyecto);
   conectarEjemplos(P); const de = id => E.m.observaciones.find(o => o.id === id);
   P.querySelectorAll('[data-g]').forEach(b => b.onclick = () => { E.abiertos.has(b.dataset.g) ? E.abiertos.delete(b.dataset.g) : E.abiertos.add(b.dataset.g); panel(); });
   P.querySelectorAll('.obs').forEach(d => { const id = d.dataset.id, os = id.startsWith('grupo:') ? gr.get(id.slice(6)) : [de(id)], o = os[0], q = (s, f) => { const b = d.querySelector(s); if (b) b.onclick = f; }; q('.t', () => verObservacion(o)); q('[data-ver]', () => abrir(o.archivos[0], {linea: o.linea}));

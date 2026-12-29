@@ -49,8 +49,8 @@
 
 /* Ocupa el alto de su contenedor: arriba se elige qué ejecutar y la salida se queda con el resto */
 .rn-panel { height: 100%; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; background: var(--rn-bg, var(--_rn-bg)); color: var(--rn-color, var(--_rn-txt)); font-size: 13px; }
-.rn-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; padding: 8px 14px; border-bottom: 1px solid var(--_rn-sep); }
-.rn-title-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rn-head { flex: none; display: flex; align-items: center; justify-content: center; padding: 8px 14px; border-bottom: 1px solid var(--_rn-sep); }
+.rn-title-wrap { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
 .rn-script { font-family: var(--rn-mono, var(--_mono)); font-size: 12px; color: var(--_rn-mut); }
 
 .rn-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--_rn-mut); flex-shrink: 0; }
@@ -67,7 +67,7 @@
 .rn-step-lbl { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rn-step > .rn-step-lbl { flex: none; padding: 0 14px; }
 
-.rn-inline-field { display: inline-flex; align-items: center; gap: 8px; }
+.rn-inline-field { display: inline-flex; align-items: center; gap: 8px; margin-right: 6px; white-space: nowrap; }
 .rn-inline-field input {
   width: 58px; height: 28px; padding: 0 6px; text-align: center;
   border: 1px solid var(--_rn-n300); border-radius: 6px;

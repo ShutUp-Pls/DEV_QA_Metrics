@@ -1,7 +1,7 @@
 // En src/app.js — bloque de imports y variables de módulo completo
 import {
   state, analyze, recalcularPuntuaciones, parseMd, extraerRutaDocumentoMd,
-  mdInfoDe, paresValidos, inferUsMarker, resumirHistoriaSinActivar, saludHistoriaSinActivar,
+  mdInfoDe, paresValidos, inferUsMarker, resumirHistoriaSinActivar, estadoHistoriaSinActivar, medicionDe,
   informeHistoriaSinActivar, documentacionDeInforme, describirMetodologia,
   upsertDocCampoEnMd, observacionesQaDe, verificarEtiquetas, setEtiquetaSistema, reemplazarEtiquetaSistema, marcaSkipPorEtiquetasDe,
   testScoreLabel, resetMd, resetRegistry,
@@ -11,7 +11,7 @@ import {
   asegurarIntegridadMd, detectarEliminacionesEnMd, restaurarEliminacionesCanceladasEnMd, limpiarSubitemsHuerfanosEnMd
 } from './domain.js';
 import {
-  render, showTab, initDetailTabs, resetDetalleUiState,
+  render, showTab, initDetailTabs, enMedicion, abrirTestEnDetalle, resetDetalleUiState,
   refrescarListaTests, seleccionarTest, drawGlobalCharts, redibujarGraficos,
   destroyAllCharts, openAddTestDialog, openCreateStoryDialog,
   sincronizarVistaDesdeMd, guardarMdActualizado, notificarMdGuardado,
@@ -27,6 +27,7 @@ import {
   asegurarIntegridadPy, detectarEliminacionesEnPy, restaurarEliminacionesCanceladasEnPy,
   writePyContentToDisk, setTestSkipInPy
 } from './workspace.js';
+import { initMedicion } from './medicion.js';
 import {
   initShell, abrirVista, listarVistas, ponerEstadoVista, apartarLado
 } from './shell.js';
@@ -143,6 +144,7 @@ async function actualizarDatosSinReiniciar() {
   }
 
   projectRouteCtrl?.setRefreshing(true);
+  mediciones.clear();
 
   const prevPairKey = state.pairs.activeKey;
 
@@ -225,6 +227,7 @@ async function actualizarDatosSinReiniciar() {
 /** Carga las historias ya detectadas por la feature project-route. */
 async function cargarParesDetectados(pairs = getProjectPairs(), preferredKey = '') {
   $('err').textContent = '';
+  mediciones.clear();
   state.pairs.map.clear();
   for (const p of (pairs || [])) {
     state.pairs.map.set(p.key, p);
@@ -300,6 +303,8 @@ async function cargarParActivo(key, { preserveView = false, forceReloadMd = true
     : null;
   const prevScroll = preserveView ? getWorkspaceScroll() : null;
 
+  // La que deja de ser la activa pudo cambiar mientras lo era
+  mediciones.delete(state.pairs.activeKey);
   state.pairs.activeKey = key;
 
   if (!pair.csvHandle && !pair.mdHandle) {
@@ -365,7 +370,7 @@ async function cargarParActivo(key, { preserveView = false, forceReloadMd = true
         requestAnimationFrame(() => restoreWorkspaceScroll(prevScroll));
       }
     } else {
-      showTab(report.tests.length ? 'resumen' : 'detalle');
+      showTab(report.tests.length && !enMedicion() ? 'resumen' : 'detalle');
     }
 
     await verificarEtiquetasDelInforme();
@@ -1394,6 +1399,15 @@ function bindEvents() {
     onTema: () => redibujarGraficos()
   });
   initDetailTabs();
+  initMedicion({
+    leerProyecto: leerMediciones,
+    getNombre: () => getProjectDirHandle()?.name || '',
+    onHistoria: key => projectRouteCtrl?.selectStory(key),
+    onTest: name => {
+      flushWorkspaceMdSync();
+      abrirTestEnDetalle(state.report.data?.tests.findIndex(t => t.name === name) ?? -1);
+    }
+  });
 
   // Feature: mapa del repositorio (<qa-repo-map>); su barra ofrece el mismo selector de vistas
   mapaCtrl = createRepoMap('repoMap', {
@@ -1620,11 +1634,45 @@ async function describirHistoriaParaRunner(key) {
   const pair = state.pairs.map.get(key);
   // La aplicación aún no registró la historia: la consola volverá a preguntar más tarde
   if (!pair) return null;
-  const { rows, esquemaValido, mdText } = await leerHistoria(pair);
-  return {
-    ...resumirHistoriaSinActivar(rows, mdText, pair),
-    health: esquemaValido ? saludHistoriaSinActivar(rows, mdText, pair.mdName) : null
-  };
+  const { rows, mdText, health } = await analizarHistoriaSinActivar(pair);
+  return { ...resumirHistoriaSinActivar(rows, mdText, pair), health };
+}
+
+/**
+ * Hasta dónde está medida cada historia no activa: clave → promesa de `medicionDe`, o de null si no se
+ * pudo leer. La consola analiza todas las historias para mostrar su salud y esto queda hecho de paso.
+ */
+const mediciones = new Map();
+
+/** Lee y analiza una historia sin activarla: `{ rows, mdText, health, medicion }`. */
+function analizarHistoriaSinActivar(pair) {
+  const lectura = (async () => {
+    const { rows, esquemaValido, mdText } = await leerHistoria(pair);
+    const estado = esquemaValido || !rows.length
+      ? estadoHistoriaSinActivar(rows, mdText, pair.mdName)
+      : { health: null, medicion: null };
+    return { rows, mdText, ...estado };
+  })();
+  const medicion = lectura.then(r => r.medicion, () => {
+    // Si no se pudo leer no se recuerda: se vuelve a intentar la próxima vez que haga falta
+    if (mediciones.get(pair.key) === medicion) mediciones.delete(pair.key);
+    return null;
+  });
+  mediciones.set(pair.key, medicion);
+  return lectura;
+}
+
+/** Historias del proyecto con hasta dónde está medida cada una, para la pestaña «Medido hasta». */
+function leerMediciones() {
+  return Promise.all(paresValidos(state.pairs.map).map(async pair => {
+    const activa = pair.key === state.pairs.activeKey && state.report.data;
+    if (!activa && !mediciones.has(pair.key)) analizarHistoriaSinActivar(pair).catch(() => {});
+    return {
+      key: pair.key,
+      label: pair.label || pair.key,
+      medicion: activa ? medicionDe(state.report.data) : await mediciones.get(pair.key)
+    };
+  }));
 }
 
 /** Re-sincroniza la consola con el estado actual de la aplicación. */

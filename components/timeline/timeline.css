@@ -1,0 +1,163 @@
+/* components/timeline/timeline.css — <qa-timeline> (default / light) */
+
+:host {
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  --_tl-bg: #fff;
+  --_tl-ink: #111;
+  --_tl-mut: #555;
+  --_tl-line: #ddd;
+  --_tl-line-2: #bbb;
+  --_tl-hover: #f3f3f3;
+  --_tl-accent: #1f5f8b;
+  --_tl-shadow: 0 2px 10px rgba(0, 0, 0, .25);
+  --_tl-label: 214px;
+  --_tl-values: 326px;
+  --_tl-row: 19px;   /* alto de cada línea de una fila grande: una marca y su texto */
+}
+:host([hidden]), :host(.hidden) { display: none !important; }
+:host([theme="light"]) {
+  --_tl-bg: var(--card, #fff);
+  --_tl-ink: var(--txt, #1f2937);
+  --_tl-mut: var(--sec, #4b5563);
+  --_tl-line: var(--bd, #e5e7eb);
+  --_tl-line-2: var(--n-300, #d1d5db);
+  --_tl-hover: var(--n-200, #f3f4f6);
+  --_tl-accent: var(--pri, #2563eb);
+  --_tl-shadow: var(--sombra, 0 2px 10px rgba(0, 0, 0, .25));
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+.tl {
+  position: relative;
+  height: 100%;
+  overflow: auto;
+  container-type: inline-size;
+  background: var(--_tl-bg);
+  color: var(--_tl-ink);
+  font-size: 12.5px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.tl:focus-visible { outline: 2px solid var(--_tl-accent); outline-offset: -2px; }
+
+/* Todas las filas comparten columnas, así que comparten eje */
+.fila {
+  display: grid;
+  grid-template-columns: var(--_tl-label) minmax(0, 1fr) var(--_tl-values);
+  column-gap: 14px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--_tl-line);
+}
+.rotulo {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.rotulo b { font-weight: 600; }
+.nombre { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.sub, .nota { color: var(--_tl-mut); }
+.pista { position: relative; min-width: 0; }
+
+/* Sucesos y eje */
+.sucesos { position: sticky; top: 0; z-index: 2; background: var(--_tl-bg); min-height: 58px; border-bottom-color: var(--_tl-line-2); }
+.sucesos .pista { cursor: copy; }
+.sucesos .pista::before { content: ''; position: absolute; left: 0; right: 0; top: 22px; border-top: 1px solid var(--_tl-line-2); }
+.suceso {
+  position: absolute;
+  top: 18px;
+  width: 9px;
+  height: 9px;
+  margin-left: -4.5px;
+  border-radius: 50%;
+  background: var(--_tl-mut);
+  border: 1px solid var(--_tl-bg);
+}
+.mes { position: absolute; bottom: 7px; transform: translateX(-50%); color: var(--_tl-mut); font-size: 11.5px; white-space: nowrap; }
+.guia { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--_tl-line); }
+
+/* Hasta dónde llega: entero hasta la primera marca, suave hasta la última */
+.relleno { position: absolute; top: 0; bottom: 0; }
+.relleno.todo { background: var(--tl-full, color-mix(in srgb, var(--_tl-accent) 26%, var(--_tl-bg))); }
+.relleno.parte { background: var(--tl-part, color-mix(in srgb, var(--_tl-accent) 11%, var(--_tl-bg))); }
+.marca { display: inline-block; width: 12px; height: 12px; flex: none; color: var(--_tl-accent); }
+.marca svg { display: block; width: 100%; height: 100%; fill: currentColor; stroke: var(--_tl-bg); stroke-width: 1; paint-order: stroke; overflow: visible; }
+.marca .hueca { fill: var(--_tl-bg); stroke: currentColor; stroke-width: 2; }
+.pista .marca { position: absolute; margin: -6px 0 0 -6px; }
+.pista .marca.single { width: 14px; height: 14px; margin: -7px 0 0 -7px; }
+
+.fila.lg { padding-top: 9px; padding-bottom: 9px; }
+.lg .rotulo { min-height: 56px; }
+.lg .pista { height: calc(var(--lineas) * var(--_tl-row)); align-self: center; min-height: 26px; }
+.lg .pista .marca { top: calc((var(--linea) + .5) * 100% / var(--lineas)); }
+.lg .valores {
+  display: grid;
+  grid-template-columns: 12px auto auto minmax(0, 1fr);
+  grid-auto-rows: var(--_tl-row);
+  align-items: center;
+  align-content: center;
+  column-gap: 8px;
+}
+.valores { white-space: nowrap; min-width: 0; }
+.sucesos .valores { align-self: center; }
+.lg .valores > .nota:only-child { grid-column: 1 / -1; white-space: normal; }
+.lg .nota { text-align: right; }
+
+.titulo { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 14px 8px; border-bottom: 1px solid var(--_tl-line); }
+.titulo h3 { margin: 0; font-size: 13px; font-weight: 600; }
+
+.fila.sm { min-height: 28px; align-items: center; }
+.sm .rotulo { min-height: 28px; }
+.sm .rotulo > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; max-width: 100%; }
+.sm .pista { height: 100%; }
+.sm .relleno { top: 9px; bottom: 9px; }
+.sm .pista .marca { top: 50%; }
+.sm .valores { display: flex; justify-content: space-between; gap: 10px; overflow: hidden; }
+.sm .valores .nota { overflow: hidden; text-overflow: ellipsis; }
+.elegible { cursor: pointer; }
+.elegible .rotulo { cursor: pointer; }
+.elegible .rotulo:focus-visible { outline: 2px solid var(--_tl-accent); outline-offset: 1px; border-radius: 4px; }
+.elegible:hover, .fila.sm.actual { background: var(--_tl-hover); }
+.fila.sm.actual { box-shadow: inset 3px 0 0 var(--_tl-accent); }
+.fila.sm.actual .rotulo { font-weight: 600; }
+
+.cruz { position: absolute; top: 0; border-left: 1px solid var(--_tl-ink); opacity: .55; pointer-events: none; z-index: 3; }
+.globo {
+  position: fixed;
+  z-index: 50;
+  max-width: min(360px, calc(100vw - 12px));
+  padding: 8px 11px;
+  border: 1px solid var(--_tl-line-2);
+  border-radius: 8px;
+  background: var(--_tl-bg);
+  color: var(--_tl-ink);
+  box-shadow: var(--_tl-shadow);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+.globo .caso { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--_tl-line); }
+.globo .linea { display: flex; align-items: center; gap: 6px; }
+
+/* Sin sitio para tres columnas, los textos van debajo de la pista */
+@container (max-width: 800px) {
+  .fila { grid-template-columns: minmax(0, 1fr); row-gap: 5px; padding-top: 7px; padding-bottom: 7px; }
+  .rotulo, .lg .rotulo, .sm .rotulo { min-height: 0; }
+  .sucesos .pista { height: 52px; }
+  .sm .pista { height: 20px; }
+  .sm .relleno { top: 5px; bottom: 5px; }
+  .lg .valores { justify-content: start; }
+  .lg .nota { text-align: left; }
+}

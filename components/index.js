@@ -27,6 +27,7 @@ export { renderButton } from './button/button.js';
 export { createSegmentedSwitch } from './switch/switch.js';
 export { renderBadge } from './badge/badge.js';
 export { renderScore } from './score/score.js';
+export { createTimeline } from './timeline/timeline.js';
 export { createTabs } from './tabs/tabs.js';
 export { createSelector } from './selector/selector.js';
 export { createModal } from './modal/modal.js';

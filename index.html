@@ -93,6 +93,27 @@
               <qa-chart id="gFallos" theme="light" type="line" height="340px"></qa-chart>
             </div>
           </div>
+
+          <!-- Hasta qué commit está medido el proyecto, la historia y el test (src/medicion.js) -->
+          <section id="secMedicion" data-tab="medicion" data-label="Medido hasta">
+            <div class="medicion-barra">
+              <qa-switch id="segEscala" theme="light" value="time" aria-label="Escala del eje">
+                <option value="time">Por fecha</option>
+                <option value="order">Por commit</option>
+              </qa-switch>
+              <ul class="medicion-clave" aria-label="Clave de colores">
+                <li><i class="todo"></i>Todos los tests medidos</li>
+                <li><i class="parte"></i>Solo una parte</li>
+                <li><i></i>Ninguno todavía</li>
+              </ul>
+            </div>
+            <qa-timeline id="lineaMedicion" theme="light" aria-label="Hasta qué commit está medido el proyecto, la historia y el test">
+              <qa-switch id="segDesglose" slot="desglose" theme="light" value="historias" aria-label="Desglose">
+                <option value="historias">Historias del proyecto</option>
+                <option value="tests">Tests de la historia</option>
+              </qa-switch>
+            </qa-timeline>
+          </section>
         </qa-tabs>
       </div>
       <p id="vacio">Elige la carpeta del proyecto y una de sus historias en el panel lateral.</p>

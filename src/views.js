@@ -3,7 +3,7 @@
 // CAPA: aplicación (src/). Prepara los descriptores de datos del dominio y
 // consume components/index.js y features/index.js.
 //
-//   src/views.js ──► src/{domain,workspace}.js, components/index.js, features/index.js
+//   src/views.js ──► src/{domain,workspace,medicion}.js, components/index.js, features/index.js
 
 import {
   state, mdInfoDe, descDe, parseMd, upsertNotaEnMd, upsertDocCampoEnMd, normalizeDocDisplay,
@@ -25,6 +25,7 @@ import {
   collectTestsCode,
   openObservationEditor
 } from './workspace.js';
+import { dibujarMedicion } from './medicion.js';
 import {
   $, escapeHtml, fmt, rgb, renderButton, showToast, copiarAlPortapapeles,
   createTabs, createLineChart, createBarChart, createEditableLineChart,
@@ -411,12 +412,17 @@ export function initDetailTabs() {
         requestAnimationFrame(() => {
           try { drawGlobalCharts(); } catch (e) { console.error('[charts:global]', e); }
         });
+      } else if (value === 'medicion') {
+        dibujarMedicion();
       }
     }
   });
   syncDetailTabsAvailability();
   return detailTabsCtrl;
 }
+
+/** ¿Está abierta la pestaña «Medido hasta»? Compara historias, así que cambiar de historia no sale de ella. */
+export const enMedicion = () => detailTabsCtrl?.value === 'medicion';
 
 /** Sincroniza las pestañas habilitadas en `detailTabs` según haya test individual y datos globales. */
 export function syncDetailTabsAvailability() {
@@ -430,14 +436,17 @@ export function syncDetailTabsAvailability() {
   if ((actual === 'graficos' && !hasTest) || (actual === 'global' && !hasGlobal)) ponerPestanaDetalle('workspace');
 }
 
-onTabShow('detalle', () => (state.report.data ? renderDetalleTab() : undefined));
+onTabShow('detalle', () => {
+  if (enMedicion()) dibujarMedicion();
+  return state.report.data ? renderDetalleTab() : undefined;
+});
 
 /** Cierra los editores abiertos del panel (ficha + gráficos) y reinicia plegado del test. */
 export function resetDetalleUiState({ resetTab = false } = {}) {
   chartEditCols.clear();
   metricsTableCollapseState = { sections: {}, inactive: {} };
   getWorkspaceCtrl()?.closeSheetEditors({ rerender: false });
-  if (resetTab) ponerPestanaDetalle('workspace');
+  if (resetTab && !enMedicion()) ponerPestanaDetalle('workspace');
 }
 
 function cerrarEditores() {
@@ -504,6 +513,7 @@ export async function seleccionarTest(rawValue = undefined, { preserveUi = false
   }
   if (raw === 'story') {
     state.ui.testIdx = -1;
+    if (enMedicion()) dibujarMedicion();
     if (state.ui.tab !== 'detalle') {
       if (!preserveUi) cerrarEditores();
       showTab('detalle');
@@ -522,6 +532,7 @@ export async function seleccionarTest(rawValue = undefined, { preserveUi = false
   const val = +raw;
   if (isNaN(val) || !state.report.data?.tests[val]) return;
   state.ui.testIdx = val;
+  if (enMedicion()) dibujarMedicion();
 
   if (state.ui.tab !== 'detalle') {
     if (!preserveUi) cerrarEditores();

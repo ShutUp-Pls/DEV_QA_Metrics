@@ -472,7 +472,7 @@ class RunnerManager:
     def _meta_of(payload):
         meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
         return {
-            "storyKey": str(meta.get("storyKey") or ""),
+            "storyKeys": [str(k) for k in meta.get("storyKeys") or []],
             "label": str(meta.get("label") or ""),
             "detail": str(meta.get("detail") or ""),
         }
