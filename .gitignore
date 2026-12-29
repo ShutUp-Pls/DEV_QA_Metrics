@@ -226,6 +226,7 @@ __marimo__/
 
 # Archivos locales
 config.local.json
+mapa-repo.notas.json
 usu*_v*.txt
 
 # Documentación interna del ciclo QA (no se publica)

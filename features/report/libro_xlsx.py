@@ -13,13 +13,15 @@ Hojas:
   · una por sección (SECCIONES), cada una con su propio selector y su hoja oculta `_V_*` de cálculos;
   · «Metodología»: parámetros, etiquetas y ajustes, que son la entrada de todas las fórmulas;
   · una por historia con las filas de su .csv;
-  · ocultas: _Historias, _Tests, _Series, _Exitosos y _Escalones (datos), _Calculo y _Rankings (fórmulas).
+  · ocultas: _Historias, _Tests, _Series, _Exitosos y _Escalones (datos), _Calculo y _Rankings (fórmulas)
+    y _Coordinar (la casilla «Coordinar hojas» y las opciones de los menús de historia).
 
 Las celdas con fórmula se guardan sin valor: Excel, LibreOffice y Google Sheets las calculan al abrir el archivo.
 
 El libro debe abrir igual en los tres. Por Google Sheets:
   · los menús apuntan a un rango fijo, nunca a una fórmula (OFFSET, INDIRECT, IF…);
   · las reglas de formato condicional solo leen celdas de su propia hoja, sin nombres definidos;
+  · los formatos numéricos de esas reglas se ignoran allí: sin ellos la celda queda vacía, no con un dato falso (ver `lista`);
   · ninguna celda combinada cruza las filas o columnas fijas;
   · no hay figuras ni cuadros de texto;
   · ninguna hoja declara columnas que no usa: cuentan para su límite de 10 millones de celdas.
@@ -55,6 +57,8 @@ COLUMNAS = 24       # columnas de la cuadrícula (B:Y); desde AA, auxiliares ocu
 CHIPS = 3           # escalones persistentes que caben bajo los avisos de un test, uno por columna
 ABREVIADA = {"consultas": "cons."}  # unidad en los escalones, donde no cabe entera
 TOP = 10            # filas de cada ranking
+F_CASILLA, F_HISTORIA, F_TEST = 2, 3, 4  # filas (base 0) de la casilla «Coordinar hojas» y de los selectores, iguales en todas las secciones
+COL_MENUS = 13      # primera columna (base 0) de _Coordinar con opciones: una por sección para la casilla y otra para la historia
 MANUALES_MIN = 12   # filas para ajustes manuales de gráficos
 R0 = 22             # primera fila (base 0) de las series en las hojas `_V_*`; encima van los valores sueltos
 BORDE = "#D1D5DB"
@@ -192,15 +196,16 @@ class HojaSinValores(Worksheet):
 class Vista:
     """Hoja oculta `_V_*` de una sección. `ref[nombre]` es la celda de cada valor suelto."""
 
-    def __init__(self, libro, nombre, hoja, sel_historia=None, sel_test=None):
+    def __init__(self, libro, nombre, hoja, con_historia=False, sel_test=None):
         self.libro, self.nombre, self.ws = libro, nombre, libro.hoja(nombre, oculta=True)
         self.ref, self.fila, self.col = {}, 1, 8
         L = libro
         self.ws.write(0, 0, "Cálculos de la sección según su selector. #N/A es intencional: deja sin dibujar ese punto.", L.fmt(italic=True, font_color="#6B7280"))
         self.ws.freeze_panes(R0, 0)
-        if not sel_historia:
+        if not con_historia:
             return
-        self.valor("historia_n", f"IFERROR(MATCH('{hoja}'!{sel_historia},_Historias!$A$2:$A${L.ns + 1},0),1)")
+        # Con la casilla marcada, la historia de todas; si no, la elegida en esta hoja
+        self.valor("historia_n", f"IF(QA_COORDINA=1,QA_HISTORIA,_Coordinar!$F${SECCIONES.index(hoja) + 2})")
         for n, c in (("tests", "tests"), ("primera_fila", "primera_fila"), ("commits", "commits"), ("col_commits", "col_commits"), ("evaluables", "evaluables")):
             self.valor(n, self.historia(c))
         for j, h in enumerate(["n", "lista_tests", "fila_test"]):
@@ -213,6 +218,7 @@ class Vista:
                 L.formula(self.ws, R0 + k, 4, f'IF($D{e}>{r["tests"]},"",INDEX(_Tests!$B$1:$B${L.lt},{r["primera_fila"]}+$D{e}-1))')
                 L.formula(self.ws, R0 + k, 5, f'IF($D{e}>{r["tests"]},0,{r["primera_fila"]}+$D{e}-1)')
         self.lista = f"{nombre}!$E${R0 + 1}:$E${R0 + L.nt}"
+        self.menu = f"{nombre}!$E${R0 + 1}:$E${R0 + L.nt + 1}"  # con una fila más: el test guardado que no es de la historia
         if sel_test:
             self._test(f"'{hoja}'!{sel_test}")
 
@@ -245,6 +251,8 @@ class Vista:
         """Valores del test elegido (el primero de la historia si el elegido no es de ella)."""
         L, r = self.libro, self.ref
         self.valor("test_n", f"IFERROR(MATCH({sel},{self.lista},0),1)")
+        # Sin esto, Google Sheets marca «No válido» en el menú al cambiar de historia
+        L.formula(self.ws, R0 + L.nt, 4, f'IF(ISNA(MATCH({sel},{self.lista},0)),{sel}&"","")')
         self.valor("fila_test", f'{r["primera_fila"]}+{r["test_n"]}-1')
         for n, c in (("fila_serie", "fila_serie"), ("n_puntos", "n_commits"), ("primer_commit_n", "primer_commit_n")):
             self.valor(n, self.test(c))
@@ -490,11 +498,12 @@ class Libro:
 
         self.wb = xlsxwriter.Workbook(salida, {"default_format_properties": {"font_name": "Arial", "font_size": 10}})
         self._formatos, self._cf, self.ocultas = {}, {}, []
+        self.selectores = {}  # celda del menú de historia de cada sección que lo tiene
         self.f_cab = self.fmt(bold=True, bg_color="#1F2937", font_color="#FFFFFF", valign="vcenter")
         # El orden de creación es el de las pestañas
         self.h = {n: self.hoja(n) for n in [*SECCIONES, METODOLOGIA]}
         self._hojas_csv()
-        for n in ("_Historias", "_Tests", "_Calculo", "_Rankings", "_Exitosos", "_Escalones", "_Series"):
+        for n in ("_Historias", "_Tests", "_Calculo", "_Rankings", "_Exitosos", "_Escalones", "_Series", "_Coordinar"):
             self.h[n] = self.hoja(n, oculta=True)
 
     def _metricas(self):
@@ -642,12 +651,71 @@ class Libro:
                 ws.autofilter(0, 0, r, len(cab) - 1)
             ws.set_tab_color("#9CA3AF")
 
+    def puntos(self, x):
+        """Número `x` escrito con los puntos que separan las partes de una opción: cada uno es una cifra en base 4."""
+        cifras = next(d for d in range(1, 9) if 4 ** d >= 2 * self.ns)
+        return "".join("·∙⋅‧"[x // 4 ** k % 4] for k in reversed(range(cifras)))
+
+    def opcion_historia(self, h, x):
+        return f'{h["id"]} {self.puntos(x)} {h["titulo"]}'.rstrip()
+
+    def _coordinar(self):
+        """
+        Casilla «Coordinar hojas» e historia común, sin macros ni controles (LibreOffice los pierde al guardar y Google Sheets no los abre).
+
+        Cada hoja tiene su propia celda para la casilla y para la historia, y el estado común sale de sumarlas todas, así que se
+        puede cambiar desde cualquiera. Cada opción de los menús lleva en sus puntos (`puntos`) el número que deja la suma donde debe:
+          · casilla marcada = suma impar de los `cambio` de las casillas;
+          · historia común = resto de dividir entre el número de historias la suma de los `aporte` de casillas e historias.
+        Google Sheets marca «No válido» si lo guardado en una celda deja de estar en su lista. Por eso la opción que no cambia nada es
+        idéntica a lo guardado y, si lo guardado ya no es lo que se muestra (se cambió desde otra hoja), va también al final de la lista.
+        """
+        ws, z, n = self.h["_Coordinar"], len(SECCIONES) + 1, self.ns
+        self.fila(ws, 0, 0, ["hoja", "casilla", "numero_casilla", "cambio", "aporte_casilla", "historia_n", "historia", "aporte_historia",
+                             "valor", None, "numero", "puntos", None, *("casilla: " + h for h in SECCIONES), *("historia: " + h for h in SECCIONES)], self.f_cab)
+        for x in range(2 * n):
+            self.fila(ws, x + 1, 10, [x, self.puntos(x)])
+        f = lambda r, c, x: self.formula(ws, r, c, x)
+        numero = lambda v: f'IFERROR(SUMPRODUCT(EXACT(MID({v},FIND(" ",{v})+1,{len(self.puntos(0))}),$L$2:$L${2 * n + 1})*$K$2:$K${2 * n + 1}),0)'
+        puntos = lambda x: f"INDEX($L$2:$L${2 * n + 1},{x}+1)"
+        marcada, suma, comun = "$J$2", "$J$3", "$J$4"
+        for r, (nombre, x) in enumerate([("marcada", f"MOD(SUM($D$2:$D${z}),2)"), ("suma", f"SUM($E$2:$E${z})+SUM($H$2:$H${z})"), ("historia común", f"MOD({suma},{n})+1")], 1):
+            ws.write_string(r, 8, nombre)
+            f(r, 9, x)
+        for i, h in enumerate(SECCIONES):
+            e, sel = i + 2, self.selectores.get(h)
+            ws.write_string(i + 1, 0, h)
+            f(i + 1, 1, f"'{h}'!{celda(F_CASILLA, 4, True, True)}&\"\"")
+            f(i + 1, 2, numero(f"$B${e}"))
+            f(i + 1, 3, f"INT($C${e}/{n})")
+            f(i + 1, 4, f"MOD($C${e},{n})")
+            # Al marcar vale la historia de esta hoja (la última elegida, si no tiene menú); al desmarcar, la común no cambia
+            aporte = f"MOD($F${e}-1-{suma}+$E${e},{n})" if sel else f"$E${e}"
+            cambio = f"(1-$D${e})*{n}"
+            f(1, COL_MENUS + i, f'"Sí "&{puntos(f"IF({marcada}=1,$C${e},{cambio}+{aporte})")}&" la misma historia en todas"')
+            f(2, COL_MENUS + i, f'"No "&{puntos(f"IF({marcada}=0,$C${e},{cambio}+$E${e})")}&" cada hoja, su historia"')
+            f(3, COL_MENUS + i, f'IF(IF(LEFT($B${e},1)="S",1,0)={marcada},"",$B${e})')
+            if not sel:
+                continue
+            f(i + 1, 5, f'IFERROR(MATCH(LEFT($G${e},FIND(" ",$G${e}&" ")-1),_Historias!$B$2:$B${n + 1},0),1)')
+            f(i + 1, 6, f"'{h}'!{sel}&\"\"")
+            f(i + 1, 7, f'MOD({numero(f"$G${e}")},{n})')
+            ch = COL_MENUS + len(SECCIONES) + i
+            for k, historia in enumerate(self.historias):
+                p = puntos(f"MOD({k}-{suma}+$H${e},{n})")
+                titulo = f'&MID(_Historias!$A${k + 2},LEN(_Historias!$B${k + 2})+3,300)' if historia["titulo"] else ""
+                f(k + 1, ch, f'IF(AND({marcada}=0,$F${e}={k + 1},$G${e}<>""),$G${e},_Historias!$B${k + 2}&" "&{p}{titulo})')
+            f(n + 1, ch, f'IF(AND({marcada}=1,$F${e}<>{comun}),$G${e},"")')
+        self.wb.define_name("QA_COORDINA", f"=_Coordinar!{marcada}")
+        self.wb.define_name("QA_HISTORIA", f"=_Coordinar!{comun}")
+
     def escribir(self):
         self._metodologia()
         self._tests()
         self._rankings()
         self._historias()
         self._secciones()
+        self._coordinar()
         for ws in self.ocultas:
             ws.set_column(0, ws.dim_colmax or 0, 14)
         self.wb.set_calc_mode("auto")
@@ -1091,7 +1159,7 @@ class Libro:
             "La salud se calcula con fórmulas (hojas ocultas _Calculo y _Exitosos) a partir de esta hoja. Los valores de cada commit son los que saca la herramienta de los .csv, ya resumidos en _Series: cambiar una celda de las hojas de cada .csv no los recalcula.",
             "Cada métrica lleva su unidad en el título de su gráfico o de su columna; los números de debajo van en ella. «pts» son puntos de salud, de 0 a 100. En las hojas de cada .csv la unidad del encabezado es solo formato: la celda conserva el nombre de la columna.",
             "Las etiquetas y los ajustes se copiaron de los .md al descargar. Cambiarlos aquí no cambia los .md, ni al revés.",
-            "Cada hoja tiene su propio selector y elegir una historia en una no cambia las demás. Esta hoja vale para todas.",
+            "Con la casilla «Coordinar hojas» sin marcar, cada hoja muestra la historia elegida en ella. Marcada, todas muestran la misma: la de la hoja donde se marcó y, después, la última que se elija en cualquiera. La casilla es una sola: se marca y se quita desde la hoja que sea. Esta hoja vale siempre para todas.",
             "No están la verificación automática de etiquetas ni lo que sale de los .md y los .py: diseño del caso, observaciones QA y código."]})
         r += 2
         indice.append((r, "5. Metodología"))
@@ -1156,7 +1224,6 @@ class Libro:
         enlace = fmt(font_color="#2563EB", underline=1, font_size=9)
         for j, (fila, t) in enumerate(indice):
             ws.write_url(2, 1 + j, f"internal:{MET}B{fila + 1}", enlace, "→ " + t)
-        ws.write_url(2, 2 + len(indice), f"internal:'{SECCIONES[0]}'!B1", enlace, "← " + SECCIONES[0])
         ws.freeze_panes(3, 0)
         ws.set_landscape()
         ws.set_paper(8)
@@ -1269,7 +1336,7 @@ class Libro:
         s.cerrar()
 
     def _evolucion_e_historico(self):
-        s = Seccion(self, "Evolución e histórico", "_V_evolucion", "Elige la historia y uno de sus tests en las celdas amarillas. A la izquierda, los gráficos; a la derecha, el valor de cada commit.",
+        s = Seccion(self, "Evolución e histórico", "_V_evolucion", "Elige la historia y uno de sus tests con los menús amarillos. A la izquierda, los gráficos; a la derecha, el valor de cada commit.",
                     con_test=True, derecha=COLUMNAS)
         v = s.vista
         r_banda = s.r
@@ -1340,7 +1407,7 @@ class Libro:
 
         # Histórico, a la derecha y a la misma altura
         c0 = s.n + 2
-        for i, f in ((2, v.historia("selector")), (3, v.test("test"))):
+        for i, f in ((F_HISTORIA, v.historia("selector")), (F_TEST, v.test("test"))):
             s.pon(i, c0, COLUMNAS, "=" + f, self.fmt(bold=True, font_color="#374151", valign="vcenter"))
         s.pon(r_banda, c0, COLUMNAS, f'="Histórico por commit  ·  "&{v.test("test")}', s.f_banda)
         # Las columnas que sobran ensanchan primero las métricas con decimales
@@ -1391,8 +1458,8 @@ class Libro:
                     columnas=c_notas + CHIPS - 1, cabecera=[(x, y - 1) for x, y in zip(visibles, visibles[1:])])
         v, ws = s.vista, s.ws
         ws.outline_settings(True, True, False, False)
-        ws.set_column_pixels(1, 3, 44)
-        ws.set_column_pixels(4, 6, 76)
+        ws.set_column_pixels(1, 4, ANCHO)  # como en las demás secciones, para que la casilla quede en el mismo sitio
+        ws.set_column_pixels(5, 6, 2 * ANCHO)
         ws.set_column_pixels(7, 7, ANCHO, None, {"collapsed": True})
         for i, (_, _, w) in enumerate(del_test):
             ws.set_column_pixels(c_det + i, c_det + i, w, None, {"level": 1, "hidden": True})
@@ -1548,7 +1615,7 @@ class Seccion:
         ws.set_column_pixels(self.fin + 1, self.fin + 1, 16)
         ws.set_column(self.aux, self.aux + 2 * L.nm + CHIPS + 2, 8, None, {"hidden": True})
         self.f_banda = fmt(bold=True, font_size=12, font_color="#FFFFFF", bg_color="#1F2937", valign="vcenter", indent=1)
-        self.vista = v = Vista(L, vista, nombre, "$E$3" if con_historia else None, "$E$4" if con_test else None)
+        self.vista = v = Vista(L, vista, nombre, con_historia, celda(F_TEST, 4, True, True) if con_test else None)
 
         ws.set_row_pixels(0, 34)
         self.pon(0, 1, 7 if cabecera else self.n, f"Métricas QA  ·  {nombre}", fmt(bold=True, font_size=16, font_color="#111827", valign="vcenter"))
@@ -1563,7 +1630,8 @@ class Seccion:
         else:
             self.linea(f'="{ayuda} "&{ajustes}', 18)
         rotulo = fmt(bold=True, valign="vcenter", font_color="#374151")
-        entrada = fmt(bold=True, font_color="#0000FF", bg_color="#FFFFCC", border=1, border_color=BORDE, valign="vcenter", **(dict(text_wrap=True, font_size=9) if cabecera else dict(shrink=True)))
+        amarillo = dict(bg_color="#FFFFCC", border=1, border_color=BORDE, valign="vcenter")
+        menu = fmt(bold=True, font_color="#1F2937", **amarillo, **(dict(text_wrap=True, font_size=9) if cabecera else dict(shrink=True)))
 
         etq, grande = fmt(font_size=9, font_color="#6B7280", valign="vcenter", align="right"), dict(valign="vcenter", align="center")
 
@@ -1576,59 +1644,62 @@ class Seccion:
             self.pon(r, d, d2 - d + 1, "sin sum/res (pts) ", etq)
             self.pon(r, e, e2 - e + 1, f'=IF({evaluables}=0,"—",{sin})', fmt(font_size=11, font_color="#6B7280", **grande))
 
-        def lista(r, t, valor, origen, error):
+        def lista(r, t, valor, origen, otros, cual, error):
+            """
+            Menú que ocupa toda la celda. Si se muestra algo distinto de lo elegido en él (se cambió desde otra hoja o es un test de otra
+            historia), `cual` da su número en `otros` y una regla lo escribe con su formato numérico. Google Sheets no admite formatos
+            numéricos en las reglas y solo aplica el color de letra, que es el del fondo: ahí el menú se ve vacío, nunca con un dato falso.
+            """
             ws.set_row_pixels(r, 32 if cabecera else 24)
             self.pon(r, 1, 3, t, rotulo)
-            self.pon(r, 4, 4 if cabecera else 9, None, entrada)
-            ws.write_string(r, 4, valor, entrada)
-            ws.data_validation(r, 4, r, 4, {"validate": "list", "source": "=" + origen, "error_title": t, "error_message": error})
+            self.pon(r, 4, 4 if cabecera else 9, None, menu)
+            ws.write_string(r, 4, valor, menu)
+            ws.data_validation(r, 4, r, 4, {"validate": "list", "source": "=" + origen, "error_title": error[0], "error_message": error[1]})
+            L.formula(ws, r, self.aux, cual)
+            for k, texto in enumerate(otros, 1):
+                literal = texto[:200].replace('"', "”")
+                self.regla(r, 4, r, 4, f"${letra(self.aux)}${r + 1}={k}", font_color=amarillo["bg_color"], num_format=f';;;[Black]"{literal}"')
+
+        columna = lambda bloque: letra(COL_MENUS + bloque * len(SECCIONES) + SECCIONES.index(nombre))
+        menu_de = lambda bloque, filas: f"_Coordinar!${columna(bloque)}$2:${columna(bloque)}${filas + 1}"
+        # Casilla: su texto es el formato de la celda, blanco sobre blanco; con las hojas coordinadas el fondo es azul y se lee
+        ws.set_row_pixels(F_CASILLA, 24)
+        self.pon(F_CASILLA, 1, 3, "Coordinar hojas", rotulo)
+        casilla = fmt(bold=True, font_color="#FFFFFF", bg_color="#FFFFFF", border=2, border_color="#2563EB", align="center", valign="vcenter", num_format=';;;"✓  La misma historia en todas"')
+        self.pon(F_CASILLA, 4, 4 if cabecera else 6, None, casilla)
+        ws.write_string(F_CASILLA, 4, f"No {L.puntos(0)} cada hoja, su historia", casilla)
+        ws.data_validation(F_CASILLA, 4, F_CASILLA, 4, {"validate": "list", "source": "=" + menu_de(0, 3), "error_title": "Coordinar hojas", "error_message": "Elige Sí o No en la lista."})
+        L.formula(ws, F_CASILLA, self.aux, "QA_COORDINA")
+        self.regla(F_CASILLA, 4, F_CASILLA, 4, f"${letra(self.aux)}${F_CASILLA + 1}=1", bg_color="#2563EB", font_color="#FFFFFF")
+        self.r = F_CASILLA + 1
         if con_historia:
             activa = next((h for h in L.historias if h["id"] == L.datos.get("historiaActiva")), L.historias[0])
-            lista(2, "Historia de usuario", L.selector(activa), f"_Historias!$A$2:$A${L.ns + 1}", "Elige una historia de la lista.")
-            puntaje(2, "Salud historia (pts) ", v.historia("salud"), v.historia("salud_sin_ajustes"), v.historia("evaluables"))
-            self.r = 3
+            L.selectores[nombre] = celda(F_HISTORIA, 4, True, True)
+            comun = f'IF({v.ref["historia_n"]}=_Coordinar!$F${SECCIONES.index(nombre) + 2},0,{v.ref["historia_n"]})'
+            lista(F_HISTORIA, f'=IF({letra(self.aux)}{F_HISTORIA + 1}=0,"Historia de usuario","Historia común: "&{v.historia("historia")})', L.opcion_historia(activa, 0 if len(L.selectores) > 1 else L.historias.index(activa)), menu_de(1, L.ns + 1),
+                  [L.opcion_historia(h, 0) for h in L.historias], comun, ("Historia de usuario", "Elige una historia de la lista."))
+            puntaje(F_HISTORIA, "Salud historia (pts) ", v.historia("salud"), v.historia("salud_sin_ajustes"), v.historia("evaluables"))
+            self.r = F_HISTORIA + 1
         if con_test:
             nombres = [t["nombre"] for t in activa["tests"]]
-            lista(3, "Test", L.datos.get("testActivo") if L.datos.get("testActivo") in nombres else nombres[0], v.lista, "Elige un test de la lista.")
-            puntaje(3, "Salud test (pts) ", v.calc("etiqueta"), v.calc("salud_sin_ajustes"), v.calc("evaluable"))
-            self.r = 4
-            ref, tn = v.ref, v.test("test")
-            self.linea(f'="Test mostrado: "&{tn}&IF({tn}<>$E$4,"  (el primero: el elegido no es de esta historia)","")&IF({v.test("sin_ejecutar")}=1,"  ·  sin ejecuciones en el CSV",'
-                       f'IF({v.calc("excluye")}=1,"  ·  excluido de la salud por su etiqueta",IF({v.calc("omite")}=1,"  ·  omitido",IF({v.test("no_pasa_ultimo")}=1,'
-                       f'"  ·  no pasa en el último commit: salud 0","  ·  pasa en el último commit"))))', 18, "#374151")
+            elegido = celda(F_TEST, 4, True, True)
+            lista(F_TEST, "Test", L.datos.get("testActivo") if L.datos.get("testActivo") in nombres else nombres[0], v.menu,
+                  [h["tests"][0]["nombre"] if h["tests"] else "" for h in L.historias], f'IF({v.test("test")}={elegido},0,{v.ref["historia_n"]})', ("Test", "Elige un test de la lista."))
+            puntaje(F_TEST, "Salud test (pts) ", v.calc("etiqueta"), v.calc("salud_sin_ajustes"), v.calc("evaluable"))
+            self.r = F_TEST + 1
+            ref = v.ref
+            self.linea(f'=IF({v.test("test")}<>{elegido},"Se muestra el primer test de la historia ("&{v.test("test")}&"): elige otro en el menú.  ·  ","")&IF({v.test("sin_ejecutar")}=1,"Sin ejecuciones en el CSV",'
+                       f'IF({v.calc("excluye")}=1,"Excluido de la salud por su etiqueta",IF({v.calc("omite")}=1,"Omitido",IF({v.test("no_pasa_ultimo")}=1,'
+                       f'"No pasa en el último commit: salud 0","Pasa en el último commit"))))', 18, "#374151")
             ws.set_row_pixels(self.r, 30)
             aviso = lambda color: fmt(font_size=8, font_color=color, valign="vcenter", text_wrap=True, bottom=1, bottom_color=BORDE)
             self.pon(self.r, 1, 12, f'="Etiquetas y ajustes: "&IF({ref["etiquetas"]}="","ninguno",{ref["etiquetas"]})&"  (Metodología, fila "&{ref["fila_metodologia"]}&")"', aviso("#374151"))
             self.pon(self.r, 13, self.n - 12, f'=IF({ref["avisos"]}="","Avisos: ninguno","Avisos: "&{ref["avisos"]})', aviso("#B45309"))
             self.r += 1
-            L.formula(ws, 3, self.aux, f"IF(ISNA(MATCH($E$4,{v.lista},0)),1,0)")
-            self.regla(3, 4, 3, 12, f"${letra(self.aux)}$4=1", **self.texto_fijo("Elige un test de esta historia"), font_color="#6B7280", italic=True)
 
-        # Accesos a las demás hojas
-        ws.set_row_pixels(self.r, 20)
-        raya = dict(font_size=9, valign="vcenter", bottom=1, bottom_color=BORDE)
-        self.pon(self.r, 1, 1, "Ir a:", fmt(bold=True, font_color="#374151", **raya))
-        enlace = fmt(font_color="#2563EB", underline=1, shrink=True, **raya)
-        tramos = [(2, 4), (5, 6), *cabecera[:3]] if cabecera else [(2, 4), (5, 7), (8, 11), (12, 15), (16, 18)]
-        for t, (c, z) in zip([*SECCIONES, METODOLOGIA], tramos):
-            self.pon(self.r, c, z - c + 1, None, enlace)
-            if t == nombre:
-                self.pon_en(self.r, c, t, fmt(bold=True, font_color="#111827", **raya))
-            else:
-                ws.write_url(self.r, c, f"internal:'{t}'!B1", enlace, t)
-        if not cabecera:
-            self.pon(self.r, 19, self.n - 18, None, fmt(**raya))
-        else:
-            ws.write_blank(self.r, 7, None, fmt(**raya))
-        self.r += 1
         self.fijar()
 
     # ── Celdas ──
-
-    @staticmethod
-    def texto_fijo(t):
-        """Formato que muestra `t` en lugar del texto de la celda, para reglas condicionales."""
-        return {"num_format": ';;;"' + t.replace('"', "'") + '"'}
 
     def f8(self, **k):
         return self.libro.fmt(**{"valign": "vcenter", "font_size": 8, "font_color": "#1F2937", **k})
