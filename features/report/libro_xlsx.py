@@ -13,10 +13,16 @@ Hojas:
   · una por sección (SECCIONES), cada una con su propio selector y su hoja oculta `_V_*` de cálculos;
   · «Metodología»: parámetros, etiquetas y ajustes, que son la entrada de todas las fórmulas;
   · una por historia con las filas de su .csv;
-  · ocultas: _Historias, _Tests, _Series, _Exitosos y _Escalones (datos), _Calculo y _Rankings (fórmulas)
-    y _Compartir (qué hoja fija la historia de las demás).
+  · ocultas: _Historias, _Tests, _Series, _Exitosos y _Escalones (datos), _Calculo y _Rankings (fórmulas).
 
-Las celdas con fórmula se guardan sin valor: Excel y LibreOffice las calculan al abrir el archivo.
+Las celdas con fórmula se guardan sin valor: Excel, LibreOffice y Google Sheets las calculan al abrir el archivo.
+
+El libro debe abrir igual en los tres. Por Google Sheets:
+  · los menús apuntan a un rango fijo, nunca a una fórmula (OFFSET, INDIRECT, IF…);
+  · las reglas de formato condicional solo leen celdas de su propia hoja, sin nombres definidos;
+  · ninguna celda combinada cruza las filas o columnas fijas;
+  · no hay figuras ni cuadros de texto;
+  · ninguna hoja declara columnas que no usa: cuentan para su límite de 10 millones de celdas.
 Usa XlsxWriter, incluida en ./vendor como un único archivo .whl, sin instalar nada.
 """
 
@@ -27,12 +33,12 @@ import json
 import os
 import re
 import sys
+from itertools import groupby
 
 for _whl in sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor", "xlsxwriter-*.whl"))):
     sys.path.insert(0, _whl)
 
 import xlsxwriter  # noqa: E402
-from xlsxwriter.vml import ButtonType, Vml  # noqa: E402
 from xlsxwriter.utility import xl_col_to_name as letra, xl_rowcol_to_cell as celda  # noqa: E402
 from xlsxwriter.worksheet import Worksheet  # noqa: E402
 
@@ -41,14 +47,13 @@ from xlsxwriter.worksheet import Worksheet  # noqa: E402
 # ══════════════════════════════════════════════════════════════════════
 
 SECCIONES = ["Salud por historia", "Salud por test", "Más débiles y duplicadas", "Evolución e histórico"]
-CON_HISTORIA = SECCIONES[1:]  # hojas con selector de historia, en el orden de la lista para compartirla
 METODOLOGIA = "Metodología"
 MET = f"'{METODOLOGIA}'!"
 
 ANCHO = 52          # px de cada columna de la cuadrícula de las secciones
 COLUMNAS = 24       # columnas de la cuadrícula (B:Y); desde AA, auxiliares ocultas del formato condicional
-MIN_PILA = 4        # huecos mínimos para escalones persistentes al pie de cada métrica en «Salud por test»
-CHIPS = 3           # escalones que caben junto a los avisos de un test
+CHIPS = 3           # escalones persistentes que caben bajo los avisos de un test, uno por columna
+ABREVIADA = {"consultas": "cons."}  # unidad en los escalones, donde no cabe entera
 TOP = 10            # filas de cada ranking
 MANUALES_MIN = 12   # filas para ajustes manuales de gráficos
 R0 = 22             # primera fila (base 0) de las series en las hojas `_V_*`; encima van los valores sueltos
@@ -59,9 +64,9 @@ DATOS = ["v", "hMin", "hMax", "med", "avg", "salto_mediano"]
 CALCULOS = ["tol", "ref", "man", "minEsp", "target", "lim0", "base", "aj", "score", "ign", "esc", "esc_sube"]
 # Valores sueltos de una métrica del test elegido, en las hojas `_V_*`
 VALORES = ["score", "v", "hMin", "hMax", "lim0", "target", "obj", "med", "avg", "ign", "title", "sub", "base", "aj", "man", "kind"]
-# Series del gráfico de una métrica; las primeras 8 son las zonas de color apiladas
+# Series del gráfico de una métrica; las primeras 8 son las zonas de color, cada una desde 0 hasta su borde de arriba
 SERIES = ["base", "bajo_min", "min_obj", "obj_actual", "actual_obj", "actual_lim", "sobre_lim", "neutro",
-          "lim0", "hMax", "hMin", "obj", "med", "avg", "actual", "valor", "pasa", "no_pasa", "ultimo_pasa", "ultimo_no_pasa"]
+          "lim0", "hMax", "hMin", "obj", "obj_manual", "med", "avg", "actual", "valor", "pasa", "no_pasa", "ultimo_pasa", "ultimo_no_pasa"]
 ZONAS = 8
 
 COL_TESTS = ["historia", "test", "etiqueta_corta", "sin_ejecutar", "fila_serie", "n_commits", "n_exitosos", "no_pasa_ultimo",
@@ -119,6 +124,19 @@ def color_salud(n, solido=False):
     return "#%02X%02X%02X" % tuple(c)
 
 
+def sobre_blanco(r, g, b, opacidad):
+    """Color opaco que se ve igual que uno translúcido sobre fondo blanco."""
+    return "#%02X%02X%02X" % tuple(round(255 + (x - 255) * opacidad) for x in (r, g, b))
+
+
+def unidad_por_nombre(c):
+    """Unidad que sugiere el nombre de una columna, como unidad() de features/common.js."""
+    for patron, u in ((r"_mb$", "MB"), (r"_ms$", "ms"), (r"^(?:duracion|tiempo)_|_s$", "s"), (r"^consultas_", "consultas")):
+        if re.search(patron, c, re.I):
+            return u
+    return ""
+
+
 def tres_cifras(x, menos=0):
     """Fórmula equivalente a fmt() de components/common.js; `menos` le quita cifras."""
     return f'IF({x}=0,"0",ROUND({x},IF(ABS({x})<0.0001,{1 - menos},{2 - menos})-INT(LOG10(ABS({x})+({x}=0)))))'
@@ -144,13 +162,15 @@ def col_n(nombre):
     return n - 1
 
 
-# Renglones de cada escalón persistente al pie de su métrica: (rótulo, explicación)
-PILA = [("Commit", "Commit desde el que la métrica subió y ya no volvió a bajar"), ("Fecha", "Fecha de ese commit"),
-        ("Sube", "Cuánto sube: del test que menos al que más"), ("Suben", "Tests que suben en ese commit, de los medidos")]
-
 TRAMOS_BARRA = [(1 + 10 * i, 10 + 10 * i if i < 9 else 99) for i in range(10)] + [(100, 100)]
 TRAMOS_CELDA = [(0, 0)] + [(max(1, a), a + 4) for a in range(0, 100, 5)] + [(100, 100)]
 
+
+# Zonas de los gráficos de evolución (evolutivas y absolutas), con los colores de BAND_COLORS en components/chart/chart.js
+GRIS_ZONA = sobre_blanco(148, 163, 184, .14)
+COLOR_ZONA = {"base": "#FFFFFF", "bajo_min": GRIS_ZONA, "min_obj": sobre_blanco(59, 130, 246, .14), "obj_actual": sobre_blanco(16, 185, 129, .22),
+              "actual_obj": sobre_blanco(220, 38, 38, .16), "actual_lim": sobre_blanco(22, 163, 74, .15), "sobre_lim": sobre_blanco(220, 38, 38, .24), "neutro": GRIS_ZONA}
+COLOR_ZONA_ABS = {"bajo_min": sobre_blanco(22, 163, 74, .14), "actual_lim": sobre_blanco(245, 158, 11, .16), "sobre_lim": sobre_blanco(220, 38, 38, .14)}
 
 # Tonos de azul de los escalones persistentes: (fondo, texto). Los seguidos se parecen poco entre sí.
 AZULES = [("#93C5FD", "#172554"), ("#1D4ED8", "#FFFFFF"), ("#67E8F9", "#164E63"), ("#1E3A8A", "#FFFFFF"), ("#A5B4FC", "#1E1B4B"), ("#0891B2", "#FFFFFF"),
@@ -158,39 +178,11 @@ AZULES = [("#93C5FD", "#172554"), ("#1D4ED8", "#FFFFFF"), ("#67E8F9", "#164E63")
 
 
 class HojaSinValores(Worksheet):
-    """Hoja que guarda las fórmulas sin valor, para que Excel y LibreOffice las calculen al abrir."""
+    """Hoja que guarda las fórmulas sin valor, para que se calculen al abrir el archivo."""
 
     def _xml_formula_element(self, formula, result, attributes=()):
         attr = "".join(f' {k}="{self._escape_attributes(v)}"' for k, v in attributes if k != "t")
         self.fh.write(f"<c{attr}><f>{self._escape_data(formula)}</f></c>")
-
-
-class Desplegable(ButtonType):
-    """Lista desplegable de formulario enlazada a una celda. Varias pueden compartirla: cambiar una cambia todas, sin macros."""
-
-    def __init__(self, fila, col, alto, ancho, lista, enlace, lineas, descripcion):
-        super().__init__(fila, col, alto, ancho, 1, {"description": descripcion, "x_offset": 3, "y_offset": 1})
-        self.lista, self.enlace, self.lineas = lista, enlace, lineas
-
-
-def _escribir_desplegable(self, shape_id, z_index, d):
-    """Sustituye al botón de XlsxWriter, que no tiene listas de formulario (mismo formato VML que guarda Excel)."""
-    left, top, width, height = self._pixels_to_points(d.vertices)
-    self._xml_start_tag("v:shape", [
-        ("id", f"_x0000_s{shape_id}"), ("type", "#_x0000_t201"), ("alt", d.description),
-        ("style", f"position:absolute;margin-left:{left:.15g}pt;margin-top:{top:.15g}pt;width:{width:.15g}pt;height:{height:.15g}pt;z-index:{z_index}"),
-        ("stroked", "f"), ("strokecolor", "windowText [64]"), ("o:insetmode", "auto")])
-    self._write_rotation_lock()
-    self._xml_start_tag("x:ClientData", [("ObjectType", "Drop")])
-    self._write_anchor(d.vertices)
-    for etiqueta, valor in (("PrintObject", "False"), ("AutoLine", "False"), ("FmlaRange", d.lista), ("FmlaLink", d.enlace), ("Val", 0), ("Min", 0), ("Max", 0),
-                            ("Inc", 1), ("Page", d.lineas), ("Dx", 16), ("Sel", 1), ("SelType", "Single"), ("LCT", "Normal"), ("DropStyle", "Combo"), ("DropLines", d.lineas)):
-        self._xml_data_element("x:" + etiqueta, str(valor))
-    self._xml_end_tag("x:ClientData")
-    self._xml_end_tag("v:shape")
-
-
-Vml._write_button_shape = _escribir_desplegable
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -208,12 +200,7 @@ class Vista:
         self.ws.freeze_panes(R0, 0)
         if not sel_historia:
             return
-        # Historia: la de esta hoja o, si se comparte, la de la hoja que manda (`manda` es su puesto en CON_HISTORIA; 0 = ninguna)
-        self.valor("manda", f"IF(AND(QA_COMPARTIR>1,QA_COMPARTIR<={len(CON_HISTORIA) + 1}),QA_COMPARTIR-1,0)")
-        propia, m = f"'{hoja}'!{sel_historia}", self.ref["manda"]
-        elegida = f"IF({m}=0,{propia},CHOOSE({m}," + ",".join(f"'{h}'!{sel_historia}" for h in CON_HISTORIA) + "))"
-        self.valor("historia_n", f"IFERROR(MATCH({elegida},_Historias!$A$2:$A${L.ns + 1},0),1)")
-        self.valor("sigue_a_otra", f"IF(AND({m}>0,{m}<>{CON_HISTORIA.index(hoja) + 1}),1,0)")
+        self.valor("historia_n", f"IFERROR(MATCH('{hoja}'!{sel_historia},_Historias!$A$2:$A${L.ns + 1},0),1)")
         for n, c in (("tests", "tests"), ("primera_fila", "primera_fila"), ("commits", "commits"), ("col_commits", "col_commits"), ("evaluables", "evaluables")):
             self.valor(n, self.historia(c))
         for j, h in enumerate(["n", "lista_tests", "fila_test"]):
@@ -313,7 +300,7 @@ class Vista:
             "kind": '"abs"' if ab else f'IF(AND({p["man"]}>0,{manual(4)}<>""),"manual",IF({calc("minEsp")}<>"","min","ref"))'}
         nota = f'IF(OR({p["aj"]}=0,{p["ign"]}=1,{0 if ab else self.test("no_pasa_ultimo")}=1),"","  ±  ("&IF({p["aj"]}>0,"sum_","res_")&ABS({p["aj"]})&"; sin ajuste: "&{p["base"]}&")")'
         pts = f'{tres_cifras(p["v"])}&" ("&{p["score"]}&" pts)"' if ab else f'{p["score"]}&" pts"'
-        f["title"] = f'"{L.corto[c]}  |  "&IF({sin},"sin ejecuciones",IF({p["ign"]}=1,"no aplica",{pts}))&{nota}'
+        f["title"] = f'"{L.con_unidad(c)}  |  "&IF({sin},"sin ejecuciones",IF({p["ign"]}=1,"no aplica",{pts}))&{nota}'
         med = f'IF({p["med"]}="",""," · Med: "&{tres_cifras(p["med"])}'
         if ab:
             cuerpo = f'"100 pts ≤"&{p["target"]}&" · 0 pts ≥"&{p["lim0"]}&{med})'
@@ -358,12 +345,12 @@ class Vista:
             self.ws.write(R0 - 1, s0 + q, k, L.f_cab)
         linea = lambda k, cond="": f'IF(OR({p["ign"]}=1,{p[k]}=""{"," + cond if cond else ""}),NA(),{p[k]})'
         fijas = {"lim0": linea("lim0"), "hMax": "NA()" if ab else linea("hMax", f'{p["hMax"]}={p["lim0"]}'), "hMin": linea("target" if ab else "hMin"),
-                 "obj": "NA()" if ab else linea("obj"), "med": linea("med"), "avg": linea("avg"), "actual": linea("v", f'{t}="",{om}')}
+                 "obj": "NA()" if ab else linea("obj", f'{p["kind"]}="manual"'), "obj_manual": "NA()" if ab else linea("obj", f'{p["kind"]}<>"manual"'), "med": linea("med"), "avg": linea("avg"), "actual": linea("v", f'{t}="",{om}')}
         for k in range(L.nc):
             e = R0 + k + 1
             esc = lambda nombre, f: L.formula(self.ws, R0 + k, s0 + SERIES.index(nombre), f)
             for q, nombre in enumerate(SERIES[:ZONAS]):
-                esc(nombre, f"{g}${3 + q}")
+                esc(nombre, f"SUM({g}$3:{g}${3 + q})")
             for nombre, f in fijas.items():
                 esc(nombre, f)
             y, ok = f"${letra(s0 + SERIES.index('valor'))}{e}", self.serie("E", f"$D{e}")
@@ -376,9 +363,9 @@ class Vista:
     def escalones(self):
         """
         Escalones persistentes de todos los tests de la historia, agrupados por el commit en que suben: cada commit es un tono.
-        Devuelve las celdas del tono de cada test y métrica, de sus marcas junto a los avisos y de la pila al pie de cada métrica.
+        Devuelve las celdas del tono de cada test y métrica, de los tonos y textos que van bajo los avisos y del detalle de cada métrica.
         """
-        L, r, ws = self.libro, self.ref, self.ws
+        L, ws = self.libro, self.ws
         ini, fin_t, fin_c = R0 + 1, R0 + L.nt, R0 + L.nc
 
         def bloque(titulos):
@@ -390,9 +377,9 @@ class Vista:
         rango = lambda c, fin: f"${c}${ini}:${c}${fin}"
         ev = L.evolutivas
         esc, sube, tono = [dict(zip(ev, bloque([f"{t}.{c}" for c in ev]))) for t in ("commit", "sube", "tono")]
-        (cero,), chips = bloque(["cero"]), bloque([f"marca_{i + 1}" for i in range(CHIPS)])
-        (orden,), puestos = bloque(["orden_commit"]), dict(zip(ev, bloque(["orden." + c for c in ev])))
-        (ident, commit), G = bloque(["commit_7", "commit_n"]), L.n_tonos
+        (cero,), chips = bloque(["cero"]), bloque([f"marca_{i + 1}" for i in range(CHIPS)] + ["marca_de_mas"])
+        textos = bloque([f"texto_{i + 1}" for i in range(CHIPS)])
+        (orden, commit, rotulo), G = bloque(["orden_commit", "commit_n", "commit_fecha_tests"]), L.n_tonos
         matriz = f"${esc[ev[0]]}${ini}:${esc[ev[-1]]}${fin_t}"
         for k in range(L.nt):
             e = R0 + k + 1
@@ -405,18 +392,23 @@ class Vista:
             for a, b in zip([cero, *chips], chips):
                 sin_mas = f"{a}{e}=0," if a != cero else ""
                 L.formula(ws, e - 1, col_n(b), f'IF(OR({sin_mas}COUNTIF({fila},">"&{a}{e})=0),0,SMALL({fila},COUNTIF({fila},"<="&{a}{e})+1))')
-        for k in range(L.nc):
-            e = R0 + k + 1
-            previas = lambda c: f"MAX(${c}${R0}:{c}{e - 1})+1"
-            L.formula(ws, e - 1, col_n(orden), f"IF(COUNTIF({matriz},$D{e})>0,{previas(orden)},0)")
-            for c in ev:
-                L.formula(ws, e - 1, col_n(puestos[c]), f"IF(COUNTIF({rango(esc[c], fin_t)},$D{e})>0,{previas(puestos[c])},0)")
-        for g in range(G):
+            for i, (a, b) in enumerate(zip(chips, textos)):
+                # Las métricas seguidas que comparten unidad van juntas: «+0,52/+0,36 MB · +12/+12 cons.»
+                cuanto = []
+                for u, cs in groupby((c for c in L.por_seccion if c in tono), key=L.unidad.get):
+                    cs = list(cs)
+                    valores = "&".join(f'IF({tono[c]}{e}={a}{e},"/+"&{tres_cifras(f"{sube[c]}{e}", 1)},"")' for c in cs)
+                    cuanto.append(f'IF(OR({",".join(f"{tono[c]}{e}={a}{e}" for c in cs)})," · "&MID({valores},2,200)&"{" " + ABREVIADA.get(u, u) if u else ""}","")')
+                y_mas = f'&IF({chips[CHIPS]}{e}>0," · y más","")' if i == CHIPS - 1 else ""
+                L.formula(ws, e - 1, col_n(b), f'IF({a}{e}=0,"",INDEX({rango(rotulo, fin_c)},{a}{e})&{"&".join(cuanto)}{y_mas})')
+        # Por commit, su puesto entre los que tienen escalones; por tono, su commit, su fecha y cuántos tests lo tienen
+        for g in range(L.nc):
             e = R0 + g + 1
+            L.formula(ws, e - 1, col_n(orden), f"IF(COUNTIF({matriz},$D{e})>0,MAX(${orden}${R0}:{orden}{e - 1})+1,0)")
             L.formula(ws, e - 1, col_n(commit), f"IFERROR(MATCH({g + 1},{rango(orden, fin_c)},0),0)")
-            L.formula(ws, e - 1, col_n(ident), f'IF({commit}{e}=0,"",LEFT({self.commit(f"{commit}{e}")},7))')
-        self.valor("huecos", f"MIN({L.n_pila},MAX(${puestos[ev[0]]}${ini}:${puestos[ev[-1]]}${fin_c}))")
-        self.valor("no_caben", f"MAX(0,MAX(${puestos[ev[0]]}${ini}:${puestos[ev[-1]]}${fin_c})-{L.n_pila})")
+            n = f"{commit}{e}"
+            tests = "SUMPRODUCT(--((" + "+".join(f"({rango(esc[c], fin_t)}={n})" for c in ev) + ")>0))"
+            L.formula(ws, e - 1, col_n(rotulo), f'IF({n}=0,"",LEFT({self.commit(n)},7)&" · "&{self.commit(n, True)}&" · "&{tests}&IF({tests}=1," test"," tests"))')
 
         # Tests que suben en cada uno de esos commits (contarEscalonesComunes de src/domain.js)
         filas, previos = bloque([f"fila_t{g + 1}" for g in range(G)]), bloque([f"previo_t{g + 1}" for g in range(G)])
@@ -445,29 +437,15 @@ class Vista:
                     dif = f'({de_serie(valores, fila)}-{de_serie(valores, previo)}-{self.calc(L.col_calculo("tol", c), f"$F{e}")})'
                     L.formula(ws, e - 1, col_n(suben[c][g]), f'IF(OR({suben[c][g]}${R0 - 1}=1,{previo}=0),"",IF(OR({dif}>1E-10,AND(ABS({dif})<=1E-10,{de_serie(letra(L.c_redondeo + j), fila)}=1)),1,0))')
 
-        # Pila de cada métrica: PILA renglones por escalón, del commit más antiguo al más nuevo
-        pila = {}
-        for c in ev:
-            texto, tn, g_ = bloque(["pila." + c, "pila_tono." + c, "pila_commit." + c])
-            de_c, de_s = rango(esc[c], fin_t), rango(sube[c], fin_t)
-            sub = f"INDEX(${suben[c][0]}${ini}:${suben[c][-1]}${fin_t},0,{{0}})"
-            for q in range(L.n_pila * len(PILA)):
-                e, linea = R0 + q + 1, q % len(PILA)
-                a = f"${tn}{e - linea}"
-                L.formula(ws, e - 1, col_n(g_), f"IFERROR(MATCH({q // len(PILA) + 1},{rango(puestos[c], fin_c)},0),0)")
-                L.formula(ws, e - 1, col_n(tn), f"IF({g_}{e}=0,0,INDEX({rango(orden, fin_c)},{g_}{e}))")
-                n = f"${g_}{e}"
-                mayor, menor = f"SUMPRODUCT(MAX(({de_c}={n})*{de_s}))", f"(1/SUMPRODUCT(MAX(({de_c}={n})/({de_s}+({de_s}=0)))))"
-                cuantos, columna = f"COUNTIF({de_c},{n})", sub.format(a)
-                f = [f"LEFT({self.commit(n)},7)", self.commit(n, True),
-                     f'"+"&{tres_cifras(menor, 1)}&IF({mayor}-{menor}>{mayor}*0.05," a "&{tres_cifras(mayor, 1)},"")',
-                     f'IF({a}>{G},{cuantos}&IF({cuantos}=1," test"," tests"),IF(SUM({columna})>1,SUM({columna})&" de "&COUNT({columna}),{cuantos}&IF({cuantos}=1," test"," tests")))'][linea]
-                L.formula(ws, e - 1, col_n(texto), f'IF({n}=0,"",{f})')
-            pila[c] = (texto, tn)
         celda_v = lambda col, k: f"{self.nombre}!${col}${R0 + k + 1}"
-        nombre_tono = lambda t: f'IF({t}>{G},"+",INDEX({self.nombre}!${ident}${ini}:${ident}${R0 + G},{t}))'
-        return dict(tono=lambda c, k: celda_v(tono[c], k), sube=lambda c, k: celda_v(sube[c], k), chip=lambda i, k: celda_v(chips[i], k),
-                    commit=nombre_tono, pila=lambda c, i, q: f"INDEX({self.nombre}!${pila[c][i]}${ini}:${pila[c][i]}${R0 + L.n_pila * len(PILA)},{q})")
+
+        def detalle(c, k):
+            """Texto del escalón de una métrica: cuánto sube, en qué commit y, si son varios, cuántos tests suben en él."""
+            t = celda_v(tono[c], k)
+            columna = f"INDEX({self.nombre}!${suben[c][0]}${ini}:${suben[c][-1]}${fin_t},0,{t})"
+            comunes = f'IF({t}>{G},"",IF(SUM({columna})>1," ("&SUM({columna})&" de "&COUNT({columna})&")",""))'
+            return f'IF({t}=0,"","+"&{tres_cifras(celda_v(sube[c], k))}&" {L.unidad[c]} en "&LEFT(INDEX({self.nombre}!{rango(rotulo, fin_c)},{t}),7)&{comunes})'
+        return dict(tono=lambda c, k: celda_v(tono[c], k), chip=lambda i, k: celda_v(chips[i], k), texto=lambda i, k: celda_v(textos[i], k), detalle=detalle)
 
     def textos_de_tests(self):
         """Avisos, etiquetas y ajustes de cada test de la historia. Devuelve su columna."""
@@ -511,14 +489,13 @@ class Libro:
         self.motivo_no_aplica = (self.no_aplica[0].get("motivo") if self.no_aplica else "") or "No aplica"
 
         self.wb = xlsxwriter.Workbook(salida, {"default_format_properties": {"font_name": "Arial", "font_size": 10}})
-        self._formatos, self._cf = {}, {}
+        self._formatos, self._cf, self.ocultas = {}, {}, []
         self.f_cab = self.fmt(bold=True, bg_color="#1F2937", font_color="#FFFFFF", valign="vcenter")
         # El orden de creación es el de las pestañas
         self.h = {n: self.hoja(n) for n in [*SECCIONES, METODOLOGIA]}
         self._hojas_csv()
-        for n in ("_Historias", "_Tests", "_Calculo", "_Rankings", "_Exitosos", "_Escalones", "_Series", "_Compartir"):
+        for n in ("_Historias", "_Tests", "_Calculo", "_Rankings", "_Exitosos", "_Escalones", "_Series"):
             self.h[n] = self.hoja(n, oculta=True)
-        self._compartir()
 
     def _metricas(self):
         """Métricas (columnas numéricas del .csv), iguales en todas las historias con ejecuciones."""
@@ -529,6 +506,8 @@ class Libro:
         self.cols = list(columnas.pop())
         info = {m["id"]: m for m in self.datos["metricas"]}
         self.corto = {c: info[c]["corto"] for c in self.cols}
+        self.unidad = {c: info[c].get("unidad", unidad_por_nombre(c)) for c in self.cols}
+        self.mide = {c: info[c].get("mide", "") for c in self.cols}
         self.absolutas = {c for c in self.cols if info[c]["absoluta"]}
         self.evolutivas = [c for c in self.cols if c not in self.absolutas]
         self.orden = self.evolutivas + [c for c in self.cols if c in self.absolutas]
@@ -545,13 +524,18 @@ class Libro:
         self.col_previo, self.c_redondeo = letra(5 + nm), 7 + nm
         self.nm, self.ne = nm, ne
 
+    def con_unidad(self, c, nombre=None):
+        """Nombre corto de una métrica con su unidad, como labelU() de features/common.js."""
+        n, u = nombre or self.corto[c], self.unidad[c]
+        return n if not u else f"{n[:-1]}, {u})" if n.endswith(")") else f"{n} ({u})"
+
     # ── Hojas, formatos y referencias ──
 
     def hoja(self, nombre, oculta=False):
         ws = self.wb.add_worksheet(nombre, worksheet_class=HojaSinValores)
         if oculta:
             ws.hide()
-            ws.set_column(0, 700, 14)
+            self.ocultas.append(ws)
         return ws
 
     def fmt(self, **k):
@@ -635,7 +619,9 @@ class Libro:
                 tipos = [1 if c in numericas else 2 if c == "fecha_ejecucion" else 0 for c in cab]
                 for j, c in enumerate(cab):
                     ws.set_column(j, j, anchos.get(c, 21))
-                    ws.write_string(0, j, c, self.f_cab)
+                    # La unidad va en el formato: se lee «duracion_ejecucion (s)», pero la celda conserva el nombre de la columna
+                    u = self.unidad.get(c)
+                    ws.write_string(0, j, c, self.fmt(bold=True, bg_color="#1F2937", font_color="#FFFFFF", valign="vcenter", num_format=f'@" ({u})"') if u else self.f_cab)
                 r = 0
                 for r, fila in enumerate(filas, 1):
                     for j, (x, tipo) in enumerate(zip(fila, tipos)):
@@ -656,28 +642,14 @@ class Libro:
                 ws.autofilter(0, 0, r, len(cab) - 1)
             ws.set_tab_color("#9CA3AF")
 
-    def _compartir(self):
-        """
-        Lista con la que cualquier hoja lleva su historia a las demás. Todas las listas están enlazadas a la misma celda, donde
-        Excel guarda el número de la opción y LibreOffice, su texto: QA_COMPARTIR lo da siempre como número.
-        """
-        ws, opciones = self.h["_Compartir"], ["Cada hoja con su propia historia", *(f"Todas: la de «{h}»" for h in CON_HISTORIA)]
-        ws.write_string(0, 0, "opcion", self.f_cab)
-        ws.write_string(0, 1, "elegida", self.f_cab)
-        for i, t in enumerate(opciones):
-            ws.write_string(1 + i, 0, t)
-        ws.write_string(1, 1, opciones[0])
-        ws.write_string(0, 2, "numero", self.f_cab)
-        self.formula(ws, 1, 2, f"IF(ISNUMBER(B2),B2,IFERROR(MATCH(B2,$A$2:$A${1 + len(opciones)},0),1))")
-        self.wb.define_name("QA_COMPARTIR", "=_Compartir!$C$2")
-        self.lista_compartir = (f"_Compartir!$A$2:$A${1 + len(opciones)}", "_Compartir!$B$2", len(opciones))
-
     def escribir(self):
         self._metodologia()
         self._tests()
         self._rankings()
         self._historias()
         self._secciones()
+        for ws in self.ocultas:
+            ws.set_column(0, ws.dim_colmax or 0, 14)
         self.wb.set_calc_mode("auto")
         self.wb.close()
 
@@ -749,8 +721,7 @@ class Libro:
                     previo = (fs + 1, k)
                 fs += 1
 
-        # Huecos para los escalones: los que hay al descargar y algo de margen, por si se cambian los parámetros
-        self.n_pila = max([MIN_PILA] + [len(x) + 1 for m in por_historia.values() for x in m.values()])
+        # Tonos con recuento de tests: los que hay al descargar, o todos los distintos si son menos
         self.n_tonos = max([len(AZULES)] + [len(set().union(*m.values())) for m in por_historia.values()])
 
     def _tolerancia(self, c, salto_mediano, exitosos):
@@ -1036,16 +1007,16 @@ class Libro:
         r += 1
         na = len(self.no_aplica)
         c_r, c_rel, c_ref = 6 + na, 7 + na, 8 + na
-        cabecera(r, ["Métrica", "Cómo se obtiene el valor de cada commit", "PISO (tope de la tolerancia)", "TOLERANCIA_MIN (piso)", "ESCALA_ RELATIVA (r)", *(f'Con {e["id"]} no aplica' for e in self.no_aplica),
+        cabecera(r, ["Métrica", "Unidad, qué mide y cómo se obtiene el valor de cada commit", "PISO (tope de la tolerancia, en su unidad)", "TOLERANCIA_MIN (piso, en su unidad)", "ESCALA_ RELATIVA (r, sin unidad)", *(f'Con {e["id"]} no aplica' for e in self.no_aplica),
                      "r efectiva", "Usa escala relativa", "qa-metrics: PISO", "qa-metrics: TOL. MIN", "qa-metrics: ESCALA", *(f'qa-metrics: {e["id"]}' for e in self.no_aplica)], 48)
         self.param, fila_m0 = {}, r + 1
         for c in self.cols:
             r += 1
             ab = c in self.absolutas
-            con_alto(r, 22)
+            con_alto(r, 48)
             ws.write_string(r, 1, c, idf)
-            ws.write_string(r, 2, f"{self.corto[c]}: " + ("valor absoluto, con DUP_OK y DUP_RISK; no entra en la salud del test" if ab else
-                            "mínimo de las repeticiones que pasan (tiempo, sin mínimo especial)" if c in self.tiempo else "mediana de las repeticiones que pasan"), txt)
+            ws.write_string(r, 2, f"{self.con_unidad(c)}. {self.mide[c]} Valor del commit: ".replace(".  ", ". ") + ("mediana de las repeticiones que pasan; se puntúa con DUP_OK y DUP_RISK y no entra en la salud del test." if ab else
+                            "mínimo de las repeticiones que pasan (tiempo, sin mínimo especial)." if c in self.tiempo else "mediana de las repeticiones que pasan."), txt)
             refs = []
             for j, (k, ayuda) in enumerate((("PISO", "Vacío = 0: la tolerancia es solo TOLERANCIA_MIN."), ("TOLERANCIA_MIN", "Vacío = 0."),
                                             ("ESCALA_RELATIVA", "Vacío = la fracción por defecto de la sección 1. 0 = escala histórica."))):
@@ -1093,7 +1064,7 @@ class Libro:
         indice.append((r, "4. Gráficos"))
         seccion(r, "4. Ajustes de gráficos por test (parámetros manuales)")
         r += 1
-        parrafo(r, "Fija a mano el objetivo o los límites de una métrica de un test, como la sección 5 de su caso en el .md. En duplicadas, el objetivo es el límite de 100 puntos. Deja vacío lo que no quieras fijar.")
+        parrafo(r, "Fija a mano el objetivo o los límites de una métrica de un test, como la sección 5 de su caso en el .md. Los valores van en la unidad de la métrica (sección 2). En duplicadas, el objetivo es el límite de 100 puntos. Deja vacío lo que no quieras fijar.")
         r += 1
         cabecera(r, ["Historia", "Test", "Métrica", "Objetivo (100 pts)", "Límite 0 pts", "Mínimo", "Motivo", "Estado"], 34)
         self.fila_manual, self.n_manual, self.c_manual = r + 1, max(MANUALES_MIN, len(manuales) + 6), self.c_clave
@@ -1118,8 +1089,9 @@ class Libro:
         textos = [x for x in cfg.get("METODOLOGIA") or [] if not re.search(r"informe", str(x.get("title")), re.I)]
         textos.append({"title": "En este libro", "items": [
             "La salud se calcula con fórmulas (hojas ocultas _Calculo y _Exitosos) a partir de esta hoja. Los valores de cada commit son los que saca la herramienta de los .csv, ya resumidos en _Series: cambiar una celda de las hojas de cada .csv no los recalcula.",
+            "Cada métrica lleva su unidad en el título de su gráfico o de su columna; los números de debajo van en ella. «pts» son puntos de salud, de 0 a 100. En las hojas de cada .csv la unidad del encabezado es solo formato: la celda conserva el nombre de la columna.",
             "Las etiquetas y los ajustes se copiaron de los .md al descargar. Cambiarlos aquí no cambia los .md, ni al revés.",
-            "Cada hoja tiene su propio selector y elegir una historia en una no cambia las demás, salvo que se pida en la lista «Todas: la de…» de cualquiera de ellas. Esta hoja vale para todas.",
+            "Cada hoja tiene su propio selector y elegir una historia en una no cambia las demás. Esta hoja vale para todas.",
             "No están la verificación automática de etiquetas ni lo que sale de los .md y los .py: diseño del caso, observaciones QA y código."]})
         r += 2
         indice.append((r, "5. Metodología"))
@@ -1140,7 +1112,7 @@ class Libro:
         r += 1
         parrafo(r, "Etiquetas: escribe Sí o deja vacío. Ajustes: sum_N sube la salud de la métrica un N % de lo que le falta para 100; res_N la baja un N % de lo que tiene; con ! delante (!sum_50) queda escrito sin aplicarse. Usa el filtro de «Historia» para ver solo una.")
         r += 1
-        cabecera(r, ["Historia", "Test", *(e["id"] for e in self.etiquetas), *self.cols, "Salud sin ajustes sum/res", "Salud"], 48)
+        cabecera(r, ["Historia", "Test", *(e["id"] for e in self.etiquetas), *self.cols, "Salud sin ajustes sum/res (pts)", "Salud (pts)"], 48)
         ws.write_string(r, self.c_clave, "clave", cab)
         fila_cab, a = r, r + 1
         self.fila_tabla = a
@@ -1205,28 +1177,29 @@ class Libro:
     def _salud_por_historia(self):
         s = Seccion(self, "Salud por historia", "_V_historias", "Compara todas las historias en su último commit. El detalle de cada una está en «Salud por test».", con_historia=False)
         s.banda("Salud por historia de usuario (0-100) en su último commit")
-        columnas = [("Historia", 8, None), ("Salud", 1, "salud"), ("0 → 100", 4, None), ("Sin sum/res", 1, "salud_sin_ajustes"), ("Tests", 1, "tests"),
+        columnas = [("Historia", 8, None), ("Salud (pts)", 1, "salud"), ("0 → 100 pts", 4, None), ("Sin sum/res (pts)", 1, "salud_sin_ajustes"), ("Tests", 1, "tests"),
                     ("Evalua- dos", 1, "evaluables"), ("No pasan", 1, "no_pasan"), ("Omitidos", 1, "omitidos"), ("Exclui- dos", 1, "excluidos"), ("Sin ejecutar", 1, "sin_ejecutar"),
                     ("Sin asentar", 1, "sin_asentar"), ("Salto consult.", 1, "salto_consultas"), ("Último commit", 2, "ultimo_commit")]
-        s.encabezado([(t, w) for t, w, _ in columnas], 30, {"Historia"})
-        a, barra = s.r, s.t8(font_color="#6B7280", italic=True, shrink=True)
+        s.encabezado([(t, w) for t, w, _ in columnas], 40, {"Historia"})
+        a = s.r
         for i in range(self.ns + 1):
             q, c, total = i + 2, 1, i == self.ns
             s.ws.set_row_pixels(a + i, 18)
             for t, w, col in columnas:
                 x = f"_Historias!${H.get(col, 'A')}${q}"
                 if t == "Historia":
-                    f = f"=_Historias!${H['historia' if total else 'selector']}${q}"
+                    f = "=_Historias!$B$%d" % q if total else \
+                        f'=_Historias!$A${q}&IF(_Historias!${H["evaluables"]}${q}=0,"  —  sin evaluar: sus "&_Historias!${H["tests"]}${q}&" tests están fuera","")'
                 elif col is None:
-                    f = None if total else f'=IF(_Historias!${H["evaluables"]}${q}=0,"Sin evaluar: sus "&_Historias!${H["tests"]}${q}&" tests están fuera","")'
+                    f = None  # aquí va la imagen de las barras: nada escrito debajo
                 else:
                     f = f'=IF({x}="","—",{x})' if col.startswith("salud") else f"={x}"
                 formato = s.t8(bold=True, bg_color="#F3F4F6", align="left" if t == "Historia" else "center") if total else \
-                    s.t8(shrink=True) if t == "Historia" else barra if col is None else s.t8(align="center", bold=t == "Salud")
+                    s.t8(shrink=True) if t == "Historia" else s.t8(align="center", bold=col == "salud")
                 s.pon(a + i, c, w, f, formato)
                 c += w
         z = a + self.ns - 1
-        s.regla(a, 10, z, 13, f'$J{a + 1}="—"', bg_color="#E5E7EB", font_color="#6B7280")
+        s.regla(a, 10, z, 13, f'$J{a + 1}="—"', bg_color="#E5E7EB")
         s.salud(a, 9, z + 1, 9)
         s.ws.conditional_format(a, 17, z, 17, {"type": "cell", "criteria": ">", "value": 0, "format": self.cf(font_color="#B91C1C", bold=True)})
         s.ws.conditional_format(a, 15, z, 22, {"type": "cell", "criteria": "==", "value": 0, "format": self.cf(font_color="#C4C9D1")})
@@ -1236,7 +1209,7 @@ class Libro:
         s.cerrar()
 
     def _debiles_y_duplicadas(self):
-        s = Seccion(self, "Más débiles y duplicadas", "_V_debiles", "A la izquierda, la historia elegida en la celda amarilla; a la derecha, todo el proyecto.", columnas=COLUMNAS + 1)
+        s = Seccion(self, "Más débiles y duplicadas", "_V_debiles", "A la izquierda, la historia elegida; a la derecha, todo el proyecto.", columnas=COLUMNAS + 1)
         v, ref = s.vista, s.vista.ref
         # Filas de _Rankings (métricas) y de _Tests (duplicadas) que ocupan cada puesto
         ini, n = f'({ref["primera_fila"]}-2)*{self.ne}+2', f'{ref["tests"]}*{self.ne}'
@@ -1249,27 +1222,23 @@ class Libro:
             v.ws.write(R0 - 1, v.col + j, t, self.f_cab)
             for k in range(TOP):
                 self.formula(v.ws, R0 + k, v.col + j, f"IFERROR(MATCH({orden}({rango},{k + 1}),{col(x, fin)},0),0)")
-        mitad = COLUMNAS // 2
+        mitad, IZQUIERDA = COLUMNAS // 2, ("Test", "Métrica")
         s.ws.set_column_pixels(1 + mitad, 1 + mitad, 30)  # calle entre las tablas de la izquierda y las de la derecha
 
         def ranking(c0, titulo, j, proyecto):
-            """Tabla enmarcada con el color de su tema: azul las métricas débiles, violeta las duplicadas."""
+            """Tabla con su banda y su encabezado, como los de las demás hojas."""
             duplicadas = j >= 2
-            fuerte, suave, texto = ("#6D28D9", "#EDE9FE", "#4C1D95") if duplicadas else ("#1D4ED8", "#DBEAFE", "#1E3A8A")
             hist = [("Historia", 1)] if proyecto else []
             if duplicadas:
-                cabs = [("#", 1), *hist, ("Test", 7 if proyecto else 8), ("Duplic.", 1), ("Salud", 1), ("Máx. hist.", 1)]
+                cabs = [("#", 1), *hist, ("Test", 7 if proyecto else 8), ("Último (consultas)", 1), ("Salud (pts)", 1), ("Máx. hist. (consultas)", 1)]
             else:
-                cabs = [*hist, ("Test", 4 if proyecto else 5), ("Métrica", 2), ("Último", 1), ("Obj. (100)", 1), ("Tipo obj.", 1), ("Máx. hist.", 1), ("Salud", 1)]
+                cabs = [*hist, ("Test", 4 if proyecto else 5), ("Métrica (unidad de sus valores)", 2), ("Último", 1), ("Obj. (100 pts)", 1), ("Tipo obj.", 1), ("Máx. hist.", 1), ("Salud (pts)", 1)]
 
-            def marco(i, ultima=False):
-                lados = {"left": 2, "left_color": fuerte} if i == 0 else {"right": 2, "right_color": fuerte} if i == len(cabs) - 1 else {}
-                return {**lados, **({"bottom": 2, "bottom_color": fuerte} if ultima else {})}
             r = s.r
-            s.pon(r, c0, mitad, titulo, self.fmt(bold=True, font_size=11, font_color="#FFFFFF", bg_color=fuerte, valign="vcenter", indent=1, border=2, border_color=fuerte))
+            s.pon(r, c0, mitad, titulo, s.f_banda)
             c = c0
-            for i, (t, w) in enumerate(cabs):
-                s.pon(r + 1, c, w, t, s.t8(bold=True, bg_color=suave, font_color=texto, text_wrap=True, **(dict(align="left", indent=1) if t == "Test" else dict(align="center")), **marco(i)))
+            for t, w in cabs:
+                s.pon(r + 1, c, w, t, s.t8(bold=True, bg_color="#E5E7EB", text_wrap=True, align="left" if t.startswith(IZQUIERDA) else "center", font_size=7 if "(consultas)" in t else 8))
                 c += w
             for k in range(TOP):
                 x = f"{v.nombre}!${letra(v.col + j)}${R0 + k + 1}"
@@ -1278,21 +1247,21 @@ class Libro:
                 te = lambda k_: f"INDEX(_Tests!$A$1:${letra(T0 + len(DATOS) * self.nm)}${self.lt},{e},{T0 + DATOS.index(k_) * self.nm}+{m})"
                 ca = lambda k_: f"INDEX(_Calculo!$A$1:${letra(self.k0 + len(CALCULOS) * self.nm)}${self.lt},{e},{self.k0 + CALCULOS.index(k_) * self.nm}+{m})"
                 man = ca("man")
-                nombres = "{" + ",".join(entre_comillas(self.corto[q]) for q in self.orden) + "}"
+                nombres = "{" + ",".join(entre_comillas(self.con_unidad(q)) for q in self.orden) + "}"
                 f = {"#": k + 1, "Historia": v.test("historia", e), "Test": v.test("etiqueta_corta", e), "Métrica": f"INDEX({nombres},{m})",
-                     "Último": o_guion(te("v")), "Duplic.": o_guion(te("v")), "Obj. (100)": o_guion(ca("target")), "Máx. hist.": o_guion(te("hMax")), "Salud": ca("score"),
+                     "Último": o_guion(te("v")), "Obj.": o_guion(ca("target")), "Máx. hist.": o_guion(te("hMax")), "Salud": ca("score"),
                      "Tipo obj.": f'IF({ca("target")}="","-",IF(IF({man}=0,"",INDEX({self.manual(4)},MAX(1,{man})))<>"","Manual",IF({ca("minEsp")}<>"","Mín. esp.",IF({self.par("REF_MODE")}="promedio","Promedio","Mediana"))))'}
                 c = c0
-                for i, (t, w) in enumerate(cabs):
-                    lado = dict(align="left", indent=1) if t in ("Test", "Métrica") else dict(align="center")
-                    s.pon(r + 2 + k, c, w, f'=IF({x}=0,"",{f[t]})', s.t8(shrink=True, bold=t == "Salud", **lado, **marco(i, k == TOP - 1)))
+                for t, w in cabs:
+                    s.pon(r + 2 + k, c, w, f'=IF({x}=0,"",{f[re.sub(" [(].*", "", t)]})', s.t8(shrink=True, bold=t.startswith("Salud"), align="left" if t.startswith(IZQUIERDA) else "center"))
                     c += w
             s.salud(r + 2, c0 + mitad - (2 if duplicadas else 1), r + 1 + TOP, c0 + mitad - (2 if duplicadas else 1))
 
         for j, que in enumerate(["Métricas más débiles", "Más consultas duplicadas"][:len(puestos) // 2]):
-            s.alto(28 if j else 12)
-            s.r += 1
-            for i, h in enumerate([26, 26] + [18] * TOP):
+            if j:
+                s.alto(28)
+                s.r += 1
+            for i, h in enumerate([26, 40] + [18] * TOP):
                 s.ws.set_row_pixels(s.r + i, h)
             ranking(1, f'="{que}  ·  "&{v.historia("historia")}', 2 * j, False)
             ranking(2 + mitad, f"{que}  ·  todo el proyecto ({self.ns} historias)", 2 * j + 1, True)
@@ -1310,15 +1279,14 @@ class Libro:
         inicio = s.r
         alto_fila, alto = 20, 250
         filas, ancho = -(-alto // alto_fila) + 3, s.n // 3
+        # Altura fija: con la automática, una fila más baja dejaría cada gráfico encima del título del siguiente
+        for i in range(max((self.nm // 3 + 1) * filas, self.nc)):
+            s.ws.set_row_pixels(inicio + i, alto_fila)
         eje = {"name": "Arial", "size": 8, "color": "#4B5563"}
         eje_x = {"num_font": eje, "interval_unit": max(1, round(self.nc / 5)), "interval_tick": max(1, round(self.nc / 5)), "line": {"color": "#9CA3AF"},
                  "position_axis": "on_tick", "label_position": "low", "major_tick_mark": "none", "minor_tick_mark": "none"}
-        eje_y = {"min": 0, "num_font": eje, "major_gridlines": {"visible": False}, "line": {"color": "#9CA3AF"}, "major_tick_mark": "outside"}
+        eje_y = {"name_font": {**eje, "bold": False}, "min": 0, "num_font": eje, "major_gridlines": {"visible": False}, "line": {"color": "#9CA3AF"}, "major_tick_mark": "outside"}
         rango = lambda c: [v.nombre, R0, c, R0 + self.nc - 1, c]
-        # Colores opacos, y blanco lo que queda bajo la primera zona: así se ve dónde termina cada una
-        zonas = {"base": "#FFFFFF", "bajo_min": "#E2E8F0", "min_obj": "#B3D0FF", "obj_actual": "#A7E8CB", "actual_obj": "#F9CACA",
-                 "actual_lim": "#D3EEDC", "sobre_lim": "#F2A9A9", "neutro": "#E2E8F0"}
-        zonas_abs = {"base": "#FFFFFF", "bajo_min": "#D3EEDC", "actual_lim": "#FDE3B8", "sobre_lim": "#F9CACA"}
         for j, c in enumerate(self.por_seccion):
             ab = c in self.absolutas
             p, s0 = v.series(c)
@@ -1326,18 +1294,20 @@ class Libro:
             col = lambda k: s0 + SERIES.index(k)
             s.pon(r, c0, ancho, "=" + p["title"], self.fmt(bold=True, font_color="#111827", align="center", valign="vcenter", shrink=True))
             s.pon(r + 1, c0, ancho, "=" + p["sub"], self.fmt(font_size=8, font_color="#4B5563", align="center", valign="vcenter", shrink=True))
-            area = self.wb.add_chart({"type": "area", "subtype": "stacked"})
-            for k in SERIES[:ZONAS]:
-                color = (zonas_abs if ab else zonas).get(k)
+            # Zonas opacas sin apilar, cada una tapando a la de encima: con áreas apiladas, Calc apila también las líneas al guardar el libro.
+            # Van de abajo arriba y vuelta porque Calc pinta delante la primera serie y Excel, la última
+            area = self.wb.add_chart({"type": "area"})
+            for k in [*SERIES[:ZONAS], *reversed(SERIES[:ZONAS - 1])]:
                 area.add_series({"name": [v.nombre, R0 - 1, col(k)], "categories": rango(6), "values": rango(col(k)),
-                                 "fill": {"color": color} if color else {"none": True}, "border": {"none": True}})
+                                 "fill": {"color": (COLOR_ZONA_ABS if ab else COLOR_ZONA).get(k, "#FFFFFF")}, "border": {"none": True}})
             lineas = self.wb.add_chart({"type": "line"})
             for k, color, grosor, trazo, nombre in (
                     ("lim0", "#F59E0B" if ab else "#DC2626", 1.25, "dash", "Límite 0 pts"), ("hMax", "#9CA3AF", 1, "round_dot", "Máx. histórico (OK)"),
-                    ("hMin", "#16A34A" if ab else "#475569", 1.25 if ab else 1.5, "dash", "Límite 100 pts" if ab else "Mín. histórico (OK)"),
-                    ("obj", "#16A34A", 2, "dash", "Objetivo 100 (mín. especial)"), ("med", "#7C3AED", 1.25 if ab else 1.75, "dash", "Mediana (exitosos)"),
-                    ("avg", "#EA580C", 1.25, "round_dot", "Promedio (exitosos)"), ("actual", "#93B4F5", 1, "square_dot", "Valor actual")):
-                lineas.add_series({"name": nombre, "categories": rango(6), "values": rango(col(k)), "line": {"color": color, "width": grosor, "dash_type": trazo}, "marker": {"type": "none"}})
+                    ("hMin", "#16A34A" if ab else "#6B7280", 1.25 if ab else 1.5, "dash", "Límite 100 pts" if ab else "Mín. histórico (OK)"),
+                    ("obj", "#16A34A", 2, "dash", "Objetivo 100 (mín. especial)"), ("obj_manual", "#059669", 2, "dash", "Objetivo 100 (manual)"), ("med", "#7C3AED", 1.25 if ab else 1.75, "dash", "Mediana (exitosos)"),
+                    ("avg", "#EA580C", 1.25, "round_dot", "Promedio (exitosos)"), ("actual", "#2563EB", 1, "square_dot", "Valor actual")):
+                transparencia = {"transparency": 45} if k == "actual" else {}
+                lineas.add_series({"name": nombre, "categories": rango(6), "values": rango(col(k)), "line": {"color": color, "width": grosor, "dash_type": trazo, **transparencia}, "marker": {"type": "none"}})
             lineas.add_series({"name": self.corto[c], "categories": rango(6), "values": rango(col("valor")), "line": {"color": "#2563EB", "width": 2}, "marker": {"type": "none"}})
             for k, color, tam, nombre in (("pasa", "#2563EB", 3, "Pasa"), ("no_pasa", "#DC2626", 3, "No pasa"), ("ultimo_pasa", "#2563EB", 7, "Último commit (pasa)"),
                                           ("ultimo_no_pasa", "#DC2626", 7, "Último commit (no pasa)")):
@@ -1345,7 +1315,7 @@ class Libro:
                                    "marker": {"type": "circle", "size": tam, "fill": {"color": color}, "border": {"color": color}}})
             area.combine(lineas)
             area.set_x_axis(eje_x)
-            area.set_y_axis(eje_y)
+            area.set_y_axis({**eje_y, "name": self.unidad[c]} if self.unidad[c] else eje_y)
             area.set_plotarea({"fill": {"color": "#FFFFFF"}, "border": {"none": True}})
             area.show_na_as_empty_cell()
             s.grafico(area, r + 2, c0, ancho * ANCHO - 10, alto, "Evolución de " + self.corto[c], 4, 2)
@@ -1353,28 +1323,34 @@ class Libro:
         r, c0 = s.r + (n // 3) * filas, 1 + (n % 3) * ancho
         s.pon(r, c0, ancho, "Clave de colores", self.fmt(bold=True, font_color="#111827", align="center", valign="vcenter"))
         for i, (g, color, t) in enumerate([
-                ("━●", "#2563EB", "Valor en cada commit (el test pasa)"), ("●", "#DC2626", "Commit en que el test no pasa"), ("╌╌", "#93B4F5", "Valor en el último commit"),
+                ("━●", "#2563EB", "Valor en cada commit (el test pasa)"), ("●", "#DC2626", "Commit en que el test no pasa"), ("╌╌", "#7FA3F3", "Valor en el último commit"),
                 ("╌╌", "#7C3AED", "Mediana de los commits exitosos"), ("╌╌", "#EA580C", "Promedio de los commits exitosos"),
                 ("╌╌", "#16A34A", "Objetivo de 100 pts (mín. especial o manual) / límite 100 en duplicadas"), ("╌╌", "#DC2626", "Límite de 0 pts (naranja en duplicadas)"),
-                ("╌╌", "#475569", "Mínimo y máximo históricos exitosos"), ("▇", "#F2A9A9", "Zona roja: del objetivo al valor actual, o sobre el límite"),
-                ("▇", "#A7E8CB", "Zona verde: margen hasta el límite, o mejora bajo el objetivo"), ("▇", "#8DB8FF", "Zona azul: del mínimo histórico al objetivo; debajo, en blanco")]):
+                ("╌╌", "#6B7280", "Mínimo y máximo históricos exitosos")]):
             s.pon(r + 2 + i, c0, 1, g, self.fmt(font_color=color, bold=True, align="center", valign="vcenter"))
             s.pon(r + 2 + i, c0 + 1, ancho - 1, t, self.fmt(font_size=8, font_color="#374151", valign="vcenter", shrink=True))
+        for i, (zona, t) in enumerate([
+                ("actual_obj", "Rojo: del objetivo al valor actual (más intenso, sobre el límite de 0 pts)"), ("actual_lim", "Verde: margen que queda hasta el límite de 0 pts"),
+                ("obj_actual", "Verde azulado: mejora, del valor actual al objetivo"), ("min_obj", "Azul: del mínimo histórico al objetivo; debajo, en blanco")], 10):
+            s.pon(r + i, c0, 1, None, self.fmt(bg_color=COLOR_ZONA[zona], border=1, border_color=BORDE))
+            # El mismo color, también como regla: LibreOffice, al guardar en .xlsx, reduce los fondos de celda a 56 colores y cambia el tono
+            s.regla(r + i, c0, r + i, c0, "ROW()>0", bg_color=COLOR_ZONA[zona])
+            s.pon(r + i, c0 + 1, ancho - 1, t, self.fmt(font_size=8, font_color="#374151", valign="vcenter", shrink=True))
         fin_graficos = s.r + (n // 3 + 1) * filas
 
         # Histórico, a la derecha y a la misma altura
         c0 = s.n + 2
-        for i, f in enumerate((v.historia("selector"), v.test("test"))):
-            s.pon(2 + i, c0, COLUMNAS, "=" + f, self.fmt(bold=True, font_color="#374151", valign="vcenter"))
+        for i, f in ((2, v.historia("selector")), (3, v.test("test"))):
+            s.pon(i, c0, COLUMNAS, "=" + f, self.fmt(bold=True, font_color="#374151", valign="vcenter"))
         s.pon(r_banda, c0, COLUMNAS, f'="Histórico por commit  ·  "&{v.test("test")}', s.f_banda)
         # Las columnas que sobran ensanchan primero las métricas con decimales
         sobran, dobles = COLUMNAS - 6 - self.nm, set()
         for c in sorted(self.por_seccion, key=lambda c: (c.startswith("consultas"), self.por_seccion.index(c)))[:max(0, sobran)]:
             dobles.add(c)
-        columnas = [("Commit", 2, None), ("Fecha", 2, None), ("Pasadas", 2, None)] + [(self.corto[c].replace("Duplicadas", "Duplic."), 2 if c in dobles else 1, c) for c in self.por_seccion]
+        columnas = [("Commit", 2, None), ("Fecha", 2, None), ("Repeticiones que pasan", 2, None)] + [(self.con_unidad(c, self.corto[c].replace("Duplicadas", "Duplic.")), 2 if c in dobles else 1, c) for c in self.por_seccion]
         c = c0
         for t, w, _ in columnas:
-            s.pon(r_banda + 1, c, w, t, s.t8(bold=True, bg_color="#E5E7EB", text_wrap=True, align="center"))
+            s.pon(r_banda + 1, c, w, t, s.t8(bold=True, bg_color="#E5E7EB", text_wrap=True, align="center", font_size=7))
             c += w
         no_aplica = {}
         for j, c in enumerate(self.por_seccion):
@@ -1399,143 +1375,149 @@ class Libro:
 
     def _salud_por_test(self):
         """
-        Mapa de calor de la historia: por métrica, su salud y el valor con que la consigue; el resto del detalle, en columnas plegadas.
-        Al pie de cada métrica, sus escalones persistentes, con el mismo tono de azul que los valores y los avisos afectados.
+        Mapa de calor de la historia, con dos filas por test: en cada métrica, su salud y debajo, entre paréntesis, el valor que la
+        consigue. Al final, los avisos y debajo sus escalones persistentes, con el tono de azul de los valores afectados.
         """
-        detalle = ["Sin sum/res", "Ajuste QA", "Obj. (100)", "Tipo obj.", "Límite 0 pts", "Mín. hist.", "Mediana (OK)", "Prom. (OK)", "Máx. hist.", "Escalón persistente"]
-        del_test = [("Salud sin sum/res", 60), ("Pasa en (commits)", 70), ("Primer commit que pasa", 150), ("Última ejecución", 150), ("Repetic. pasadas", 60)]
-        c_notas, w_notas = 8, 4
-        c_chips = c_notas + w_notas
-        c_det = c_chips + CHIPS
-        c_met, paso = c_det + len(del_test), 2 + len(detalle)
-        s = Seccion(self, "Salud por test", "_V_tests", "Junto a la salud de cada métrica, el valor que la consigue. El + sobre una métrica abre su objetivo, límites e historia; los botones 1 y 2 los cierran o abren todos.",
-                    columnas=c_met + paso * self.nm - 1, cabecera=c_det - 1)
+        # Columnas plegadas, con un dato en cada fila del test: (arriba, debajo, ancho)
+        detalle = [("Sin sum/res (pts)", "Ajuste QA (%)", 60), ("Objetivo de 100 pts ({u})", "Tipo obj.", 78), ("Límite 0 pts ({u})", "Mín. hist. ({u})", 78), ("Mediana OK ({u})", "Prom. OK ({u})", 78), ("Máx. hist. ({u})", "Escalón (tests que suben)", 150)]
+        del_test = [("Salud sin sum/res (pts)", "Repeticiones que pasan", 100), ("Primer commit que pasa", "Última ejecución", 160), ("Pasa en", "", 90)]
+        w_nota, c_det = 230, 8
+        c_met, paso = c_det + len(del_test), 1 + len(detalle)
+        c_notas = c_met + paso * self.nm
+        columna = {c: c_met + j * paso for j, c in enumerate(self.por_seccion)}
+        # La cabecera ocupa parejas de columnas y empieza siempre en una a la vista: si se despliega un detalle, solo se ensancha
+        visibles = [*columna.values(), *range(c_notas, c_notas + CHIPS + 3)][::2]
+        s = Seccion(self, "Salud por test", "_V_tests", "Bajo la salud de cada métrica (en puntos), entre paréntesis, el valor que la consigue, en la unidad de su título. El + sobre una métrica abre su objetivo, límites e historia.",
+                    columnas=c_notas + CHIPS - 1, cabecera=[(x, y - 1) for x, y in zip(visibles, visibles[1:])])
         v, ws = s.vista, s.ws
         ws.outline_settings(True, True, False, False)
-        ws.set_column_pixels(c_notas, c_chips - 1, 80)
-        ws.set_column_pixels(c_det - 1, c_det - 1, ANCHO, None, {"collapsed": True})
-        for i, (_, w) in enumerate(del_test):
+        ws.set_column_pixels(1, 3, 44)
+        ws.set_column_pixels(4, 6, 76)
+        ws.set_column_pixels(7, 7, ANCHO, None, {"collapsed": True})
+        for i, (_, _, w) in enumerate(del_test):
             ws.set_column_pixels(c_det + i, c_det + i, w, None, {"level": 1, "hidden": True})
-        columna = {c: c_met + j * paso for j, c in enumerate(self.por_seccion)}
         for c0 in columna.values():
-            ws.set_column_pixels(c0, c0, 42)
-            ws.set_column_pixels(c0 + 1, c0 + 1, 62, None, {"collapsed": True})
-            ws.set_column_pixels(c0 + 2, c0 + paso - 2, 62, None, {"level": 1, "hidden": True})
-            ws.set_column_pixels(c0 + paso - 1, c0 + paso - 1, 150, None, {"level": 1, "hidden": True})
+            ws.set_column_pixels(c0, c0, 64, None, {"collapsed": True})
+            for i, (_, _, w) in enumerate(detalle):
+                ws.set_column_pixels(c0 + 1 + i, c0 + 1 + i, w, None, {"level": 1, "hidden": True})
+        ws.set_column_pixels(c_notas, c_notas + CHIPS - 1, w_nota)
 
-        hx = v.historia
-        s.banda(f'="Salud por test (0-100) en el último commit  ·  "&{hx("historia")}&"  ·  "&{hx("evaluables")}&" de "&{hx("tests")}&" tests evaluados  ·  commit "&{hx("ultimo_commit")}')
-        n = hx("sin_asentar")
-        s.linea(f'="No pasan: "&{hx("no_pasan")}&"  ·  Omitidos: "&{hx("omitidos")}&"  ·  Excluidos por etiqueta: "&{hx("excluidos")}&"  ·  Sin ejecuciones: "&{hx("sin_ejecutar")}'
-                f'&"  ·  Pasaban y ya no pasan: "&{hx("pasaban_y_no_pasan")}&"  ·  Objetivo sin asentar: "&{n}&IF({n}=0,""," (salud sin ellos: "&{hx("salud_sin_los_sin_asentar")}&")")'
-                f'&"  ·  Con salto de consultas: "&{hx("salto_consultas")}')
+        # Ningún texto que cambie cruza la línea de columnas fijas ni empieza en una columna plegada: Calc no lo repinta
+        hx, n = v.historia, v.historia("sin_asentar")
+        s.banda("Salud por test (0-100 pts)", 7)
+        s.pon(s.r - 1, c_met, c_notas - c_met, f'={hx("historia")}&"  ·  "&{hx("evaluables")}&" de "&{hx("tests")}&" tests evaluados  ·  último commit: "&{hx("ultimo_commit")}', s.f_banda)
+        s.alto(20)
+        gris = self.fmt(font_size=9, font_color="#4B5563", valign="vcenter")
+        s.pon(s.r, 1, 7, f'="No pasan: "&{hx("no_pasan")}&"  ·  Omitidos: "&{hx("omitidos")}&"  ·  Excluidos por etiqueta: "&{hx("excluidos")}', gris)
+        s.pon(s.r, c_met, s.n - c_met + 1, f'="Sin ejecuciones: "&{hx("sin_ejecutar")}&"  ·  Pasaban y ya no pasan: "&{hx("pasaban_y_no_pasan")}&"  ·  Objetivo sin asentar: "&{n}'
+              f'&IF({n}=0,""," (salud sin ellos: "&{hx("salud_sin_los_sin_asentar")}&" pts)")&"  ·  Con salto de consultas: "&{hx("salto_consultas")}', gris)
+        s.r += 1
 
-        # Encabezado: sección, métrica y columnas de cada una
+        # Encabezado: sección, métrica con su unidad y columnas de cada una
         cab = lambda **k: s.t8(**{"bold": True, "bg_color": "#E5E7EB", "text_wrap": True, "align": "center", **k})
         grupo = cab(bg_color="#374151", font_color="#FFFFFF")
-        for i, h in enumerate((18, 18, 24)):
+        for i, h in enumerate((18, 18, 46)):
             ws.set_row_pixels(s.r + i, h)
-        fijos = [(1, 6, "Test", "left"), (7, 1, "Salud", "center"), (c_notas, w_notas + CHIPS, "Avisos, etiquetas y ajustes  ·  a la derecha, commits de sus escalones persistentes", "left")]
-        for c, w, t, al in fijos:
+        for c, w, t, al in [(1, 6, "Test", "left"), (7, 1, "Salud (pts)", "center"),
+                            (c_notas, CHIPS, "Avisos, etiquetas y ajustes\nEscalones persistentes debajo, uno por color:  commit · fecha · cuántos tests · cuánto sube cada métrica, de izquierda a derecha\n«cons.» = consultas", "left")]:
             ws.merge_range(s.r, c, s.r + 2, c + w - 1, t, cab(align=al))
         ws.merge_range(s.r, c_det, s.r + 1, c_met - 1, "Detalle del test", grupo)
-        for i, (t, _) in enumerate(del_test):
-            s.pon(s.r + 2, c_det + i, 1, t, cab(font_size=7))
+        dos = lambda x, y: x + ("\n" + y if y else "")
+        for i, (x, y, _) in enumerate(del_test):
+            s.pon(s.r + 2, c_det + i, 1, dos(x, y), cab(font_size=7))
         c = c_met
         for t, cs in self.secciones:
             if cs:
                 s.pon(s.r, c, len(cs) * paso, t, grupo)
                 c += len(cs) * paso
         for c, c0 in columna.items():
-            s.pon(s.r + 1, c0, paso, self.corto[c], cab(shrink=True, text_wrap=False, left=2, left_color="#6B7280"))
-            for i, t in enumerate(["Salud", "Valor", *detalle]):
-                s.pon(s.r + 2, c0 + i, 1, t, cab(font_size=7, **({"left": 2, "left_color": "#6B7280"} if i == 0 else {})))
+            u = self.unidad[c]
+            s.pon(s.r + 1, c0, paso, self.corto[c].replace("Duplicadas", "Duplic."), cab(shrink=True, text_wrap=False))
+            for i, t in enumerate([f"Salud (pts)\n(valor en {u})" if u else "Salud (pts)\n(valor)", *(dos(x, y) for x, y, _ in detalle)]):
+                s.pon(s.r + 2, c0 + i, 1, t.replace("{u}", u) if u else t.replace(" ({u})", ""), cab(font_size=7))
         s.r += 3
         s.fijar(8)
 
         esc, textos = v.escalones(), v.textos_de_tests()
-        a, altura = s.r, len(PILA)
-        filas = self.nt + 2 + self.n_pila * altura
-        tests, huecos = v.ref["tests"], v.ref["huecos"]
-        x_tipo, x_marca, x_tono = s.aux, s.aux + 1, s.aux + 2          # tipo de renglón: 1 test, 2 título, 3 escalones
-        x_chip = x_tono + self.nm
-        borde = dict(border=1, border_color="#FFFFFF")
-        f_num, f_val = s.f8(align="center", bold=True, shrink=True), s.f8(align="center", shrink=True, **borde)
-        f_det, f_txt = s.f8(align="center", shrink=True, font_size=7, font_color="#4B5563"), s.f8(shrink=True)
-        for k in range(filas):
-            r, f, es_test = a + k, v.fila_test(k), k < self.nt
-            ws.set_row_pixels(r, 18)
-            tipo, q = f"${letra(x_tipo)}{r + 1}", f"({k - 1}-{tests})"  # q: renglón dentro de la pila, desde 1
-            self.formula(ws, r, x_tipo, f"IF({k + 1}<={tests},1,IF({k + 1}={tests}+2,2,IF(AND({k + 1}>{tests}+2,{q}<={huecos}*{altura}),3,0)))")
-            rotulo = lambda i: "INDEX({" + ",".join(entre_comillas(p[i]) for p in PILA) + "}," + f"MOD({q}-1,{altura})+1)"
-
-            def celda_doble(c, w, de_test, en_pila, fmt, titulo='""'):
-                """Contenido según el renglón: test, título de los escalones o pila."""
-                resto = f'IF({tipo}=3,{en_pila},IF({tipo}=2,{titulo},""))'
-                s.pon(r, c, w, f"=IF({tipo}=1,{de_test},{resto})" if es_test else "=" + resto, fmt)
+        a, z = s.r, s.r + 2 * self.nt - 1
+        # Auxiliares del formato condicional: 1 arriba y 2 debajo, marca de la fila, tono de cada escalón y métrica, y salud de cada métrica
+        x_tipo, x_marca, x_chip, x_tono = s.aux, s.aux + 1, s.aux + 2, s.aux + 2 + CHIPS
+        x_salud = x_tono + self.nm
+        blanco = dict(border=1, border_color="#FFFFFF")
+        # Marco blanco alrededor de cada pareja salud-valor, sin raya entre las dos
+        lado = dict(left=1, left_color="#FFFFFF", right=1, right_color="#FFFFFF")
+        f_salud = s.f8(align="center", valign="bottom", bold=True, shrink=True, top=1, top_color="#FFFFFF", **lado)
+        f_valor = s.f8(align="center", valign="top", font_size=7, shrink=True, bottom=1, bottom_color="#FFFFFF", **lado)
+        f_det = s.f8(align="center", shrink=True, font_size=7, font_color="#4B5563")
+        f_nota, f_chip = s.f8(font_size=7, font_color="#4B5563", shrink=True), s.f8(align="center", font_size=7, shrink=True)
+        for k in range(self.nt):
+            r, f = a + 2 * k, v.fila_test(k)
             t, ca = (lambda c: v.test(c, f)), (lambda c: v.calc(c, f))
-            celda_doble(1, 6, t("etiqueta_corta"), rotulo(1), f_txt, '"Escalones persistentes"')
-            celda_doble(7, 1, ca("etiqueta"), '""', s.f8(align="center", bold=True))
+            ws.set_row_pixels(r, 17)
+            ws.set_row_pixels(r + 1, 16)
+            si = lambda x: f'=IF({f}=0,"",{x})'
+
+            def par(c, arriba, debajo, f1=f_det, f2=f_det):
+                s.pon(r, c, 1, si(arriba), f1)
+                s.pon(r + 1, c, 1, si(debajo) if debajo else None, f2)
+            for c, w, x, formato in ((1, 6, f'IF(LEFT({t("test")},5)="test_",MID({t("test")},6,250),{t("test")})', s.f8(text_wrap=True)), (7, 1, ca("etiqueta"), s.f8(align="center", bold=True, **blanco))):
+                ws.merge_range(r, c, r + 1, c + w - 1, "", formato)
+                s.pon_en(r, c, si(x), formato)
             x = f"{v.nombre}!${letra(textos)}${R0 + k + 1}"
-            titulo = f'IF({huecos}=0,"Ninguno en esta historia","Mismo tono = mismo commit"&IF({v.ref["no_caben"]}>0,"; hay más de los que caben",""))'
-            celda_doble(c_notas, w_notas, f'IF({x}="","",LEFT({x},LEN({x})-3))', '""', s.f8(font_size=7, font_color="#4B5563", shrink=True), titulo)
-            if es_test:
-                self.formula(ws, r, x_marca, f'IF({tipo}=1,"-"&{ca("resalta")},"")')
-                for i in range(CHIPS):
-                    chip = esc["chip"](i, k)
-                    self.formula(ws, r, x_chip + i, f"IF({tipo}=1,{chip},0)")
-                    s.pon(r, c_chips + i, 1, f'=IF({tipo}<>1,"",IF({chip}=0,"",{esc["commit"](chip)}))', s.f8(align="center", font_size=7, shrink=True, **borde))
-                sin = f'{t("sin_ejecutar")}=1'
-                for i, g in enumerate((f'IF({ca("evaluable")}=1,{ca("salud_sin_ajustes")},"—")', f'IF({sin},"—",{t("n_exitosos")}&" de "&{t("n_commits")})',
-                                       t("primer_passed"), t("ultima_ejecucion"), t("repeticiones_ultimo"))):
-                    s.pon(r, c_det + i, 1, f'=IF({tipo}=1,{g},"")', f_det)
+            s.pon(r, c_notas, CHIPS, f'=IF({x}="","",LEFT({x},LEN({x})-3))', f_nota)
+            for i in range(2):
+                self.formula(ws, r + i, x_tipo, f"IF({f}=0,0,{i + 1})")
+                self.formula(ws, r + i, x_marca, f'IF({f}=0,"","-"&{ca("resalta")})')
+            for i in range(CHIPS):
+                self.formula(ws, r + 1, x_chip + i, esc["chip"](i, k))
+                s.pon(r + 1, c_notas + i, 1, "=" + esc["texto"](i, k), f_chip)
+            sin = f'{t("sin_ejecutar")}=1'
+            par(c_det, f'IF({ca("evaluable")}=1,{ca("salud_sin_ajustes")},"—")', t("repeticiones_ultimo"))
+            par(c_det + 1, t("primer_passed"), t("ultima_ejecucion"))
+            par(c_det + 2, f'IF({sin},"—",{t("n_exitosos")}&" de "&{t("n_commits")}&" commits")', "")
             for j, (c, c0) in enumerate(columna.items()):
                 ab = c in self.absolutas
                 K, D = (lambda k_: v.calc(self.col_calculo(k_, c), f)), (lambda k_: v.test(self.col_test(k_, c), f))
-                fuera = f'OR({K("ign")}=1,{t("sin_ejecutar")}=1,{ca("excluye")}=1{"" if ab else "," + ca("omite") + "=1"})' if es_test else ""
-                en_pila = '""' if ab else f'{esc["pila"](c, 0, q)}'
-                celda_doble(c0, 1, f'IF({fuera},"—",{K("score")})', '""' if ab else f'IF({en_pila}="","",{rotulo(0)})', f_num)
-                celda_doble(c0 + 1, 1, f'IF({fuera},"—",{o_guion(D("v"))})', en_pila, f_val)
-                if ab:
-                    self.formula(ws, r, x_tono + j, "0")
-                else:
-                    de_pila = f'IF({tipo}=3,{esc["pila"](c, 1, q)},0)'
-                    self.formula(ws, r, x_tono + j, f'IF({tipo}=1,{esc["tono"](c, k)},{de_pila})' if es_test else de_pila)
-                if not es_test:
-                    continue
+                fuera = f'OR({K("ign")}=1,{sin},{ca("excluye")}=1{"" if ab else "," + ca("omite") + "=1"})'
+                salud = f"${letra(x_salud + j)}${r + 1}"
+                self.formula(ws, r, x_salud + j, f'IF({f}=0,"",IF({fuera},"—",{K("score")}))')
+                self.formula(ws, r + 1, x_salud + j, salud)
+                self.formula(ws, r + 1, x_tono + j, "0" if ab else esc["tono"](c, k))
+                s.pon(r, c0, 1, "=" + salud, f_salud)
+                s.pon(r + 1, c0, 1, f'=IF(ISNUMBER({salud}),"("&{o_guion(D("v"))}&")","")', f_valor)
                 man = K("man")
                 manual = lambda col: f"INDEX({self.manual(col)},MAX(1,{man}))"
-                aj, sube, tono = K("aj"), "" if ab else esc["sube"](c, k), "" if ab else esc["tono"](c, k)
-                valores = [f'IF({fuera},"-",{K("base")})', f'IF(OR({fuera},{aj}=0),"",IF({aj}>0,"sum_","res_")&ABS({aj}))',
-                           f'IF({K("target")}="","-",{chr(34) + "≤ " + chr(34) + "&" if ab else ""}{tres_cifras(K("target"))})',
-                           '"Absoluta"' if ab else f'IF({K("target")}="","-",IF(IF({man}=0,"",{manual(4)})<>"","Manual",IF({K("minEsp")}<>"","Mín. especial ★",IF({self.par("REF_MODE")}="promedio","Promedio","Mediana"))))',
-                           o_guion(K("lim0")), f'IF(IF({man}=0,"",{manual(6)})<>"",{tres_cifras(manual(6))},{o_guion(D("hMin"))})', o_guion(D("med")), o_guion(D("avg")), o_guion(D("hMax")),
-                           '""' if ab else f'IF({tono}=0,"","+"&{tres_cifras(sube)}&" en "&{esc["commit"](tono)})']
-                for i, g in enumerate(valores):
-                    s.pon(r, c0 + 2 + i, 1, f'=IF({tipo}<>1,"",IF({t("sin_ejecutar")}=1,"-",{g}))', f_det)
+                aj = K("aj")
+                valores = [(f'IF({fuera},"-",{K("base")})', f'IF(OR({fuera},{aj}=0),"",IF({aj}>0,"sum_","res_")&ABS({aj}))'),
+                           (f'IF({K("target")}="","-",{chr(34) + "≤ " + chr(34) + "&" if ab else ""}{tres_cifras(K("target"))})',
+                            '"Absoluta"' if ab else f'IF({K("target")}="","-",IF(IF({man}=0,"",{manual(4)})<>"","Manual",IF({K("minEsp")}<>"","Mín. especial ★",IF({self.par("REF_MODE")}="promedio","Promedio","Mediana"))))'),
+                           (o_guion(K("lim0")), f'IF(IF({man}=0,"",{manual(6)})<>"",{tres_cifras(manual(6))},{o_guion(D("hMin"))})'),
+                           (o_guion(D("med")), o_guion(D("avg"))), (o_guion(D("hMax")), '""' if ab else esc["detalle"](c, k))]
+                for i, pareja in enumerate(valores):
+                    par(c0 + 1 + i, *(f'IF({sin},"-",{g})' for g in pareja))
 
-        z, col = a + filas - 1, lambda c: f"${letra(c)}{a + 1}"
+        col = lambda c: f"${letra(c)}{a + 1}"
         tipo = col(x_tipo)
-        s.regla(a, 1, z, c_det - 1, f"{tipo}=2", bold=True, bg_color="#DBEAFE", font_color="#1E3A8A")
-        s.regla(a, 1, z, 6, f"{tipo}=3", italic=True, font_color="#6B7280")
-        for c1, c2 in ((1, 6), (c_notas, c_chips - 1)):
-            s.marcas(a, c1, z, c2, col(x_marca))
-        s.salud(a, 7, z, 7, cond=f"{tipo}=1")
+        s.salud(a, 7, z, 7, cond=f"{tipo}>0")
+        # El tono del escalón va antes que la salud: en una misma celda manda la primera regla que se cumple
         for i in range(CHIPS):
-            s.tonos(a, c_chips + i, z, c_chips + i, col(x_chip + i), self.n_tonos)
+            s.tonos(a, c_notas + i, z, c_notas + i, col(x_chip + i), self.n_tonos, left=1, left_color="#FFFFFF", right=1, right_color="#FFFFFF")
         for j, (c, c0) in enumerate(columna.items()):
             if c not in self.absolutas:
-                s.tonos(a, c0 + 1, z, c0 + 1, col(x_tono + j), self.n_tonos)
-                s.tonos(a, c0, z, c0, col(x_tono + j), self.n_tonos, cond=f"{tipo}=3")
-                s.tonos(a, c0 + paso - 1, z, c0 + paso - 1, col(x_tono + j), self.n_tonos, cond=f"{tipo}=1")
-            s.salud(a, c0, z, c0, cond=f"{tipo}=1")
-            self._cf_ajustes(ws, a, c0 + 3, z, c0 + 3)
-        for c0 in columna.values():
-            s.regla(a, c0, z, c0, f"{tipo}=1", left=1, left_color="#6B7280", bottom=1, bottom_color="#E5E7EB")
-        s.regla(a, 1, z, s.n, f"{tipo}=1", bottom=1, bottom_color="#E5E7EB")
+                s.tonos(a, c0, z, c0, col(x_tono + j), self.n_tonos)
+                s.tonos(a, c0 + paso - 1, z, c0 + paso - 1, col(x_tono + j), self.n_tonos)
+            s.salud(a, c0, z, c0, col(x_salud + j), cond=f"{tipo}>0")
+            self._cf_ajustes(ws, a, c0 + 1, z, c0 + 1)
+        # Lo marcado se colorea de un extremo a otro de la fila
+        s.marcas(a, 1, z, 6, col(x_marca))
+        for i in range(CHIPS):
+            s.marcas(a, c_notas + i, z, c_notas + i, col(x_marca))
+        for c1, c2 in [(c_det, c_met - 1), *((c0 + 1, c0 + paso - 1) for c0 in columna.values())]:
+            s.marcas(a, c1, z, c2, col(x_marca))
+        for c1, c2 in [(1, 6), (c_notas, s.n), (c_det, c_met - 1), *((c0 + 1, c0 + paso - 1) for c0 in columna.values())]:
+            s.regla(a, c1, z, c2, f"{tipo}=2", bottom=1, bottom_color="#CBD5E1")
         s.r = z + 1
         s.cerrar()
-
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -1549,10 +1531,10 @@ MARCAS = {"gris": ("#E5E7EB", "#6B7280"), "amarillo": ("#FEF3C7", "#92400E"), "r
 class Seccion:
     """Hoja visible de una sección. `r` es la próxima fila libre y `vista`, su hoja de cálculos."""
 
-    def __init__(self, libro, nombre, vista, ayuda, con_historia=True, con_test=False, columnas=COLUMNAS, derecha=0, cabecera=0):
+    def __init__(self, libro, nombre, vista, ayuda, con_historia=True, con_test=False, columnas=COLUMNAS, derecha=0, cabecera=None):
         """
-        `derecha`: columnas de otro bloque a la derecha del principal. `cabecera`: última columna que puede usar la cabecera si las
-        siguientes se pliegan; entonces la lista para compartir la historia y su salud van en dos filas.
+        `derecha`: columnas de otro bloque a la derecha del principal. `cabecera`: tramos (primera y última columna) que puede usar la
+        cabecera a la derecha de las columnas fijas, si hay columnas plegadas; entonces el selector se queda en las fijas.
         """
         self.libro, self.nombre, self.ws, L = libro, nombre, libro.h[nombre], libro
         self.n = max(COLUMNAS, columnas)
@@ -1564,68 +1546,54 @@ class Seccion:
         ws.set_column_pixels(1, self.fin, ANCHO)
         ws.set_column_pixels(self.n + 1, self.n + 1, 30 if derecha else 16)
         ws.set_column_pixels(self.fin + 1, self.fin + 1, 16)
-        ws.set_column(self.aux, self.aux + L.nm + CHIPS + 2, 8, None, {"hidden": True})
+        ws.set_column(self.aux, self.aux + 2 * L.nm + CHIPS + 2, 8, None, {"hidden": True})
         self.f_banda = fmt(bold=True, font_size=12, font_color="#FFFFFF", bg_color="#1F2937", valign="vcenter", indent=1)
         self.vista = v = Vista(L, vista, nombre, "$E$3" if con_historia else None, "$E$4" if con_test else None)
 
         ws.set_row_pixels(0, 34)
-        self.pon(0, 1, self.n, f"Métricas QA  ·  {nombre}", fmt(bold=True, font_size=16, font_color="#111827", valign="vcenter"))
+        self.pon(0, 1, 7 if cabecera else self.n, f"Métricas QA  ·  {nombre}", fmt(bold=True, font_size=16, font_color="#111827", valign="vcenter"))
         self.r = 1
-        ajustes = f'" Ajustes sum/res: "&IF({L.par("AJUSTES_SALUD")}="Sí","aplicados","sin aplicar")&"."'
-        if con_historia:
-            m, hojas = v.ref["manda"], "CHOOSE(MAX(1," + v.ref["manda"] + ")," + ",".join(entre_comillas(h) for h in CON_HISTORIA) + ")"
-            sigue = f'{v.ref["sigue_a_otra"]}=1'
-            self.linea(f'=IF({sigue},"Se muestra "&{v.historia("historia")}&", la historia elegida en «"&{hojas}&"». Para elegir aquí, cambia la lista «Todas: la de…» a esta hoja o a «Cada hoja con su propia historia».",'
-                       f'IF({m}>0,"La historia elegida aquí se usa en todas las hojas.","{ayuda}"&{ajustes}))', 18)
-            self.regla(1, 1, 1, self.n, sigue, bold=True, font_color="#B45309")
-            self.regla(1, 1, 1, self.n, f"{m}>0", bold=True, font_color="#1D4ED8")
-            self.regla(2, 4, 2, 11, sigue, bg_color="#F3F4F6", font_color="#9CA3AF", italic=True, font_strikeout=True)
+        ajustes = f'"Ajustes sum/res: "&IF({L.par("AJUSTES_SALUD")}="Sí","aplicados","sin aplicar")&"."'
+        if cabecera:
+            chica = fmt(font_size=9, font_color="#4B5563", valign="vcenter")
+            self.alto(18)
+            self.pon(1, 1, 7, "=" + ajustes, chica)
+            self.pon(1, cabecera[0][0], self.n - cabecera[0][0] + 1, ayuda, chica)
+            self.r = 2
         else:
-            self.linea(f'="{ayuda}"&{ajustes}', 18)
+            self.linea(f'="{ayuda} "&{ajustes}', 18)
         rotulo = fmt(bold=True, valign="vcenter", font_color="#374151")
-        entrada = fmt(bold=True, font_color="#0000FF", bg_color="#FFFFCC", border=1, border_color=BORDE, valign="vcenter", shrink=True)
+        entrada = fmt(bold=True, font_color="#0000FF", bg_color="#FFFFCC", border=1, border_color=BORDE, valign="vcenter", **(dict(text_wrap=True, font_size=9) if cabecera else dict(shrink=True)))
 
         etq, grande = fmt(font_size=9, font_color="#6B7280", valign="vcenter", align="right"), dict(valign="vcenter", align="center")
 
-        def puntaje(r, c, texto, salud, sin, evaluables, debajo=False):
-            """Salud, con su valor en las columnas `c` y `c + 1`; la salud sin ajustes va al lado o, con `debajo`, en la fila siguiente."""
-            n = 1 if debajo else 2
-            self.pon(r, c - n, n, texto, etq)
-            self.pon(r, c, 2, f'=IF({salud}="","—",{salud})', fmt(bold=True, font_size=12, border=1, border_color=BORDE, **grande))
-            self.salud(r, c, r, c + 1, celda(r, c, True, True))
-            r2, c2 = (r + 1, c) if debajo else (r, c + 4)
-            self.pon(r2, c2 - 2, 2, "sin sum/res ", etq)
-            self.pon(r2, c2, 2, f'=IF({evaluables}=0,"—",{sin})', fmt(font_size=11, font_color="#6B7280", **grande))
+        def puntaje(r, texto, salud, sin, evaluables):
+            """Salud, con su color, y a su derecha la salud sin ajustes. Cada una ocupa un tramo para el rótulo y otro para el valor."""
+            (a, a2), (b, b2), (d, d2), (e, e2) = [cabecera[0], (cabecera[1][0],) * 2, cabecera[2], (cabecera[3][0],) * 2] if cabecera else [(17, 18), (19, 20), (21, 22), (23, 24)]
+            self.pon(r, a, a2 - a + 1, texto, etq)
+            self.pon(r, b, b2 - b + 1, f'=IF({salud}="","—",{salud})', fmt(bold=True, font_size=12, border=1, border_color=BORDE, **grande))
+            self.salud(r, b, r, b2, celda(r, b, True, True))
+            self.pon(r, d, d2 - d + 1, "sin sum/res (pts) ", etq)
+            self.pon(r, e, e2 - e + 1, f'=IF({evaluables}=0,"—",{sin})', fmt(font_size=11, font_color="#6B7280", **grande))
 
         def lista(r, t, valor, origen, error):
-            ws.set_row_pixels(r, 24)
+            ws.set_row_pixels(r, 32 if cabecera else 24)
             self.pon(r, 1, 3, t, rotulo)
-            self.pon(r, 4, 8 if con_historia and r == 2 else 13, None, entrada)
+            self.pon(r, 4, 4 if cabecera else 9, None, entrada)
             ws.write_string(r, 4, valor, entrada)
             ws.data_validation(r, 4, r, 4, {"validate": "list", "source": "=" + origen, "error_title": t, "error_message": error})
         if con_historia:
             activa = next((h for h in L.historias if h["id"] == L.datos.get("historiaActiva")), L.historias[0])
             lista(2, "Historia de usuario", L.selector(activa), f"_Historias!$A$2:$A${L.ns + 1}", "Elige una historia de la lista.")
-            salud = v.historia("salud"), v.historia("salud_sin_ajustes"), v.historia("evaluables")
-            origen, enlace, lineas = L.lista_compartir
-            fila, col, w = (3, 4, 6) if cabecera else (2, 12, 5)
-            ws.has_vml = True
-            ws.buttons_list.append(Desplegable(fila, col, 22, w * ANCHO - 6, origen, enlace, lineas, "Llevar la historia de una hoja a todas las demás"))
-            if cabecera:
-                ws.set_row_pixels(3, 24)
-                self.pon(3, 1, 3, "Llevarla a otras hojas", rotulo)
-                puntaje(2, cabecera - 1, "Salud ", *salud, debajo=True)
-            else:
-                puntaje(2, 19, "Salud historia ", *salud)
-            self.r = 4 if cabecera else 3
+            puntaje(2, "Salud historia (pts) ", v.historia("salud"), v.historia("salud_sin_ajustes"), v.historia("evaluables"))
+            self.r = 3
         if con_test:
             nombres = [t["nombre"] for t in activa["tests"]]
             lista(3, "Test", L.datos.get("testActivo") if L.datos.get("testActivo") in nombres else nombres[0], v.lista, "Elige un test de la lista.")
-            puntaje(3, 19, "Salud test ", v.calc("etiqueta"), v.calc("salud_sin_ajustes"), v.calc("evaluable"))
+            puntaje(3, "Salud test (pts) ", v.calc("etiqueta"), v.calc("salud_sin_ajustes"), v.calc("evaluable"))
             self.r = 4
-        if con_test:
             ref, tn = v.ref, v.test("test")
-            self.linea(f'="Test mostrado: "&{tn}&IF({tn}<>$E$4,"  (el elegido no es de esta historia: se muestra el primero)","")&IF({v.test("sin_ejecutar")}=1,"  ·  sin ejecuciones en el CSV",'
+            self.linea(f'="Test mostrado: "&{tn}&IF({tn}<>$E$4,"  (el primero: el elegido no es de esta historia)","")&IF({v.test("sin_ejecutar")}=1,"  ·  sin ejecuciones en el CSV",'
                        f'IF({v.calc("excluye")}=1,"  ·  excluido de la salud por su etiqueta",IF({v.calc("omite")}=1,"  ·  omitido",IF({v.test("no_pasa_ultimo")}=1,'
                        f'"  ·  no pasa en el último commit: salud 0","  ·  pasa en el último commit"))))', 18, "#374151")
             ws.set_row_pixels(self.r, 30)
@@ -1633,26 +1601,34 @@ class Seccion:
             self.pon(self.r, 1, 12, f'="Etiquetas y ajustes: "&IF({ref["etiquetas"]}="","ninguno",{ref["etiquetas"]})&"  (Metodología, fila "&{ref["fila_metodologia"]}&")"', aviso("#374151"))
             self.pon(self.r, 13, self.n - 12, f'=IF({ref["avisos"]}="","Avisos: ninguno","Avisos: "&{ref["avisos"]})', aviso("#B45309"))
             self.r += 1
-            self.regla(3, 4, 3, 16, f"ISNA(MATCH($E$4,{v.lista},0))", font_color="#9CA3AF", italic=True, font_strikeout=True)
+            L.formula(ws, 3, self.aux, f"IF(ISNA(MATCH($E$4,{v.lista},0)),1,0)")
+            self.regla(3, 4, 3, 12, f"${letra(self.aux)}$4=1", **self.texto_fijo("Elige un test de esta historia"), font_color="#6B7280", italic=True)
 
         # Accesos a las demás hojas
         ws.set_row_pixels(self.r, 20)
         raya = dict(font_size=9, valign="vcenter", bottom=1, bottom_color=BORDE)
         self.pon(self.r, 1, 1, "Ir a:", fmt(bold=True, font_color="#374151", **raya))
-        c, enlace, tope = 2, fmt(font_color="#2563EB", underline=1, **raya), cabecera or self.n
-        for t, w in zip([*SECCIONES, METODOLOGIA], (2, 2, 3, 3, 2) if cabecera else (3, 3, 4, 4, 3)):
-            self.pon(self.r, c, w, None, enlace)
+        enlace = fmt(font_color="#2563EB", underline=1, shrink=True, **raya)
+        tramos = [(2, 4), (5, 6), *cabecera[:3]] if cabecera else [(2, 4), (5, 7), (8, 11), (12, 15), (16, 18)]
+        for t, (c, z) in zip([*SECCIONES, METODOLOGIA], tramos):
+            self.pon(self.r, c, z - c + 1, None, enlace)
             if t == nombre:
                 self.pon_en(self.r, c, t, fmt(bold=True, font_color="#111827", **raya))
             else:
                 ws.write_url(self.r, c, f"internal:'{t}'!B1", enlace, t)
-            c += w
-        if c <= tope:
-            self.pon(self.r, c, tope - c + 1, None, fmt(**raya))
+        if not cabecera:
+            self.pon(self.r, 19, self.n - 18, None, fmt(**raya))
+        else:
+            ws.write_blank(self.r, 7, None, fmt(**raya))
         self.r += 1
         self.fijar()
 
     # ── Celdas ──
+
+    @staticmethod
+    def texto_fijo(t):
+        """Formato que muestra `t` en lugar del texto de la celda, para reglas condicionales."""
+        return {"num_format": ';;;"' + t.replace('"', "'") + '"'}
 
     def f8(self, **k):
         return self.libro.fmt(**{"valign": "vcenter", "font_size": 8, "font_color": "#1F2937", **k})
@@ -1683,9 +1659,13 @@ class Seccion:
         self.pon(self.r, 1, self.n, f, self.libro.fmt(font_size=9, font_color=color, valign="vcenter", **formato))
         self.r += 1
 
-    def banda(self, f):
+    def banda(self, f, hasta=0):
+        """Banda de título. Se combina solo hasta `hasta` y el resto se colorea: Calc no repinta bien al cambiar una celda demasiado ancha."""
         self.alto(26)
-        self.pon(self.r, 1, self.n, f, self.f_banda)
+        hasta = hasta or self.n
+        self.pon(self.r, 1, hasta, f, self.f_banda)
+        for c in range(hasta + 1, self.n + 1):
+            self.ws.write_blank(self.r, c, None, self.f_banda)
         self.r += 1
 
     def encabezado(self, columnas, alto, izquierda=()):
@@ -1709,11 +1689,11 @@ class Seccion:
         for x, y in TRAMOS_CELDA:
             self.regla(r1, c1, r2, c2, f"AND(ISNUMBER({a}),{a}>={x},{a}<={y}{y_})", bg_color=color_salud((x + y) / 2), font_color="#111827")
 
-    def tonos(self, r1, c1, r2, c2, celda_tono, cuantos, cond=""):
+    def tonos(self, r1, c1, r2, c2, celda_tono, cuantos, cond="", **formato):
         """Tono de azul del escalón persistente cuyo número está en `celda_tono`."""
         for i, (fondo, texto) in enumerate(AZULES[:cuantos]):
             n = f"MOD({celda_tono}-1,{len(AZULES)})={i}"
-            self.regla(r1, c1, r2, c2, f"AND({celda_tono}>0,{n}{',' + cond if cond else ''})", bg_color=fondo, font_color=texto)
+            self.regla(r1, c1, r2, c2, f"AND({celda_tono}>0,{n}{',' + cond if cond else ''})", bg_color=fondo, font_color=texto, **formato)
 
     def marcas(self, r1, c1, r2, c2, celda_marca, rojo_suave=False):
         for t, (fondo, texto) in MARCAS.items():

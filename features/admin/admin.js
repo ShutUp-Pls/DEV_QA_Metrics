@@ -10,6 +10,9 @@
 import {
   CFG,
   label,
+  labelU,
+  unidad,
+  mide,
   QA_PRIORIDADES,
   QA_ETIQUETA_OMITIDO,
   updateConfigJson
@@ -139,6 +142,14 @@ class QaAdmin extends HTMLElement {
 
     const sections = [];
 
+    const conUnidad = Object.keys(CFG.UNIDADES || {});
+    if (conUnidad.length) {
+      sections.push(this._section(
+        'Qué mide cada métrica y en qué unidad',
+        'El valor, el objetivo, los límites, la tolerancia y los escalones de una métrica van en su unidad. La salud son puntos de 0 a 100.',
+        conUnidad.map(c => this._row({ name: label(c), desc: `${c}. ${mide(c)}`, control: escapeHtml(unidad(c) || 'Sin unidad'), kind: 'file' }))
+      ));
+    }
 
     sections.push(this._section(
       'Salud de las métricas y del test (0-100)',
@@ -188,14 +199,14 @@ class QaAdmin extends HTMLElement {
       'Tolerancia mínima por métrica',
       'Piso de la tolerancia de ruido: la estimada desde el historial nunca baja de este valor. Hace falta porque la mayoría de los commits no toca el código de un test, así que la mediana de sus saltos tiende a 0. Las métricas de conteo no tienen: son deterministas.',
       tolMin.length
-        ? tolMin.map(c => this._row({ name: label(c), desc: c, control: this._num(`TOLERANCIA_MIN:${c}`, `Tolerancia mínima de ${label(c)}`), kind: 'config' }))
+        ? tolMin.map(c => this._row({ name: labelU(c), desc: c, control: this._num(`TOLERANCIA_MIN:${c}`, `Tolerancia mínima de ${label(c)}`), kind: 'config' }))
         : [this._row({ name: 'Sin tolerancias mínimas', desc: 'TOLERANCIA_MIN está vacío en config.json.' })]
     ));
 
     if (relativa) {
       sections.push(this._section(
         'Escala relativa por métrica',
-        'Fracción del objetivo que lleva la métrica de 100 a 0 puntos (0,5 = a la mitad más del objetivo, 0 puntos). "default" vale para las métricas sin valor propio.',
+        'Sin unidad: es la fracción del objetivo que lleva la métrica de 100 a 0 puntos (0,5 = a la mitad más del objetivo, 0 puntos). "default" vale para las métricas sin valor propio.',
         escala.length
           ? escala.map(c => this._row({ name: c === 'default' ? 'Por defecto' : label(c), desc: c, control: this._num(`ESCALA_RELATIVA:${c}`, `Escala de ${c}`), kind: 'config' }))
           : [this._row({ name: 'Sin escala', desc: 'ESCALA_RELATIVA está vacío en config.json: se usa la escala histórica.' })]
@@ -206,7 +217,7 @@ class QaAdmin extends HTMLElement {
       'Piso de ruido por métrica',
       'Tope máximo de la tolerancia de ruido, que se estima desde el historial (2σ de los saltos entre commits exitosos consecutivos) y nunca baja de la tolerancia mínima. Las métricas de tiempo usan el piso fijo y su objetivo es siempre la referencia. Las métricas de conteo no tienen piso.',
       piso.length
-        ? piso.map(c => this._row({ name: label(c), desc: c, control: this._num(`PISO:${c}`, `Piso de ${label(c)}`), kind: 'config' }))
+        ? piso.map(c => this._row({ name: labelU(c), desc: c, control: this._num(`PISO:${c}`, `Piso de ${label(c)}`), kind: 'config' }))
         : [this._row({ name: 'Sin pisos definidos', desc: 'PISO está vacío en config.json.' })]
     ));
 
@@ -214,8 +225,8 @@ class QaAdmin extends HTMLElement {
       'Consultas duplicadas (métrica absoluta)',
       'No se compara con la evolución del test ni entra en su salud; se evalúa sobre el último commit.',
       [
-        this._row({ name: 'Límite de 100 puntos (≤)', desc: 'Con esta cantidad de duplicadas o menos la métrica puntúa 100.', control: this._num('DUP_OK', 'Límite de 100 puntos', { step: '1' }), kind: 'config' }),
-        this._row({ name: 'Límite de 0 puntos (≥)', desc: 'Con esta cantidad o más puntúa 0; lineal entre ambos límites. Debe ser mayor que el anterior.', control: this._num('DUP_RISK', 'Límite de 0 puntos', { step: '1' }), kind: 'config' })
+        this._row({ name: 'Límite de 100 puntos (≤, consultas)', desc: 'Con esta cantidad de duplicadas o menos la métrica puntúa 100.', control: this._num('DUP_OK', 'Límite de 100 puntos', { step: '1' }), kind: 'config' }),
+        this._row({ name: 'Límite de 0 puntos (≥, consultas)', desc: 'Con esta cantidad o más puntúa 0; lineal entre ambos límites. Debe ser mayor que el anterior.', control: this._num('DUP_RISK', 'Límite de 0 puntos', { step: '1' }), kind: 'config' })
       ]
     ));
 

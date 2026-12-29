@@ -33,7 +33,7 @@ import {
   createModal
 } from '../components/index.js';
 import {
-  CFG, label, metricaOculta, prioridadQaInfo, isProjectRouteConnected, syncActiveProjectStory,
+  CFG, ABSOLUTE, label, labelU, unidad, mide, fmtU, metricaOculta, prioridadQaInfo, isProjectRouteConnected, syncActiveProjectStory,
   colorSalud, colorTest, colorMetrica, locatePythonTest, verifyTestStepsInPython,
   getProjectCsvFiles, getProjectMdFiles, getProjectPyFiles, getProjectPairs
 } from '../features/index.js';
@@ -138,7 +138,9 @@ export function heatmapTableSpec(R = state.report.data) {
     title: sec.title,
     columns: sec.cols.map(c => ({
       key: c,
-      label: label(c),
+      // Las evolutivas muestran su salud; las absolutas, su valor
+      label: ABSOLUTE.has(c) ? labelU(c) : label(c),
+      title: `${mide(c)}${ABSOLUTE.has(c) ? '' : ` Se mide en ${unidad(c) || 'su propia unidad'}; aquí se ve su salud, en puntos de 0 a 100.`}`.trim(),
       allInactive: R.tests.length > 0 && R.tests.every(t => metricaOculta(t, t.metrics[c]))
     }))
   }));
@@ -205,7 +207,7 @@ export function heatmapTableSpec(R = state.report.data) {
   return {
     fixedColumns: [
       { key: 'test', label: 'Test' },
-      { key: 'score', label: 'Salud' }
+      { key: 'score', label: 'Salud (0-100)', title: 'Puntos de 0 a 100: media de la salud de sus métricas evolutivas' }
     ],
     columnGroups,
     rows,
@@ -643,9 +645,9 @@ export function metricsTableSpec(t, R = state.report.data) {
             : '-');
       const reasonNote = m.customReason ? ` | Motivo: ${m.customReason}` : '';
       const rngTitle = m.abs
-        ? `100 pts con ≤${fmt(okLim)} · 0 pts con ≥${fmt(riskLim)} (lineal entre ambos)${m.isCustom ? ' (Manual)' : ''}${reasonNote}`
+        ? `100 pts con ≤${fmt(okLim)} · 0 pts con ≥${fmtU(riskLim, c)} (lineal entre ambos)${m.isCustom ? ' (Manual)' : ''}${reasonNote}`
         : (m.target !== null
-            ? `Objetivo 100 pts (${m.targetKind === 'manual' ? 'Manual' : m.targetKind === 'min_especial' ? 'Mín. especial' : (m.refMode === 'promedio' ? 'Promedio' : 'Mediana')}): ${fmt(m.target)} | Límite 0 pts${m.custom?.max != null ? ' (manual)' : ''}: ${fmt(limiteCeroVista(m))} | Máx. (OK): ${fmt(m.hMax)} | Mín. (OK): ${fmt(m.hMin)} | Mediana: ${fmt(m.passMed)} | Promedio: ${fmt(m.passAvg)}${reasonNote}`
+            ? `Objetivo 100 pts (${m.targetKind === 'manual' ? 'Manual' : m.targetKind === 'min_especial' ? 'Mín. especial' : (m.refMode === 'promedio' ? 'Promedio' : 'Mediana')}): ${fmtU(m.target, c)} | Límite 0 pts${m.custom?.max != null ? ' (manual)' : ''}: ${fmtU(limiteCeroVista(m), c)} | Máx. (OK): ${fmtU(m.hMax, c)} | Mín. (OK): ${fmtU(m.hMin, c)} | Mediana: ${fmtU(m.passMed, c)} | Promedio: ${fmtU(m.passAvg, c)}${reasonNote}`
             : 'Sin commits exitosos');
       const marcas = hideBySkip ? '' : `${m.ajustesSalud?.length ? ' ±' : ''}${!m.abs && m.escalon ? ' ⤴' : ''}`;
       const scoreTxt = hideBySkip ? (m.ignored ? 'No aplica' : 'Omitido') : `${m.score}${marcas}`;
@@ -658,7 +660,7 @@ export function metricsTableSpec(t, R = state.report.data) {
               ? `Ajuste de salud (${m.ajustesSalud.map(a => a.id).join(', ')}): ${m.scoreSinAjuste} → ${m.score}. El motivo está en las Notas del caso.`
               : '',
             !m.abs && m.escalon
-              ? `Escalón persistente desde ${commitCorto(R, t, m.escalon.i)}: ${fmt(m.escalon.desde)} → ${fmt(m.escalon.hasta)} (+${fmt(m.escalon.delta)}), aunque la salud no lo muestre.${escalonComunTxt(m.escalon)}`
+              ? `Escalón persistente desde ${commitCorto(R, t, m.escalon.i)}: ${fmtU(m.escalon.desde, c)} → ${fmtU(m.escalon.hasta, c)} (+${fmtU(m.escalon.delta, c)}), aunque la salud no lo muestre.${escalonComunTxt(m.escalon)}`
               : ''
           ].filter(Boolean).join(' ');
 
@@ -666,7 +668,7 @@ export function metricsTableSpec(t, R = state.report.data) {
         id: c,
         inactive: hideBySkip,
         cells: [
-          { text: label(c), bold: true },
+          { text: labelU(c), bold: true, title: mide(c) },
           { text: hideBySkip ? '—' : fmt(m.v) },
           { text: rng, title: rngTitle },
           { text: scoreTxt, bold: true, bg, title: scoreTitle }
@@ -678,14 +680,14 @@ export function metricsTableSpec(t, R = state.report.data) {
   return {
     density: 'compact',
     columns: [
-      { key: 'metric', label: 'Métrica' },
-      { key: 'last', label: 'Último' },
+      { key: 'metric', label: 'Métrica (unidad)' },
+      { key: 'last', label: 'Último', title: 'Valor en el último commit, en la unidad de la métrica' },
       {
         key: 'range',
         label: 'Obj.–Lím. 0',
-        title: 'Objetivo 100 pts – Límite de 0 pts (★ = mínimo especial)'
+        title: 'Objetivo 100 pts – Límite de 0 pts, en la unidad de la métrica (★ = mínimo especial)'
       },
-      { key: 'score', label: 'Score', title: 'Salud de la métrica (0-100). ± = ajuste de salud por etiqueta; ⤴ = escalón persistente' }
+      { key: 'score', label: 'Score (0-100)', title: 'Salud de la métrica, en puntos de 0 a 100. ± = ajuste de salud por etiqueta; ⤴ = escalón persistente' }
     ],
     sections,
     labels: {
@@ -1465,8 +1467,10 @@ export function metricChartSpec(t, c, report = state.report.data) {
     refDatasetIndices,
     bands,
     actualY: v,
-    title: `${label(c)}  |  ${m.abs ? `${fmt(m.v)} (${m.score} pts)` : `${m.score} pts`}`,
+    title: `${labelU(c)}  |  ${m.abs ? `${fmt(m.v)} (${m.score} pts)` : `${m.score} pts`}`,
     subtitle,
+    yUnit: unidad(c),
+    panZoom: { formatValue: v => fmtU(v, c) },
     xTicksLimit: 7,
     onPointClick: i => {
       const commit = R.commits[t.xs[i]];
@@ -1579,15 +1583,15 @@ export function drawTestMetricCharts() {
     const hideBySkip = metricaOculta(t, m);
 
     const stats = [
-      { label: 'Último', value: hideBySkip ? '—' : fmt(m.v) },
-      { label: 'Mediana (OK)', value: fmt(m.passMed) },
-      { label: 'Promedio (OK)', value: fmt(m.passAvg) }
+      { label: 'Último', value: hideBySkip ? '—' : fmtU(m.v, c) },
+      { label: 'Mediana (OK)', value: fmtU(m.passMed, c) },
+      { label: 'Promedio (OK)', value: fmtU(m.passAvg, c) }
     ];
     if (!m.abs && m.minEspecial !== null) {
-      stats.push({ label: 'Mín. esp.', value: fmt(m.minEspecial) });
+      stats.push({ label: 'Mín. esp.', value: fmtU(m.minEspecial, c) });
     }
     if (!m.abs && m.escalon) {
-      stats.push({ label: 'Escalón', value: `+${fmt(m.escalon.delta)} (${commitCorto(state.report.data, t, m.escalon.i)})` });
+      stats.push({ label: 'Escalón', value: `+${fmtU(m.escalon.delta, c)} (${commitCorto(state.report.data, t, m.escalon.i)})` });
     }
     if (m.ajustesSalud?.length && !hideBySkip) {
       stats.push({ label: 'Ajuste', value: `${m.scoreSinAjuste} → ${m.score} (${m.ajustesSalud.map(a => `${a.modo}_${a.pct}`).join(', ')})` });
@@ -1600,7 +1604,7 @@ export function drawTestMetricCharts() {
             label: 'Límite 100 pts (≤)',
             value: m.ok ?? CFG.DUP_OK,
             defaultValue: m.auto?.ok ?? CFG.DUP_OK,
-            displayDefault: fmt(m.auto?.ok ?? CFG.DUP_OK),
+            displayDefault: fmtU(m.auto?.ok ?? CFG.DUP_OK, c),
             custom: m.custom?.ok != null,
             step: '1',
             min: 0
@@ -1610,7 +1614,7 @@ export function drawTestMetricCharts() {
             label: 'Límite 0 pts (≥)',
             value: m.risk ?? CFG.DUP_RISK,
             defaultValue: m.auto?.risk ?? CFG.DUP_RISK,
-            displayDefault: fmt(m.auto?.risk ?? CFG.DUP_RISK),
+            displayDefault: fmtU(m.auto?.risk ?? CFG.DUP_RISK, c),
             custom: m.custom?.risk != null,
             step: '1',
             min: 0
@@ -1622,7 +1626,7 @@ export function drawTestMetricCharts() {
             label: 'Objetivo (100 pts)',
             value: m.target,
             defaultValue: m.auto?.target ?? null,
-            displayDefault: fmt(m.auto?.target),
+            displayDefault: fmtU(m.auto?.target, c),
             custom: m.custom?.target != null,
             step: 'any',
             min: 0
@@ -1632,7 +1636,7 @@ export function drawTestMetricCharts() {
             label: 'Límite 0 pts',
             value: limiteCeroVista(m),
             defaultValue: m.auto ? limiteCeroVista(m.auto) : null,
-            displayDefault: fmt(m.auto ? limiteCeroVista(m.auto) : null),
+            displayDefault: fmtU(m.auto ? limiteCeroVista(m.auto) : null, c),
             custom: m.custom?.max != null,
             step: 'any',
             min: 0
@@ -1642,7 +1646,7 @@ export function drawTestMetricCharts() {
             label: 'Mínimo (banda)',
             value: m.hMin,
             defaultValue: m.auto?.hMin ?? null,
-            displayDefault: fmt(m.auto?.hMin),
+            displayDefault: fmtU(m.auto?.hMin, c),
             custom: m.custom?.min != null,
             step: 'any',
             min: 0
@@ -1674,7 +1678,7 @@ export function drawTestMetricCharts() {
             step: 1
           }
         ],
-        formatValue: fmt,
+        formatValue: v => fmtU(v, c),
         computeBands: vals => absoluteBands({ ok: vals.ok, risk: vals.risk, v: m.v }),
         onCommit: (key, val) => aplicarAjustePorArrastre(c, key, val)
       };
@@ -1716,7 +1720,7 @@ export function drawTestMetricCharts() {
       if (dragItems.length) {
         draggableLines = {
           items: dragItems,
-          formatValue: fmt,
+          formatValue: v => fmtU(v, c),
           computeBands: vals => evolutionBands({
             hMin: vals.min,
             target: vals.target,
@@ -1729,10 +1733,11 @@ export function drawTestMetricCharts() {
     }
 
     const ctrl = createEditableLineChart(chartEl, {
-      title: label(c),
+      title: labelU(c),
+      titleHint: mide(c),
       score: {
         value: hideBySkip ? null : m.score,
-        label: t.unexecuted ? 'Sin ejecuciones' : hideBySkip ? 'Omitido' : `${m.abs ? `${fmt(m.v)} · ` : ''}${m.score}/100`,
+        label: t.unexecuted ? 'Sin ejecuciones' : hideBySkip ? 'Omitido' : `${m.abs ? `${fmtU(m.v, c)} · ` : ''}${m.score}/100`,
         title: 'Salud de la métrica en el último commit'
       },
       customBadge: m.isCustom

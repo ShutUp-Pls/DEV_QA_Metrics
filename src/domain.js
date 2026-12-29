@@ -13,7 +13,7 @@ import {
   median, mean, clamp, approxEq, escapeRegExp, fmt
 } from '../components/index.js';
 import {
-  CFG, label, piso, DUP, ABSOLUTE, isFail, isPass, esEtiquetaOmitida, normalizeRelPath,
+  CFG, label, unidad, mide, piso, DUP, ABSOLUTE, isFail, isPass, esEtiquetaOmitida, normalizeRelPath,
   MD_FORMAT, PY_FORMAT,
   getProjectRouteActiveStory, getProjectRouteActivePy, getProjectRoutePyFiles,
   getProjectRouteCommits
@@ -3192,7 +3192,7 @@ export function describirMetodologia(cols = []) {
     refMode: normRefMode(state.ui.refMode),
     ruidoK: NOISE_K,
     secciones: agruparColumnasPorSeccion(cols).map(({ title, cols: cs }) => ({ title, cols: cs })),
-    metricas: cols.map(c => ({ id: c, corto: label(c), tiempo: isTimeMetric(c), absoluta: ABSOLUTE.has(c) })),
+    metricas: cols.map(c => ({ id: c, corto: label(c), unidad: unidad(c), mide: mide(c), tiempo: isTimeMetric(c), absoluta: ABSOLUTE.has(c) })),
     etiquetas: etiquetasDefinidas().map(d => ({
       ...d,
       resalta_fila: colorResaltadoDe(d),

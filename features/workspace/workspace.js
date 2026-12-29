@@ -2398,7 +2398,7 @@ export class QaWorkspace extends HTMLElement {
     if (!adj) { this._adjustPanel.innerHTML = ''; return; }
     const theme = escapeHtml(this.theme);
     const opciones = sel => adj.metrics.map(m =>
-      `<option value="${escapeHtml(m.id)}"${m.id === sel ? ' selected' : ''}>${escapeHtml(m.label)}${m.score != null ? ` (${m.score})` : ''}</option>`).join('');
+      `<option value="${escapeHtml(m.id)}"${m.id === sel ? ' selected' : ''}>${escapeHtml(m.label)}${m.score != null ? ` (${m.score} pts)` : ''}</option>`).join('');
     const filas = adj.items.map((a, i) => {
       const conocida = adj.metrics.some(m => m.id === a.metrica);
       return `<div class="ws-tag-row ws-adj-row${a.valida ? '' : ' is-undefined'}" data-adj="${i}">

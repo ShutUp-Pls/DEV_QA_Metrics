@@ -600,7 +600,7 @@ export class QaTable extends HTMLElement {
       ? `<tr>${resolved.flatMap(g =>
           g.isOpen
             ? g.visibleCols.map((col, idx) =>
-                `<th class="${idx === 0 ? 'tbl-grp-start' : ''}${col.allInactive ? ' tbl-col-inactive' : ''}">${escapeHtml(col.label)}</th>`
+                `<th class="${idx === 0 ? 'tbl-grp-start' : ''}${col.allInactive ? ' tbl-col-inactive' : ''}"${col.title ? ` title="${escapeHtml(col.title)}"` : ''}>${escapeHtml(col.label)}</th>`
               )
             : []
         ).join('')}</tr>`

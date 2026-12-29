@@ -1,7 +1,7 @@
 // features/common.js — NEXO COMÚN de features/.
 // Conserva intactas las secciones 2 (rutas), 3 (ServerHandles), 4 (permisos) y 5 (config.json).
 
-import { scoreColor } from '../components/index.js';
+import { fmt, scoreColor } from '../components/index.js';
 
 /* ══════════════════════════════════════════════════════════════════════
  * 2 · Utilidades y constantes genéricas de rutas
@@ -153,6 +153,8 @@ export async function ensurePermission(handle, ask = false) {
 
 export const FALLBACK_CFG = {
   SHORT: {},
+  // Unidad y significado físico por métrica: { unidad, mide }. Sin definir, la unidad sale del nombre de la columna
+  UNIDADES: {},
   DUP_OK: 2,
   DUP_RISK: 10,
   REF_MODE: 'mediana',
@@ -257,6 +259,7 @@ export function setCFG(cfg = {}) {
     ...restCfg,
     REF_MODE: restCfg.REF_MODE === 'promedio' ? 'promedio' : FALLBACK_CFG.REF_MODE,
     SHORT: { ...FALLBACK_CFG.SHORT, ...(restCfg.SHORT || {}) },
+    UNIDADES: { ...FALLBACK_CFG.UNIDADES, ...(restCfg.UNIDADES || {}) },
     PISO: { ...FALLBACK_CFG.PISO, ...(restCfg.PISO || {}) },
     TOLERANCIA_MIN: { ...FALLBACK_CFG.TOLERANCIA_MIN, ...(restCfg.TOLERANCIA_MIN || {}) },
     ESCALA_SALUD: restCfg.ESCALA_SALUD === 'historica' ? 'historica' : FALLBACK_CFG.ESCALA_SALUD,
@@ -349,6 +352,22 @@ export const ABSOLUTE = new Set([DUP]);
 
 export const label = c => CFG.SHORT[c] || c.replace(/_/g, ' ');
 export const piso = c => CFG.PISO[c] || 0;
+
+/** Unidad de los valores de una métrica ('' si no se conoce): la de UNIDADES o, si falta, la que dice su nombre. */
+export const unidad = c => CFG.UNIDADES[c]?.unidad
+  ?? (/_mb$/i.test(c) ? 'MB' : /_ms$/i.test(c) ? 'ms' : /^(?:duracion|tiempo)_|_s$/i.test(c) ? 's' : /^consultas_/i.test(c) ? 'consultas' : '');
+
+/** Qué mide una métrica, en una frase ('' si UNIDADES no lo dice). */
+export const mide = c => CFG.UNIDADES[c]?.mide || '';
+
+/** Nombre corto con su unidad: "Ejecución (s)", "Duplicadas (abs., consultas)". */
+export const labelU = c => {
+  const [l, u] = [label(c), unidad(c)];
+  return !u ? l : l.endsWith(')') ? `${l.slice(0, -1)}, ${u})` : `${l} (${u})`;
+};
+
+/** Valor de una métrica con su unidad: "0.0123 s". */
+export const fmtU = (v, c) => (v == null || !Number.isFinite(v) || !unidad(c) ? fmt(v) : `${fmt(v)} ${unidad(c)}`);
 export const isSkip = r => String(r?.resultado_final || '').trim().toUpperCase() === 'SKIPPED';
 export const isPass = r => String(r?.resultado_final || '').trim().toUpperCase() === 'PASSED';
 export const isFail = r => !isSkip(r) && !isPass(r);

@@ -9,7 +9,7 @@
 //   · Administra el estado global `report` en ../interactions.js.
 
 import {
-  CFG, label, piso, DUP, ABSOLUTE, metricaOculta, prioridadQaInfo,
+  CFG, label, labelU, fmtU, piso, DUP, ABSOLUTE, metricaOculta, prioridadQaInfo,
   colorSalud, colorTest, colorMetrica,
   readConfigJson, updateConfigJson
 } from '../common.js';
@@ -495,12 +495,16 @@ const targetKindLbl = m =>
   : '-';
 
 /** Escalón persistente (⤴) de una métrica: cuánto subió, desde qué commit y cuántos tests subieron a la vez. */
-function escalonLbl(R, t, m, sinDato = '-') {
+function escalonLbl(R, t, c, sinDato = '-') {
+  const m = t.metrics[c];
   const e = m.abs || metricaOculta(t, m) ? null : m.escalon;
   if (!e) return sinDato;
   const hash = String(R.commits[t.xs[e.i]]?.hash || '').slice(0, 7);
-  return `+${fmt(e.delta)} en ${hash}${e.suben > 1 ? ` (suben ${e.suben} de ${e.medidos} tests)` : ''}`;
+  return `+${fmtU(e.delta, c)} en ${hash}${e.suben > 1 ? ` (suben ${e.suben} de ${e.medidos} tests)` : ''}`;
 }
+
+/** Columna del mapa de calor: las evolutivas llevan su salud (0-100); las absolutas, su valor con su unidad. */
+const heatLbl = c => (ABSOLUTE.has(c) ? labelU(c) : label(c));
 
 /** Aplica a la celda del PDF el color indicado en su propiedad `fill` ([r, g, b]). */
 const colorCell = d => { const c = d.cell.raw?.fill; if (c) d.cell.styles.fillColor = c; };
@@ -693,11 +697,11 @@ function collectObservations(sources, n) {
 const storyCol = (byStory, v) => (byStory ? [v] : []);
 
 const weakestTable = (peores, n, byStory = false) => ({
-  head: [...storyCol(byStory, 'Historia'), 'Test', 'Métrica', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score'],
+  head: [...storyCol(byStory, 'Historia'), 'Test', 'Métrica (unidad)', 'Último', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Score (0-100)'],
   rows: peores.slice(0, n).map(p => [
     ...storyCol(byStory, p.us),
     p.t.name,
-    label(p.c),
+    labelU(p.c),
     fmt(p.m.v),
     fmt(p.m.target),
     targetKindLbl(p.m),
@@ -707,7 +711,7 @@ const weakestTable = (peores, n, byStory = false) => ({
 });
 
 const duplicatesTable = (dups, n, byStory = false) => ({
-  head: ['#', ...storyCol(byStory, 'Historia'), 'Test', 'Duplicadas', 'Score', 'Máx. hist.'],
+  head: ['#', ...storyCol(byStory, 'Historia'), 'Test', 'Duplicadas (consultas)', 'Score (0-100)', 'Máx. hist. (consultas)'],
   rows: dups.slice(0, n).map(({ us, t }, i) => {
     const dm = t.metrics[DUP];
     return [
@@ -751,7 +755,7 @@ function storiesHealthTable(P, n) {
   };
   return {
     note,
-    head: ['Historia', 'Salud', 'Tests', 'Evaluados', 'No pasan', 'Omitidos', 'Excluidos', 'Sin ejecutar', 'Obj. sin asentar', 'Último commit'],
+    head: ['Historia', 'Salud (0-100)', 'Tests', 'Evaluados', 'No pasan', 'Omitidos', 'Excluidos', 'Sin ejecutar', 'Obj. sin asentar', 'Último commit'],
     rows: [
       ...list.map(s => row(storyName(s), s.report, s.report.last)),
       row(P.stories.length === 1 ? 'Total' : `Total (${P.stories.length} historias)`, P, P.last)
@@ -1291,8 +1295,8 @@ function addStorySummarySheet(pdf, R, {
     heatmap: (td, y, W) => {
       const { list: tests, note } = heatmapTests(R, n('heatmap'));
       const table = {
-        title: `Mapa de calor: salud por test y métrica${note}`,
-        head: ['Test', 'Salud', ...R.cols.map(label)],
+        title: `Mapa de calor: salud por test y métrica, en puntos de 0 a 100${note}`,
+        head: ['Test', 'Salud', ...R.cols.map(heatLbl)],
         rows: tests.map(t => [
           { content: t.name.replace(/^test_/, ''), fill: FILL_RESALTADO[t.resaltada] || null },
           { content: esEvaluable(t) ? t.score : '-', fill: colorTest(t) },
@@ -1482,12 +1486,12 @@ async function buildPdf(R, {
       const { cols: metrics, note } = testMetricsRows(R, t, n('testMetrics'));
       y = pdfSplitTable(td, y, W, split('testMetrics'), {
         title: `Métricas del último commit${note}`,
-        head: ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Escalón', 'Score'],
+        head: ['Métrica (unidad)', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Escalón', 'Score (0-100)'],
         rows: metrics.map(c => {
           const m = t.metrics[c];
           const hide = metricaOculta(t, m);
           return [
-            label(c),
+            labelU(c),
             hide ? '-' : fmt(m.v),
             fmt(m.hMin),
             fmt(m.passMed),
@@ -1495,7 +1499,7 @@ async function buildPdf(R, {
             m.abs ? `<=${fmt(m.ok ?? CFG.DUP_OK)}` : fmt(m.target),
             targetKindLbl(m),
             fmt(m.hMax),
-            escalonLbl(R, t, m),
+            escalonLbl(R, t, c),
             { content: hide ? (m.ignored ? 'No aplica' : 'Omitido') : m.score, fill: colorMetrica(t, m) }
           ];
         })
@@ -1589,7 +1593,7 @@ async function buildPdf(R, {
       if (!hist?.rows.length) return;
       y = pdfSplitTable(td, y, W, split('testHistory'), {
         title: hist.title,
-        head: ['Commit', 'Fecha', 'PASSED', ...hist.cols.map(label)],
+        head: ['Commit', 'Fecha', 'PASSED', ...hist.cols.map(labelU)],
         rows: hist.rows.map(r => [
           r.hashShort,
           r.fechaShort,
@@ -1819,9 +1823,9 @@ function mdStorySummary(R, { h = '###', withTotal, blocks, order, rows, cols, ge
     heatmap: () => {
       if (R.tests.length <= 1) return [];
       const { list, note } = heatmapTests(R, n('heatmap'));
-      return [`${h} Mapa de calor${note}`, mdSplitTable(
+      return [`${h} Mapa de calor (salud en puntos de 0 a 100)${note}`, mdSplitTable(
         split('heatmap'),
-        ['Test', 'Salud', ...R.cols.map(label)],
+        ['Test', 'Salud', ...R.cols.map(heatLbl)],
         list.map(t => [
           t.name.replace(/^test_/, ''),
           // Sin colores en Markdown: el excluido por etiqueta muestra su texto corto (S/IMPL, P/FP)
@@ -1949,12 +1953,12 @@ async function buildMarkdown(R, {
     const { cols: metrics, note } = testMetricsRows(R, t, n('testMetrics'));
     if (on('testMetrics')) out.push(...(note ? [`#### Métricas del último commit${note}`] : []), mdSplitTable(
       split('testMetrics'),
-      ['Métrica', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Escalón ⤴', 'Score'],
+      ['Métrica (unidad)', 'Último', 'Mín. hist.', 'Mediana (OK)', 'Promedio (OK)', 'Obj. (100)', 'Tipo obj.', 'Máx. hist.', 'Escalón ⤴', 'Score (0-100)'],
       metrics.map(c => {
         const m = t.metrics[c];
         const hide = metricaOculta(t, m);
         return [
-          label(c),
+          labelU(c),
           hide ? '—' : fmt(m.v),
           fmt(m.hMin),
           fmt(m.passMed),
@@ -1962,7 +1966,7 @@ async function buildMarkdown(R, {
           m.abs ? `≤${fmt(m.ok ?? CFG.DUP_OK)}` : fmt(m.target),
           targetKindLbl(m),
           fmt(m.hMax),
-          escalonLbl(R, t, m, '—'),
+          escalonLbl(R, t, c, '—'),
           hide ? (m.ignored ? 'No aplica' : 'Omitido') : m.score
         ];
       })
@@ -2011,7 +2015,7 @@ async function buildMarkdown(R, {
     if (hist?.rows.length) {
       out.push(`#### ${hist.title}`, mdSplitTable(
         split('testHistory'),
-        ['Commit', 'Fecha', 'PASSED', ...hist.cols.map(label)],
+        ['Commit', 'Fecha', 'PASSED', ...hist.cols.map(labelU)],
         hist.rows.map(r => [
           `\`${r.hashShort}\``,
           r.fechaShort,

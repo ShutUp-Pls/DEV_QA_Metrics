@@ -1134,7 +1134,7 @@ function renderLineOnCanvas(canvas, cfg = {}) {
     actualLineColor, lastFailIndex = null, lastFailColor,
     draggableLines = null, panZoom = null,
     title = '', subtitle = '', legend = false,
-    yMin = 0, yMax = null, xTicksLimit = 7, size = null, onPointClick = null,
+    yMin = 0, yMax = null, yUnit = '', xTicksLimit = 7, size = null, onPointClick = null,
     bgColor = '#ffffff', subtitleColor = '#4b5563', titleColor, tickColor, gridColor
   } = cfg;
 
@@ -1152,6 +1152,7 @@ function renderLineOnCanvas(canvas, cfg = {}) {
     beginAtZero: yMin === 0,
     min: yMin || undefined,
     max: yMax ?? undefined,
+    ...(yUnit ? { title: { display: true, text: yUnit, padding: 0, ...(tickColor ? { color: tickColor } : {}) } } : {}),
     ...(tickColor ? { ticks: { color: tickColor } } : {}),
     ...(gridColor ? { grid: { color: gridColor } } : {})
   };
@@ -1189,10 +1190,10 @@ function renderLineOnCanvas(canvas, cfg = {}) {
       plugins: {
         bg: { color: bgColor },
         legend: { display: legend, ...(tickColor ? { labels: { color: tickColor } } : {}) },
-        ...(useLinearX
-          ? {
-              tooltip: {
-                callbacks: {
+        tooltip: {
+          callbacks: {
+            ...(useLinearX
+              ? {
                   title(items) {
                     const it = items?.[0];
                     if (!it) return '';
@@ -1200,9 +1201,10 @@ function renderLineOnCanvas(canvas, cfg = {}) {
                     return labels[idx] ?? String(idx);
                   }
                 }
-              }
-            }
-          : {}),
+              : {}),
+            ...(yUnit ? { label: it => `${it.dataset.label}: ${it.formattedValue} ${yUnit}` } : {})
+          }
+        },
         metricBands: { bands, actualY, actualLineColor },
         lastFail: { x: lastFailIndex, color: lastFailColor },
         title: { display: Boolean(title), text: title, ...(titleColor ? { color: titleColor } : {}) },
@@ -1292,6 +1294,7 @@ export class QaChart extends HTMLElement {
     this._type = 'line';
     this._mode = 'chart';
     this._title = '';
+    this._titleHint = '';
     this._score = null;
     this._customBadge = null;
     this._chartCfg = null;
@@ -1465,6 +1468,7 @@ export class QaChart extends HTMLElement {
     if (cfg.type !== undefined) this._type = cfg.type === 'bar' ? 'bar' : 'line';
     if (cfg.editable !== undefined) this.toggleAttribute('editable', Boolean(cfg.editable));
     if (cfg.title !== undefined) this._title = String(cfg.title ?? '');
+    if (cfg.titleHint !== undefined) this._titleHint = String(cfg.titleHint ?? '');
     if (cfg.score !== undefined) this._score = cfg.score;
     if (cfg.customBadge !== undefined) this._customBadge = cfg.customBadge;
     if (cfg.stats !== undefined) this._stats = Array.isArray(cfg.stats) ? cfg.stats : [];
@@ -1581,7 +1585,7 @@ export class QaChart extends HTMLElement {
     const showHead = Boolean(this.editable || this._title || this._score || this._customBadge);
     this._head.classList.toggle('hidden', !showHead);
     this._titleEl.textContent = this._title || '';
-    this._titleEl.title = this._title || '';
+    this._titleEl.title = this._titleHint || this._title || '';
 
     if (this._score) {
       this._scoreEl.value = this._score.value ?? null;

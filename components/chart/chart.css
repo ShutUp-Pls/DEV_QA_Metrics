@@ -102,7 +102,7 @@
 .ch-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 0.45rem; }
 .ch-field { display: flex; flex-direction: column; gap: 0.2rem; padding: 0.3rem 0.4rem; border: 1px solid var(--_ch-sep); border-radius: var(--_ch-box-r); background: var(--ch-bg, var(--_ch-bg)); }
 .ch-field.is-custom { border-color: var(--ch-custom-border, var(--_ch-custom-border)); background: var(--ch-custom-bg, var(--_ch-custom-bg)); }
-.ch-field-top { display: flex; justify-content: space-between; align-items: baseline; gap: 0.3rem; }
+.ch-field-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 0.3rem; }
 .ch-field-lbl { font-weight: 600; font-size: 0.74rem; color: var(--ch-subtle, var(--_ch-subtle)); }
 .ch-field-auto { font-size: 0.68rem; color: var(--ch-muted, var(--_ch-muted)); white-space: nowrap; }
 .ch-field-input-row { display: flex; align-items: center; gap: 0.25rem; }
