@@ -3,6 +3,7 @@
 
 import {
   escapeHtml,
+  iconSvg,
   createStyleManager,
   setupFactory,
   getThemeAttr,
@@ -31,10 +32,14 @@ export const TABLE_DEFAULTS = Object.freeze({
     collapseSectionTitle: title => `Contraer sección ${title}`,
     showInactiveColsTitle: 'Mostrar columnas sin uso',
     hideInactiveColsTitle: 'Ocultar columnas sin uso',
-    saveEditor: '💾 Guardar',
+    saveEditor: 'Guardar',
     cancelEditor: 'Cancelar'
   })
 });
+
+/** Flecha de una sección o fila plegable; con `is-open` apunta hacia abajo. */
+const chevron = (open, className = 'tbl-chevron') =>
+  `<span class="${className}${open ? ' is-open' : ''}">${iconSvg('derecha', 12)}</span>`;
 
 function renderBadgesHtml(badges = [], theme = 'default') {
   if (!Array.isArray(badges) || !badges.length) return '';
@@ -49,6 +54,7 @@ function renderBadgesHtml(badges = [], theme = 'default') {
       theme,
       bg: b.bg || '',
       color: b.color || '',
+      icon: b.icon || '',
       bordered: Boolean(b.bordered),
       title: b.title || '',
       className: ['tbl-badge', b.action ? 'is-action' : '', b.className || ''].filter(Boolean).join(' '),
@@ -58,7 +64,7 @@ function renderBadgesHtml(badges = [], theme = 'default') {
 }
 
 function renderActionButtonHtml(btn = null, theme = 'default') {
-  if (!btn || !btn.label) return '';
+  if (!btn || !(btn.label || btn.icon)) return '';
   return renderButton({
     ...btn,
     theme,
@@ -79,7 +85,10 @@ function renderCellHtml(
   if (wrap) classes.push('cell-wrap');
 
   const styles = [];
-  if (cell.bg) styles.push(`background:${cell.bg}`);
+  if (cell.bg) {
+    classes.push('is-tinted');
+    styles.push(`--cell-tint:${cell.bg}`);
+  }
   if (cell.color) styles.push(`color:${cell.color}`);
   const minW = cell.minWidth || col?.minWidth;
   if (minW) styles.push(`min-width:${minW}`);
@@ -462,7 +471,7 @@ export class QaTable extends HTMLElement {
         `<tr class="${secCls}" data-tbl-sec="${escapeHtml(sec.id)}" tabindex="0" role="button" aria-expanded="${isSectionOpen}">` +
           `<td colspan="${colCount}">` +
             `<div class="tbl-sec-inner">` +
-              `<span class="tbl-chevron">${isSectionOpen ? '▼' : '▶'}</span>` +
+              chevron(isSectionOpen) +
               `<span class="tbl-sec-title">${escapeHtml(sec.title)}</span>` +
               `<span class="tbl-sec-badges">${badges.join('')}</span>` +
             `</div>` +
@@ -487,7 +496,7 @@ export class QaTable extends HTMLElement {
           `<tr class="tbl-subsec-row${isInactiveOpen ? ' is-open' : ''}" data-tbl-subsec="${escapeHtml(sec.id)}" tabindex="0" role="button" aria-expanded="${isInactiveOpen}">` +
             `<td colspan="${colCount}">` +
               `<div class="tbl-subsec-inner">` +
-                `<span class="tbl-chevron">${isInactiveOpen ? '▼' : '▶'}</span>` +
+                chevron(isInactiveOpen) +
                 `<span>${escapeHtml(subText)}</span>` +
               `</div>` +
             `</td>` +
@@ -566,7 +575,7 @@ export class QaTable extends HTMLElement {
         const meta = g.allInactive ? labels.inactiveCount(totalN) : String(totalN);
         return `<th rowspan="${headerRowSpan}" class="tbl-colgrp tbl-grp-start tbl-colgrp-collapsed${g.allInactive ? ' is-all-inactive' : ''}" data-tbl-colgrp="${escapeHtml(g.id)}" tabindex="0" role="button" aria-expanded="false" title="${escapeHtml(labels.expandSectionTitle(g.title))}">` +
           `<div class="tbl-colgrp-inner">` +
-            `<span class="tbl-chevron">▶</span>` +
+            chevron(false) +
             `<span>${escapeHtml(g.title)}</span>` +
             renderBadge({ label: meta, tone: 'neutral', size: 'xs', pill: true, theme }) +
           `</div>` +
@@ -589,7 +598,7 @@ export class QaTable extends HTMLElement {
 
       return `<th colspan="${g.visibleCols.length}" class="tbl-colgrp tbl-grp-start is-open" data-tbl-colgrp="${escapeHtml(g.id)}" tabindex="0" role="button" aria-expanded="true" title="${escapeHtml(labels.collapseSectionTitle(g.title))}">` +
         `<div class="tbl-colgrp-inner">` +
-          `<span class="tbl-chevron">▼</span>` +
+          chevron(true) +
           `<span>${escapeHtml(g.title)}</span>` +
           subBtn +
         `</div>` +
@@ -618,7 +627,7 @@ export class QaTable extends HTMLElement {
           }
 
           const toggleIcon = row.expandable
-            ? `<span class="toggle-icon">${isExp ? '▼' : '▶'}</span>`
+            ? chevron(isExp, 'toggle-icon')
             : '';
           const nameContent = row.nameHtml !== undefined
             ? row.nameHtml
@@ -776,7 +785,7 @@ export class QaTable extends HTMLElement {
       const hidden = descRow.classList.toggle('hidden');
       nameCell.rowSpan = hidden ? 1 : 2;
       const icon = nameCell.querySelector('.toggle-icon');
-      if (icon) icon.textContent = hidden ? '▶' : '▼';
+      icon?.classList.toggle('is-open', !hidden);
       if (this._config.rows[idx]) this._config.rows[idx].expanded = !hidden;
       if (rowId) {
         if (!hidden) this._expandedRows.add(rowId);

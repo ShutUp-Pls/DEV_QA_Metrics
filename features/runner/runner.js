@@ -13,6 +13,7 @@ import {
   getProjectRouteCommits,
   getProjectRouteGitBranch
 } from '../interactions.js';
+import { CFG } from '../common.js';
 import {
   createStyleManager,
   setupFactory,
@@ -120,28 +121,24 @@ export class QaRunner extends HTMLElement {
       <div class="rn-head" part="head">
         <div class="rn-title-wrap">
           <span data-ref="serverDot" class="rn-dot warn"></span>
-          <b>Ejecutar pytest_history_oev.sh</b>
-          <qa-badge data-ref="serverBadge" class="rn-server-badge" pill bordered size="sm" tone="neutral">Comprobando servidor...</qa-badge>
+          <span data-ref="serverBadge">Comprobando el servidor…</span>
+          <span class="rn-script">pytest_history_oev.sh</span>
         </div>
-        <div class="rn-quick" part="quick">
-          <label class="rn-inline-field">
-            <span>Ejecuciones</span>
-            <input type="number" data-ref="execs" min="1" max="50" value="7">
-          </label>
-          <label class="rn-chk-label">
-            <input type="checkbox" data-ref="autoRefresh" checked> Actualizar datos al terminar
-          </label>
-        </div>
+        <label class="rn-inline-field">
+          <span>Ejecuciones por commit</span>
+          <input type="number" data-ref="execs" min="1" max="50" value="7">
+        </label>
       </div>
 
       <div class="rn-steps" part="steps">
         <div class="rn-step">
-          <div class="rn-step-lbl">1 · ¿Qué historias ejecutar?</div>
+          <div class="rn-step-lbl">Historias que se ejecutan</div>
           <qa-checklist
             data-ref="storyChecklist"
+            fill
             part="story-checklist"
             activatable
-            search-placeholder="Buscar historia..."
+            search-placeholder="Buscar historia"
             empty-text="Sin historias detectadas."
             no-match-text="No hay historias que coincidan con la búsqueda."
             aria-label="Historias de usuario del lote"
@@ -149,22 +146,24 @@ export class QaRunner extends HTMLElement {
         </div>
 
         <div class="rn-step">
-          <div class="rn-step-lbl" data-ref="commitsLbl">2 · Commits de la historia</div>
+          <div class="rn-step-lbl" data-ref="commitsLbl">Commits de la historia</div>
           <qa-checklist
             data-ref="commitsChecklist"
+            fill
             part="commits-checklist"
-            search-placeholder="Buscar por hash, fecha o mensaje..."
+            search-placeholder="Buscar por hash, fecha o mensaje"
             empty-text="Sin commits detectados en el repositorio git."
             no-match-text="No hay commits que coincidan con la búsqueda."
           ></qa-checklist>
         </div>
 
         <div class="rn-step">
-          <div class="rn-step-lbl" data-ref="testsLbl">3 · Tests de la historia</div>
+          <div class="rn-step-lbl" data-ref="testsLbl">Tests de la historia</div>
           <qa-checklist
             data-ref="testsChecklist"
+            fill
             part="tests-checklist"
-            search-placeholder="Buscar por nombre o AC..."
+            search-placeholder="Buscar por nombre o AC"
             empty-text="Sin tests en la historia."
             no-match-text="No hay tests que coincidan con la búsqueda."
           ></qa-checklist>
@@ -176,14 +175,14 @@ export class QaRunner extends HTMLElement {
           <span class="rn-step-lbl">Cola de ejecución</span>
           <span data-ref="queueState" class="rn-queue-state"></span>
           <div class="rn-row rn-ml-auto">
-            <qa-button data-ref="btnResume" class="hidden" variant="primary" size="xs" title="Lanzar la siguiente corrida de la cola y seguir con el resto">▶ Reanudar cola</qa-button>
+            <qa-button data-ref="btnResume" class="hidden" variant="primary" size="xs" icon="ejecutar" title="Lanzar la siguiente corrida de la cola y seguir con el resto">Reanudar cola</qa-button>
             <qa-button data-ref="btnClearQueue" size="xs" title="Quitar todas las corridas pendientes">Vaciar cola</qa-button>
           </div>
         </div>
         <div class="rn-qstrip">
-          <qa-button data-ref="qPrev" class="rn-qarrow" size="xs" title="Desplazar la cola a la izquierda" aria-label="Desplazar la cola a la izquierda">‹</qa-button>
+          <qa-button data-ref="qPrev" class="rn-qarrow" size="xs" title="Desplazar la cola a la izquierda" icon="izquierda" aria-label="Desplazar la cola a la izquierda"></qa-button>
           <ol data-ref="queueList" class="rn-queue-list"></ol>
-          <qa-button data-ref="qNext" class="rn-qarrow" size="xs" title="Desplazar la cola a la derecha" aria-label="Desplazar la cola a la derecha">›</qa-button>
+          <qa-button data-ref="qNext" class="rn-qarrow" size="xs" title="Desplazar la cola a la derecha" icon="derecha" aria-label="Desplazar la cola a la derecha"></qa-button>
         </div>
       </div>
 
@@ -192,16 +191,16 @@ export class QaRunner extends HTMLElement {
           <span class="rn-prompt">$</span>
           <code data-ref="cmdPreview"></code>
           <div class="rn-row">
-            <qa-button data-ref="btnCopyCmd" size="xs" title="Copiar comandos del lote">📋 Copiar</qa-button>
-            <qa-button data-ref="btnRun" variant="primary" size="xs">▶ Ejecutar</qa-button>
-            <qa-button data-ref="btnStop" class="hidden" size="xs">⏹ Detener</qa-button>
-            <qa-button data-ref="btnClear" size="xs" title="Limpiar salida">🧹</qa-button>
+            <qa-button data-ref="btnCopyCmd" size="sm" variant="ghost" icon="copiar" title="Copiar los comandos del lote">Copiar</qa-button>
+            <qa-button data-ref="btnRun" variant="primary" size="sm" icon="ejecutar">Ejecutar</qa-button>
+            <qa-button data-ref="btnStop" class="hidden" size="sm" icon="detener">Detener</qa-button>
+            <qa-button data-ref="btnClear" size="sm" variant="ghost" title="Vaciar la salida de la consola">Limpiar</qa-button>
           </div>
         </div>
-        <pre data-ref="consoleOutput" class="rn-console">Listo. Marca las historias del lote y presiona Ejecutar.</pre>
+        <pre data-ref="consoleOutput" class="rn-console">Marca las historias del lote y pulsa Ejecutar.</pre>
         <div class="rn-term-foot">
           <span data-ref="statusTxt">En espera</span>
-          <qa-button data-ref="btnPin" class="hidden" size="xs" title="Volver al final y reactivar seguimiento automático">↓ Seguir últimos mensajes</qa-button>
+          <qa-button data-ref="btnPin" class="hidden" size="xs" icon="fin" title="Volver al final y seguir la salida">Seguir la salida</qa-button>
         </div>
       </div>
     `;
@@ -292,7 +291,6 @@ export class QaRunner extends HTMLElement {
     });
 
     this._execs = q('execs');
-    this._autoRefresh = q('autoRefresh');
 
     this._cmdPreview = q('cmdPreview');
     this._btnCopyCmd = q('btnCopyCmd');
@@ -518,7 +516,7 @@ export class QaRunner extends HTMLElement {
       if (this._cmdId === null) this._renderCommandPreview();
 
       if (data.scriptFound) {
-        this._setServerVisual(data.running ? 'run' : 'ok', data.running ? 'Ejecutando...' : 'Servidor listo');
+        this._setServerVisual(data.running ? 'run' : 'ok', data.running ? 'Ejecutando…' : 'Servidor listo');
         // Sin stream abierto: se sigue la siguiente corrida que la consola no ha mostrado
         // (la cola pudo lanzar, e incluso terminar, otras mientras tanto)
         if (!this._eventSource) {
@@ -611,7 +609,7 @@ export class QaRunner extends HTMLElement {
     try {
       const resp = await fetch('/api/runner/stop', { method: 'POST' });
       const data = await resp.json();
-      this._statusTxt.textContent = data.message || 'Deteniendo...';
+      this._statusTxt.textContent = data.message || 'Deteniendo…';
       showToast(data.message || 'Señal de detención enviada', 'warn');
     } catch (e) {
       showToast('No se pudo detener el proceso: ' + e.message, 'err');
@@ -657,9 +655,6 @@ export class QaRunner extends HTMLElement {
 
     const prefs = loadPrefs();
     this._execs.value = prefs.execs || this._config.ejecuciones || 7;
-    if (typeof prefs.autoRefresh === 'boolean') {
-      this._autoRefresh.checked = prefs.autoRefresh;
-    }
 
     this._configLoaded = true;
     this._renderCommandPreview();
@@ -669,8 +664,7 @@ export class QaRunner extends HTMLElement {
   _savePrefs() {
     try {
       localStorage.setItem(PREFS_KEY, JSON.stringify({
-        execs: this._execs.value || '',
-        autoRefresh: Boolean(this._autoRefresh.checked)
+        execs: this._execs.value || ''
       }));
     } catch (_) {}
   }
@@ -816,7 +810,7 @@ export class QaRunner extends HTMLElement {
   _storyHealthScore(key) {
     const health = this._ensureStory(key).health;
     if (health === undefined) {
-      return { value: null, label: '…', title: 'Calculando la salud de la historia...' };
+      return { value: null, label: '…', title: 'Calculando la salud de la historia…' };
     }
     return {
       value: health,
@@ -870,7 +864,7 @@ export class QaRunner extends HTMLElement {
   _renderTestPicker() {
     const active = getProjectRouteActiveStory();
     const st = active ? this._ensureStory(active.key) : null;
-    this._testsLbl.textContent = active ? `3 · Tests de ${active.label}` : '3 · Tests de la historia';
+    this._testsLbl.textContent = active ? `Tests de ${active.label}` : 'Tests de la historia';
     const items = (st?.tests || []).map(name => ({
       id: name,
       label: name,
@@ -880,7 +874,7 @@ export class QaRunner extends HTMLElement {
     this._testsChecklist?.setState({
       items,
       selected: st ? (st.allTests ? new Set(st.tests || []) : st.selTests) : [],
-      emptyText: st && !st.tests ? 'Cargando tests de la historia...' : 'Sin tests en la historia.',
+      emptyText: st && !st.tests ? 'Cargando tests de la historia…' : 'Sin tests en la historia.',
       disabled: this.disabled || !st
     });
     this._renderTestSummary();
@@ -901,7 +895,7 @@ export class QaRunner extends HTMLElement {
   _renderCommitPicker() {
     const active = getProjectRouteActiveStory();
     const st = active ? this._ensureStory(active.key) : null;
-    this._commitsLbl.textContent = active ? `2 · Commits de ${active.label}` : '2 · Commits de la historia';
+    this._commitsLbl.textContent = active ? `Commits de ${active.label}` : 'Commits de la historia';
     const items = [...this._resolveCommits()].reverse().map(c => {
       const titleParts = [c.hash];
       if (c.asunto) titleParts.push(c.asunto);
@@ -1123,8 +1117,8 @@ export class QaRunner extends HTMLElement {
     const queued = this._queue.length;
     this._queueBox.classList.toggle('hidden', !cells.length);
     this._queueState.textContent = this._queuePaused
-      ? '· En pausa: se detuvo la corrida anterior'
-      : (queued ? `· ${queued} pendiente${queued === 1 ? '' : 's'}` : '');
+      ? 'En pausa: se detuvo la corrida anterior'
+      : (queued ? `${queued} pendiente${queued === 1 ? '' : 's'}` : '');
     this._btnResume.classList.toggle('hidden', !this._queuePaused);
     this._btnResume.disabled = this.disabled;
     this._btnClearQueue.classList.toggle('hidden', !queued);
@@ -1156,7 +1150,7 @@ export class QaRunner extends HTMLElement {
         <div class="rn-qcell-top">
           <span class="rn-qcell-pos"></span>
           <span class="rn-qcell-pct"></span>
-          <qa-button class="rn-qcell-rm" size="xs" variant="ghost" title="Quitar de la cola">✕</qa-button>
+          <qa-button class="rn-qcell-rm" size="xs" variant="ghost" icon="cerrar" title="Quitar de la cola" aria-label="Quitar de la cola"></qa-button>
         </div>
         <div class="rn-qcell-label"></div>
         <div class="rn-qcell-detail"></div>
@@ -1222,7 +1216,7 @@ export class QaRunner extends HTMLElement {
 
   _runHeader(meta) {
     if (!meta?.label) return '';
-    return `▶ ${meta.label}${meta.detail ? ` · ${meta.detail}` : ''}\n`;
+    return `${meta.label}${meta.detail ? ` · ${meta.detail}` : ''}\n`;
   }
 
   /**
@@ -1253,8 +1247,8 @@ export class QaRunner extends HTMLElement {
     }
     if (this._consolePinned) this._scrollConsoleToBottom();
     this._statusTxt.textContent = meta?.label
-      ? `Ejecutando ${meta.label}...`
-      : 'Ejecutando pytest_history_oev.sh...';
+      ? `Ejecutando ${meta.label}…`
+      : 'Ejecutando pytest_history_oev.sh…';
     this._setPhase('running');
     this._emit('runner-start', { kind: 'run', command: run.command || '', meta });
   }
@@ -1281,7 +1275,8 @@ export class QaRunner extends HTMLElement {
     const hasRepo = Boolean(this._resolveRepo());
 
     // Sin nada en curso el lote arranca de inmediato; con algo en curso, espera en la cola
-    this._btnRun.textContent = running ? '➕ Añadir a la cola' : '▶ Ejecutar';
+    this._btnRun.textContent = running ? 'Añadir a la cola' : 'Ejecutar';
+    this._btnRun.icon = running ? 'mas' : 'ejecutar';
     this._btnRun.disabled = disabled || !this._serverAvailable || !hasRepo;
     this._btnRun.title = !hasRepo
       ? 'Conecta primero una ruta local del proyecto (con server.py)'
@@ -1356,16 +1351,17 @@ export class QaRunner extends HTMLElement {
       const ok = rc === 0;
       this._setPhase(ok ? 'done' : 'error', rc);
       if (ok) {
-        this._appendConsole('\n[✔ Ejecución finalizada con éxito (exit 0)]');
-        this._statusTxt.textContent = 'Finalizado correctamente (exit 0)';
-        showToast('✔ Script finalizado correctamente', 'ok');
+        this._appendConsole('\n[Ejecución terminada sin errores (código 0)]');
+        this._statusTxt.textContent = 'Terminada sin errores (código 0)';
+        showToast('Ejecución terminada sin errores', 'ok');
       } else {
-        this._appendConsole(`\n[✖ Ejecución terminada con código ${rc}]`);
-        this._statusTxt.textContent = `Finalizado con código ${rc}`;
-        showToast(`El script terminó con código ${rc}`, rc === 130 ? 'warn' : 'err');
+        this._appendConsole(`\n[Ejecución terminada con código ${rc}]`);
+        this._statusTxt.textContent = `Terminada con código ${rc}`;
+        showToast(`La ejecución terminó con código ${rc}`, rc === 130 ? 'warn' : 'err');
       }
 
-      const autoRefresh = Boolean(this._autoRefresh.checked);
+      // Se decide en el panel de administración («Actualizar los datos al terminar una corrida»)
+      const autoRefresh = CFG.ACTUALIZAR_AL_TERMINAR !== false;
       this._emit('runner-done', { exitCode: rc, ok, autoRefresh });
       if (ok && autoRefresh) {
         this._emit('runner-success', { exitCode: rc });
@@ -1425,23 +1421,19 @@ export class QaRunner extends HTMLElement {
     const t = this.theme;
     this._styles.setTheme(t);
     for (const btn of this._panelButtons) btn.theme = t;
-    const termTheme = t === 'default' ? 'default' : 'dark';
-    for (const btn of this._termButtons) btn.theme = termTheme;
+    for (const btn of this._termButtons) btn.theme = t;
     this._queueList?.querySelectorAll('qa-button').forEach(b => { b.theme = t; });
-    if (this._serverBadge) this._serverBadge.theme = t;
     if (this._storyChecklist) this._storyChecklist.theme = t;
     if (this._testsChecklist) this._testsChecklist.theme = t;
     if (this._commitsChecklist) this._commitsChecklist.theme = t;
   }
 
   _bindEvents() {
-    for (const el of [this._execs, this._autoRefresh]) {
-      el.addEventListener('change', () => {
-        this._renderCommandPreview();
-        this._savePrefs();
-      });
-      el.addEventListener('input', () => { this._renderCommandPreview(); });
-    }
+    this._execs.addEventListener('change', () => {
+      this._renderCommandPreview();
+      this._savePrefs();
+    });
+    this._execs.addEventListener('input', () => { this._renderCommandPreview(); });
 
     this._btnCopyCmd.addEventListener('click', () => this.copyCommand());
     this._btnRun.addEventListener('click', () => this.run());

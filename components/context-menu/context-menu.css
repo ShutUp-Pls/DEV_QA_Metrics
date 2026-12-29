@@ -3,7 +3,7 @@
 :host {
   display: none;
   --_ctx-z: 9500;
-  --_ctx-min-w: 195px;
+  --_ctx-min-w: 230px;
   --_ctx-bg: #fff;
   --_ctx-txt: #111;
   --_ctx-mut: #666;
@@ -22,7 +22,7 @@
 :host([hidden]), :host(.hidden) { display: none !important; }
 
 :host([theme]:not([theme="default"])) {
-  --_ctx-rad: 0.45rem;
+  --_ctx-rad: 8px;
 }
 :host([theme="light"]) {
   --_ctx-bg: var(--card, #fff);
@@ -31,12 +31,12 @@
   --_ctx-pri: var(--pri, #2563eb);
   --_ctx-bd: var(--n-300, #d1d5db);
   --_ctx-sep: var(--bd, #e5e7eb);
-  --_ctx-hover: #eff6ff;
-  --_ctx-hover-col: var(--pri-d, #1d4ed8);
-  --_ctx-danger: #991b1b;
-  --_ctx-danger-hover: #fee2e2;
-  --_ctx-danger-hover-col: #7f1d1d;
-  --_ctx-shadow: 0 10px 24px rgba(15, 23, 42, .14), 0 2px 6px rgba(15, 23, 42, .08);
+  --_ctx-hover: var(--n-200, #f3f4f6);
+  --_ctx-hover-col: var(--txt, #1f2937);
+  --_ctx-danger: var(--crit, #991b1b);
+  --_ctx-danger-hover: var(--crit-f, #fee2e2);
+  --_ctx-danger-hover-col: var(--crit, #7f1d1d);
+  --_ctx-shadow: var(--sombra, 0 10px 24px rgba(15, 23, 42, .14), 0 2px 6px rgba(15, 23, 42, .08));
 }
 :host([theme="dark"]) {
   --_ctx-bg: #252526;
@@ -60,43 +60,33 @@
   position: fixed;
   z-index: var(--ctx-z, var(--_ctx-z));
   min-width: var(--ctx-min-w, var(--_ctx-min-w));
+  max-width: calc(100vw - 16px);
   background: var(--ctx-bg, var(--_ctx-bg));
   color: var(--ctx-color, var(--_ctx-txt));
   border: 1px solid var(--ctx-border, var(--_ctx-bd));
   border-radius: var(--ctx-radius, var(--_ctx-rad));
   box-shadow: var(--ctx-shadow, var(--_ctx-shadow));
-  padding: 0.3rem;
+  padding: 5px;
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
-  font-size: 0.82rem;
+  font-size: 13px;
 }
 
 .ctx-head {
-  padding: 0.28rem 0.55rem 0.35rem;
-  font-size: 0.72rem;
-  font-weight: 700;
+  padding: 5px 9px 6px;
+  font-size: 12px;
   color: var(--ctx-muted, var(--_ctx-mut));
-  border-bottom: 1px solid var(--ctx-sep, var(--_ctx-sep));
-  margin-bottom: 0.1rem;
 }
-
-.ctx-sub {
-  margin-top: 0.15rem;
-  font-size: 0.67rem;
-  font-weight: 500;
-  font-style: italic;
-  color: var(--ctx-accent, var(--_ctx-pri));
-}
+.ctx-sub { margin-top: 2px; }
 
 .ctx-item {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 8px;
   width: 100%;
-  padding: 0.42rem 0.55rem;
+  padding: 6px 9px;
   border: 0;
-  border-radius: 0.3rem;
+  border-radius: 5px;
   background: transparent;
   color: var(--ctx-color, var(--_ctx-txt));
   font: inherit;
@@ -107,30 +97,30 @@
   background: var(--ctx-hover-bg, var(--_ctx-hover));
   color: var(--ctx-hover-color, var(--_ctx-hover-col));
 }
-.ctx-item.is-disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.ctx-item.is-disabled:hover {
-  background: transparent;
-  color: var(--ctx-color, var(--_ctx-txt));
-}
+.ctx-item.is-disabled { opacity: 0.5; cursor: default; }
+.ctx-item.is-disabled:hover { background: transparent; color: var(--ctx-color, var(--_ctx-txt)); }
 
-.ctx-check input {
-  margin: 0;
-  cursor: pointer;
-  accent-color: var(--ctx-accent, var(--_ctx-pri));
+.ctx-check input { margin: 0; cursor: pointer; accent-color: var(--ctx-accent, var(--_ctx-pri)); }
+.ctx-item.is-disabled input { cursor: default; }
+
+/* Una fila por acción; su detalle va a la derecha, sobre el mismo botón */
+.ctx-fila { position: relative; display: flex; }
+.ctx-fila:has(.ctx-detail) .ctx-action { --btn-pad: 6px 118px 6px 9px; }
+.ctx-detail {
+  position: absolute; right: 9px; top: 0; bottom: 0;
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--ctx-muted, var(--_ctx-mut));
+  pointer-events: none;
 }
-.ctx-item.is-disabled input {
-  cursor: not-allowed;
-}
+.ctx-detail .icono { color: var(--ctx-accent, var(--_ctx-pri)); }
 
 .ctx-action {
   --btn-justify: flex-start;
-  --btn-pad: 0.42rem 0.55rem;
-  --btn-font-size: 0.82rem;
+  --btn-height: 31px;
+  --btn-pad: 6px 9px;
+  --btn-font-size: 13px;
   --btn-font-weight: 400;
-  --btn-radius: 0.3rem;
+  --btn-radius: 5px;
   --btn-bg: transparent;
   --btn-color: var(--ctx-color, var(--_ctx-txt));
   --btn-border: transparent;
@@ -144,8 +134,4 @@
   --btn-hover-color: var(--ctx-danger-hover-color, var(--_ctx-danger-hover-col));
 }
 
-.ctx-sep {
-  height: 1px;
-  background: var(--ctx-sep, var(--_ctx-sep));
-  margin: 0.15rem 0;
-}
+.ctx-sep { height: 1px; background: var(--ctx-sep, var(--_ctx-sep)); margin: 5px 4px; }

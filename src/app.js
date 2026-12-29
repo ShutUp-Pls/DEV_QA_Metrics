@@ -12,7 +12,7 @@ import {
 } from './domain.js';
 import {
   render, showTab, initDetailTabs, resetDetalleUiState,
-  refrescarListaTests, seleccionarTest, drawGlobalCharts,
+  refrescarListaTests, seleccionarTest, drawGlobalCharts, redibujarGraficos,
   destroyAllCharts, openAddTestDialog, openCreateStoryDialog,
   sincronizarVistaDesdeMd, guardarMdActualizado, notificarMdGuardado,
   guardarDocCampoEnInforme, anadirCriterioEnInforme,
@@ -28,7 +28,10 @@ import {
   writePyContentToDisk, setTestSkipInPy
 } from './workspace.js';
 import {
-  $, createSegmentedSwitch, createSelector, createTabs, showToast
+  initShell, abrirVista, listarVistas, ponerEstadoVista, apartarLado
+} from './shell.js';
+import {
+  $, createSegmentedSwitch, createSelector, showToast
 } from '../components/index.js';
 import {
   CFG, setCFG, loadConfig,
@@ -42,6 +45,7 @@ import {
   createRunner,
   createReport,
   createAdmin,
+  createRepoMap,
   ensurePermission,
   locatePythonTest,
   verifyTestStepsInPython,
@@ -55,35 +59,33 @@ const TEXT_CSV_COLS = new Set([
 ]);
 const csvDynamicTyping = col => !TEXT_CSV_COLS.has(col);
 
-let topTabsCtrl = null;
 let projectRouteCtrl = null;
 let runnerCtrl = null;
 let refModeSwitch = null;
 let adminCtrl = null;
+let mapaCtrl = null;
 
-const RUNNER_TAB_INDICATOR = {
-  idle: ['idle', 'Consola sin ejecuciones'],
-  running: ['run', 'Ejecución en curso'],
-  done: ['ok', 'Última ejecución terminada'],
-  error: ['err', 'Última ejecución terminada con error']
+/** Fase de la consola → [tono del punto, frase completa, texto breve del selector de vistas]. */
+const RUNNER_INDICATOR = {
+  idle: ['idle', 'Consola sin ejecuciones', 'sin ejecuciones'],
+  running: ['run', 'Ejecución en curso', 'en curso'],
+  done: ['ok', 'Última ejecución terminada', 'terminada'],
+  error: ['err', 'Última ejecución terminada con error', 'con error']
 };
 
-/** Indicador de la pestaña de la consola: nada ejecutado, en curso o terminado. */
-function syncRunnerTabIndicator({ phase = 'idle', exitCode = null } = {}) {
-  const [tone, title] = RUNNER_TAB_INDICATOR[phase] || RUNNER_TAB_INDICATOR.idle;
+/** Estado de la consola en el selector de vistas: nada ejecutado, en curso o terminado. */
+function syncRunnerIndicator({ phase = 'idle', exitCode = null } = {}) {
+  const [tone, title, breve] = RUNNER_INDICATOR[phase] || RUNNER_INDICATOR.idle;
   const detail = (phase === 'error' && exitCode != null) ? ` (código ${exitCode})` : '';
-  topTabsCtrl?.setTabIndicator('consola', tone, title + detail);
+  ponerEstadoVista('consola', tone, title + detail, { breve });
 }
 
-/** Muestra la fila de selección de tests, salud y referencia (dentro de la pestaña Proyecto, historias y tests). */
+/** Muestra la lista de tests, la salud y la referencia (en el panel lateral de la vista del proyecto). */
 function setTopTestsTabEnabled(enabled) {
   $('panelTestControls')?.classList.toggle('hidden', !enabled);
   // Sin historia activa aún se puede descargar el informe del proyecto si hay otras historias
   const hayInforme = enabled || paresValidos(state.pairs.map).length > 0;
-  for (const id of ['btnPdf', 'btnMd', 'btnXlsx']) {
-    const btn = $(id);
-    if (btn) btn.disabled = !hayInforme;
-  }
+  $('btnDescargar').disabled = !hayInforme;
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -122,7 +124,7 @@ async function verificarEtiquetasDelInforme() {
     refrescarListaTests(true, true);
     drawGlobalCharts();
     renderCodeReportPanel({ skipMdEditor: true, preserveMdScroll: true, preserveMdFocusRange: true });
-    showToast(`🏷 Etiquetas añadidas en ${n} ${n === 1 ? 'test' : 'tests'} tras verificar`, 'ok');
+    showToast(`Etiquetas añadidas en ${n} ${n === 1 ? 'test' : 'tests'} tras verificar`, 'ok');
     return n;
   } catch (e) {
     showToast('No se pudieron verificar las etiquetas: ' + e.message, 'warn');
@@ -143,10 +145,6 @@ async function actualizarDatosSinReiniciar() {
   projectRouteCtrl?.setRefreshing(true);
 
   const prevPairKey = state.pairs.activeKey;
-  const prevTab = state.ui.tab;
-  const prevSpecialIdx = prevTab === 'detalle' && state.ui.testIdx < 0 ? state.ui.testIdx : null;
-  const prevTestName = prevSpecialIdx !== null ? null : (state.report.data?.tests?.[state.ui.testIdx]?.name || null);
-  const prevScroll = getWorkspaceScroll();
 
   try {
     if (dirHandle && projectRouteCtrl) {
@@ -178,6 +176,10 @@ async function actualizarDatosSinReiniciar() {
     }
 
     const newReport = await analizarParCsv(pair);
+    // La selección se toma ahora y no al empezar: durante la lectura se puede haber elegido otro test
+    const prevSpecialIdx = state.ui.tab === 'detalle' && state.ui.testIdx < 0 ? state.ui.testIdx : null;
+    const prevTestName = prevSpecialIdx !== null ? null : (state.report.data?.tests?.[state.ui.testIdx]?.name || null);
+    const prevScroll = getWorkspaceScroll();
     state.report.data = newReport;
     syncRegistryFromState(state.report.data, { usMarker: inferUsMarker() });
     $('err').textContent = '';
@@ -199,16 +201,15 @@ async function actualizarDatosSinReiniciar() {
     destroyAllCharts();
     render();
 
-    state.ui.tab = prevTab;
     await refrescarListaTests(true, true);
-    if (prevTab === 'detalle') {
+    if (state.ui.tab === 'detalle') {
       drawGlobalCharts();
       requestAnimationFrame(() => restoreWorkspaceScroll(prevScroll));
     }
 
     await verificarEtiquetasDelInforme();
     syncRunner(false);
-    showToast('✔ Datos actualizados sin reiniciar la vista', 'ok');
+    showToast('Datos actualizados', 'ok');
   } catch (e) {
     $('err').textContent = 'Error al actualizar datos: ' + e.message;
     showToast('Error al actualizar: ' + e.message, 'err');
@@ -270,7 +271,7 @@ async function analizarParCsv(pair) {
       const w = await pair.csvHandle.createWritable();
       await w.write(csvText);
       await w.close();
-      showToast(`🛡 Plantilla mínima restaurada en ${pair.csvName} (${check.reason})`, 'warn');
+      showToast(`Plantilla mínima restaurada en ${pair.csvName} (${check.reason})`, 'warn');
     }
   }
 
@@ -445,7 +446,7 @@ async function crearNuevaHistoria(spec) {
       await cargarParActivo(res.story.key, { preserveView: false, forceReloadMd: true });
     }
     showToast(
-      `✔ Historia "${spec.usCode}: ${spec.cleanName}" creada (${spec.csvRelPath}, ${spec.mdRelPath} y ${spec.pyRelPath})`,
+      `Historia «${spec.usCode}: ${spec.cleanName}» creada (${spec.csvRelPath}, ${spec.mdRelPath} y ${spec.pyRelPath})`,
       'ok'
     );
   } catch (e) {
@@ -501,7 +502,7 @@ async function eliminarHistoriaSeleccionada({ key, story, toDelete = [], shared 
         'warn'
       );
     } else {
-      showToast(`🗑️ Historia "${story.label}" eliminada (${res.deleted.join(', ')})`, 'ok');
+      showToast(`Historia «${story.label}» eliminada (${res.deleted.join(', ')})`, 'ok');
     }
   } catch (e) {
     $('err').textContent = 'Error al eliminar historia: ' + e.message;
@@ -565,7 +566,7 @@ async function anadirNuevoTest(spec) {
     syncRunner(false);
 
     showToast(
-      `✔ Test "${registered.testName}" añadido (${registered.labelId} en .md y ${pyRes.path || registered.rutaImpl})`,
+      `Test «${registered.testName}» añadido (${registered.labelId} en .md y ${pyRes.path || registered.rutaImpl})`,
       'ok'
     );
   } catch (e) {
@@ -700,7 +701,7 @@ async function guardarEtiquetaSistema({ id = '', estado = '' } = {}) {
     } else if (!res.found) {
       showToast('No se encontró la función del test en el .py: la etiqueta quedó solo en el .md.', 'warn');
     } else if (res.changed) {
-      showToast(wantSkip ? '⏭ Marca @pytest.mark.skip añadida al código del test.' : 'Marca skip retirada del código del test.', 'ok');
+      showToast(wantSkip ? 'Marca @pytest.mark.skip añadida al código del test.' : 'Marca skip retirada del código del test.', 'ok');
     }
   }
   syncRunner();
@@ -803,8 +804,8 @@ async function eliminarTestSeleccionado() {
 
     showToast(
       detalles.length
-        ? `🗑️ Test "${t.name}" eliminado de: ${detalles.join(', ')}`
-        : `🗑️ Test "${t.name}" eliminado`,
+        ? `Test «${t.name}» eliminado de: ${detalles.join(', ')}`
+        : `Test «${t.name}» eliminado`,
       'ok'
     );
   } catch (e) {
@@ -918,11 +919,11 @@ async function eliminarCriterioSeleccionado(fieldId) {
         pyRemovedCount > 0 ? `.py (${pyRemovedCount})` : null
       ].filter(Boolean);
       showToast(
-        `🗑️ Criterio AC${acNum} y ${listedNames.length} ${listedNames.length === 1 ? 'test eliminado' : 'tests eliminados'} (${detalles.join(', ')})`,
+        `Criterio AC${acNum} y ${listedNames.length} ${listedNames.length === 1 ? 'test eliminado' : 'tests eliminados'} (${detalles.join(', ')})`,
         'ok'
       );
     } else {
-      showToast(`🗑️ Criterio AC${acNum} eliminado`, 'ok');
+      showToast(`Criterio AC${acNum} eliminado`, 'ok');
     }
   } catch (e) {
     $('err').textContent = 'Error al eliminar criterio: ' + e.message;
@@ -1031,11 +1032,11 @@ async function eliminarSubcampoAcSeleccionado(fieldId) {
         pyRemovedCount > 0 ? `.py (${pyRemovedCount})` : null
       ].filter(Boolean);
       showToast(
-        `🗑️ Campo [${token}] de AC${acNum} y caso asociado eliminados (${detalles.join(', ')})`,
+        `Campo [${token}] de AC${acNum} y caso asociado eliminados (${detalles.join(', ')})`,
         'ok'
       );
     } else {
-      showToast(`🗑️ Campo [${token}] eliminado de AC${acNum}`, 'ok');
+      showToast(`Campo [${token}] eliminado de AC${acNum}`, 'ok');
     }
   } catch (e) {
     $('err').textContent = 'Error al eliminar campo: ' + e.message;
@@ -1054,19 +1055,19 @@ function buildEditorDeletionToast(confirmed, deletedTests, { csvRemoved = 0, pyR
     const it = confirmed[0];
     if (it.kind === 'ac') {
       return deletedTests.length
-        ? `🗑️ Criterio AC${it.acNum} y ${deletedTests.length} ${deletedTests.length === 1 ? 'test eliminado' : 'tests eliminados'} (${detalles.join(', ')})`
-        : `🗑️ Criterio AC${it.acNum} eliminado`;
+        ? `Criterio AC${it.acNum} y ${deletedTests.length} ${deletedTests.length === 1 ? 'test eliminado' : 'tests eliminados'} (${detalles.join(', ')})`
+        : `Criterio AC${it.acNum} eliminado`;
     }
     if (it.kind === 'ac-item') {
       return deletedTests.length
-        ? `🗑️ Campo [${it.token}] de AC${it.acNum} y caso asociado eliminados (${detalles.join(', ')})`
-        : `🗑️ Campo [${it.token}] eliminado de AC${it.acNum}`;
+        ? `Campo [${it.token}] de AC${it.acNum} y caso asociado eliminados (${detalles.join(', ')})`
+        : `Campo [${it.token}] eliminado de AC${it.acNum}`;
     }
     if (it.kind === 'test') {
-      return `🗑️ Test "${it.testName}" eliminado de: ${detalles.join(', ')}`;
+      return `Test «${it.testName}» eliminado de: ${detalles.join(', ')}`;
     }
   }
-  return `🗑️ ${confirmed.length} elementos eliminados (${detalles.join(', ')})`;
+  return `${confirmed.length} elementos eliminados (${detalles.join(', ')})`;
 }
 
 /**
@@ -1365,9 +1366,9 @@ async function manejarEliminacionesDesdeEditorPy({ content, savedContent, path, 
       `.py (${path})`
     ].filter(Boolean);
     const nombreResumen = deletedTests.length === 1
-      ? `Test "${deletedTests[0].name}" eliminado`
+      ? `Test «${deletedTests[0].name}» eliminado`
       : `${deletedTests.length} tests eliminados`;
-    showToast(`🗑️ ${nombreResumen} de: ${detalles.join(', ')}`, 'ok');
+    showToast(`${nombreResumen} de: ${detalles.join(', ')}`, 'ok');
     return { handled: true };
   } catch (e) {
     $('err').textContent = 'Error al eliminar test: ' + e.message;
@@ -1382,16 +1383,23 @@ async function manejarEliminacionesDesdeEditorPy({ content, savedContent, path, 
 
 // En src/app.js — bindEvents() e initApp() completos
 function bindEvents() {
-  // Contenedores de pestañas (<qa-tabs>)
-  topTabsCtrl = createTabs('topTabs', {
-    theme: 'light',
-    stableSize: true
-  });
-  topTabsCtrl.addEventListener('tab-change', ({ detail }) => {
-    if (detail.value === 'admin') adminCtrl?.refresh();
-    if (detail.value === 'consola') runnerCtrl?.setOpen(true, { silent: true });
+  // Barra, selector de vistas y tema
+  initShell({
+    onVista: vista => {
+      if (vista === 'admin') adminCtrl?.refresh();
+      if (vista === 'consola') runnerCtrl?.setOpen(true, { silent: true });
+      if (vista === 'mapa') mapaCtrl?.abrir();
+      else mapaCtrl?.apartar();
+    },
+    onTema: () => redibujarGraficos()
   });
   initDetailTabs();
+
+  // Feature: mapa del repositorio (<qa-repo-map>); su barra ofrece el mismo selector de vistas
+  mapaCtrl = createRepoMap('repoMap', {
+    getVistas: () => listarVistas(),
+    onVista: id => abrirVista(id)
+  });
 
   // Feature: panel de administración (<qa-admin>)
   adminCtrl = createAdmin('adminPanel', {
@@ -1430,14 +1438,14 @@ function bindEvents() {
     }
   });
 
-  // Feature: consola de ejecución (<qa-runner>), pestaña propia ligada a la historia activa
+  // Feature: consola de ejecución (<qa-runner>), vista propia ligada a la historia activa
   runnerCtrl = createRunner('runnerConsole', {
     theme: 'light',
     describeStory: key => describirHistoriaParaRunner(key),
     onRunSuccess: () => actualizarDatosSinReiniciar(),
-    onPhase: detail => syncRunnerTabIndicator(detail)
+    onPhase: detail => syncRunnerIndicator(detail)
   });
-  syncRunnerTabIndicator(runnerCtrl?.getPhase());
+  syncRunnerIndicator(runnerCtrl?.getPhase());
 
   // Feature: espacio de trabajo del test (<qa-workspace>: ficha + editor .md + editor .py)
   initWorkspace({
@@ -1492,7 +1500,7 @@ function bindEvents() {
   // Feature: alcance, formato y descarga de informes (<qa-report>)
   createReport('reportExport', {
     theme: 'light',
-    triggers: { pdf: 'btnPdf', md: 'btnMd', xlsx: 'btnXlsx' },
+    trigger: 'btnDescargar',
     getContext: () => reportContext(),
     getProject: () => contextoProyecto(),
     getTestDoc: t => mdInfoDe(t)?.data || null,
@@ -1512,6 +1520,7 @@ function bindEvents() {
   createSelector('testSelector', {
     onChange: async ({ value }) => {
       flushWorkspaceMdSync();
+      apartarLado();
       await seleccionarTest(value);
     },
     onAdd: () => {

@@ -3,6 +3,7 @@
 
 import {
   escapeHtml,
+  iconSvg,
   createStyleManager,
   setupFactory,
   getThemeAttr,
@@ -38,6 +39,8 @@ const normalizeActions = (list = []) => (Array.isArray(list) ? list : [])
           variant: a.variant || 'ghost',
           disabled: Boolean(a.disabled),
           title: String(a.title ?? ''),
+          detail: String(a.detail ?? ''),
+          current: Boolean(a.current),
           className: String(a.className ?? ''),
           keepOpen: Boolean(a.keepOpen)
         }
@@ -342,7 +345,7 @@ export class QaContextMenu extends HTMLElement {
     const actionsHtml = actions.map(a => (
       a.separator
         ? '<div class="ctx-sep" role="separator"></div>'
-        : renderButton({
+        : `<div class="ctx-fila${a.current ? ' is-current' : ''}">${renderButton({
             label: a.label,
             variant: a.variant || 'ghost',
             size: 'xs',
@@ -352,7 +355,9 @@ export class QaContextMenu extends HTMLElement {
             title: a.title,
             className: ['ctx-action', a.className].filter(Boolean).join(' '),
             dataset: { ctxAction: a.id }
-          })
+          })}${a.detail || a.current
+            ? `<span class="ctx-detail">${escapeHtml(a.detail)}${a.current ? iconSvg('hecho', 14) : ''}</span>`
+            : ''}</div>`
     )).join('');
 
     const sepHtml = togglesHtml && actionsHtml ? '<div class="ctx-sep" role="separator"></div>' : '';

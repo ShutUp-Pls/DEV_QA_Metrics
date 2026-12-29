@@ -29,7 +29,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 CONFIG_LOCAL_PATH = os.path.join(APP_DIR, "config.local.json")
 # Lo propio de cada equipo: va en config.local.json, que git ignora. El resto, en config.json, es de todos.
-CONFIG_LOCAL_KEYS = ("RUTAS_DEFECTO", "REPORT_PREFS")
+CONFIG_LOCAL_KEYS = ("RUTAS_DEFECTO", "REPORT_PREFS", "ACTUALIZAR_AL_TERMINAR")
 _config_lock = threading.Lock()
 
 
@@ -769,13 +769,16 @@ def make_handler(runner: RunnerManager):
                     with os.scandir(resolved) as it:
                         for entry in sorted(it, key=lambda e: e.name.lower()):
                             try:
+                                item = {"name": entry.name, "path": entry.path}
                                 if entry.is_dir():
-                                    kind = "directory"
+                                    item.update(kind="directory", link=entry.is_symlink())
                                 elif entry.is_file():
-                                    kind = "file"
+                                    # El mapa del repositorio compara tamaño y fecha para releer solo lo que cambió
+                                    st = entry.stat()
+                                    item.update(kind="file", size=st.st_size, mtime=int(st.st_mtime * 1000))
                                 else:
                                     continue
-                                entries.append({"name": entry.name, "kind": kind, "path": entry.path})
+                                entries.append(item)
                             except OSError:
                                 continue
                 except PermissionError:
@@ -815,6 +818,28 @@ def make_handler(runner: RunnerManager):
                     "name": os.path.basename(resolved),
                     "content": content,
                 })
+
+            # Los bytes tal cual: el mapa del repositorio enseña también imágenes
+            if parsed.path == "/api/fs/raw":
+                raw = (qs.get("path") or [""])[0]
+                resolved = os.path.abspath(os.path.expanduser(_strip_outer_quotes(raw)))
+                if not os.path.isfile(resolved):
+                    return self._send_json({"ok": False, "error": "Archivo no encontrado"}, HTTPStatus.NOT_FOUND)
+                try:
+                    with open(resolved, "rb") as f:
+                        body = f.read()
+                except OSError as e:
+                    return self._send_json({"ok": False, "error": str(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+                # Un .svg solo se pinta en un <img> si declara su tipo; el resto se abre como descarga
+                es_svg = resolved.lower().endswith(".svg")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/svg+xml" if es_svg else "application/octet-stream")
+                self.send_header("Content-Disposition", "attachment")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
 
             if parsed.path == "/api/runner/stream":
                 idx = int(qs.get("from", ["0"])[0])

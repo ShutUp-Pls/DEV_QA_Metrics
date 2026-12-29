@@ -9,15 +9,15 @@
   --_bdg-bd: #999;
   --_bdg-bw: 1px;
   --_bdg-rad: 3px;
-  --_bdg-pad: 0.18rem 0.55rem;
-  --_bdg-fs: 0.73rem;
-  --_bdg-fw: 700;
+  --_bdg-pad: 2px 8px;
+  --_bdg-fs: 12px;
+  --_bdg-fw: 500;
 }
 :host([hidden]), :host(.hidden) { display: none !important; }
 
 :host([theme]:not([theme="default"])) {
   --_bdg-bw: 0;
-  --_bdg-rad: 0.25rem;
+  --_bdg-rad: 5px;
 }
 :host([theme]:not([theme="default"])[bordered]) {
   --_bdg-bw: 1px;
@@ -25,28 +25,28 @@
 
 :host([theme="light"]) {
   --_bdg-bg: var(--n-200, #e5e7eb);
-  --_bdg-col: #374151;
+  --_bdg-col: var(--sec, #374151);
   --_bdg-bd: var(--n-300, #d1d5db);
 }
 :host([theme="light"][tone="info"]) {
-  --_bdg-bg: #eff6ff;
+  --_bdg-bg: var(--pri-f, #eff6ff);
   --_bdg-col: var(--pri-d, #1d4ed8);
-  --_bdg-bd: #bfdbfe;
+  --_bdg-bd: var(--pri-b, #bfdbfe);
 }
 :host([theme="light"][tone="ok"]) {
-  --_bdg-bg: #dcfce7;
-  --_bdg-col: #166534;
-  --_bdg-bd: #86efac;
+  --_bdg-bg: var(--ok-f, #dcfce7);
+  --_bdg-col: var(--ok, #166534);
+  --_bdg-bd: var(--ok-b, #86efac);
 }
 :host([theme="light"][tone="warn"]) {
-  --_bdg-bg: #fef3c7;
-  --_bdg-col: #92400e;
-  --_bdg-bd: #fcd34d;
+  --_bdg-bg: var(--risk-f, #fef3c7);
+  --_bdg-col: var(--risk, #92400e);
+  --_bdg-bd: var(--risk-b, #fcd34d);
 }
 :host([theme="light"][tone="danger"]) {
-  --_bdg-bg: #fee2e2;
-  --_bdg-col: #991b1b;
-  --_bdg-bd: #fca5a5;
+  --_bdg-bg: var(--crit-f, #fee2e2);
+  --_bdg-col: var(--crit, #991b1b);
+  --_bdg-bd: var(--crit-b, #fca5a5);
 }
 
 :host([theme="dark"]) {
@@ -76,12 +76,16 @@
 }
 
 :host([bg]) {
-  --_bdg-col: #111827;
+  /* `--badge-mix` suaviza el color propio sobre el fondo */
+  --_bdg-fill: color-mix(in srgb, var(--_bdg-custom-bg) var(--badge-mix, 100%), var(--card, #fff));
+  --_bdg-col: var(--txt, #111827);
   --_bdg-bd: transparent;
 }
 
 * { box-sizing: border-box; }
 
+[hidden] { display: none !important; }
+.qa-badge-ic { display: inline-flex; }
 .qa-badge {
   display: inline-flex;
   align-items: center;
@@ -90,7 +94,7 @@
   padding: var(--badge-pad, var(--_bdg-pad));
   border: var(--badge-border-width, var(--_bdg-bw)) solid var(--badge-border, var(--_bdg-bd));
   border-radius: var(--badge-radius, var(--_bdg-rad));
-  background: var(--badge-bg, var(--_bdg-custom-bg, var(--_bdg-bg)));
+  background: var(--badge-bg, var(--_bdg-fill, var(--_bdg-bg)));
   color: var(--badge-color, var(--_bdg-custom-col, var(--_bdg-col)));
   font-family: inherit;
   font-size: var(--badge-font-size, var(--_bdg-fs));
@@ -100,12 +104,12 @@
 }
 
 :host([size="sm"]) .qa-badge {
-  padding: var(--badge-pad, 0.12rem 0.45rem);
-  font-size: var(--badge-font-size, 0.7rem);
+  padding: var(--badge-pad, 1px 7px);
+  font-size: var(--badge-font-size, 11.5px);
 }
 :host([size="xs"]) .qa-badge {
-  padding: var(--badge-pad, 0.08rem 0.4rem);
-  font-size: var(--badge-font-size, 0.66rem);
+  padding: var(--badge-pad, 1px 6px);
+  font-size: var(--badge-font-size, 11px);
 }
 :host([pill]) .qa-badge {
   border-radius: var(--badge-radius, 999px);

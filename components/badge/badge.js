@@ -2,6 +2,7 @@
 
 import {
   escapeHtml,
+  iconSvg,
   createStyleManager,
   getThemeAttr,
   setThemeAttr,
@@ -14,7 +15,7 @@ const VALID_TONES = new Set(['neutral', 'info', 'ok', 'warn', 'danger']);
 
 export class QaBadge extends HTMLElement {
   static get observedAttributes() {
-    return ['tone', 'size', 'theme', 'pill', 'bordered', 'bg', 'color'];
+    return ['tone', 'size', 'theme', 'pill', 'bordered', 'bg', 'color', 'icon'];
   }
 
   constructor() {
@@ -25,9 +26,10 @@ export class QaBadge extends HTMLElement {
     const badge = document.createElement('span');
     badge.className = 'qa-badge';
     badge.setAttribute('part', 'badge');
-    badge.innerHTML = '<slot></slot>';
+    badge.innerHTML = '<span class="qa-badge-ic" hidden></span><slot></slot>';
     root.append(badge);
     this._badge = badge;
+    this._ic = badge.querySelector('.qa-badge-ic');
   }
 
   connectedCallback() {
@@ -38,6 +40,11 @@ export class QaBadge extends HTMLElement {
   attributeChangedCallback(name, oldVal, newVal) {
     if (oldVal === newVal) return;
     if (name === 'theme') return void this._styles.setTheme(newVal);
+    if (name === 'icon') {
+      this._ic.innerHTML = iconSvg(newVal, 12);
+      this._ic.hidden = !this._ic.firstChild;
+      return;
+    }
     if (name === 'bg' || name === 'color') this._syncCustomColors();
   }
 
@@ -103,6 +110,7 @@ export function renderBadge({
   bordered = false,
   bg = '',
   color = '',
+  icon = '',
   id = '',
   title = '',
   className = '',
@@ -120,6 +128,7 @@ export function renderBadge({
   if (bordered) attrs.push('bordered');
   if (bg) attrs.push(`bg="${escapeHtml(bg)}"`);
   if (color) attrs.push(`color="${escapeHtml(color)}"`);
+  if (icon) attrs.push(`icon="${escapeHtml(icon)}"`);
   if (title) attrs.push(`title="${escapeHtml(title)}"`);
 
   for (const [k, v] of Object.entries(dataset || {})) {

@@ -87,9 +87,10 @@ export class QaModal extends HTMLElement {
             part="close"
             variant="ghost"
             size="xs"
+            icon="cerrar"
             title="Cerrar (Esc)"
             aria-label="Cerrar"
-          >✕</qa-button>
+          ></qa-button>
         </div>
 
         <div class="mo-body" data-ref="body" part="body">

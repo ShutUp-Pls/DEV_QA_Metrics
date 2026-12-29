@@ -1250,32 +1250,13 @@ export class QaProjectRoute extends HTMLElement {
     wrap.innerHTML = `
       <section class="pr-panel" part="panel">
         <div class="pr-box" data-ref="box" part="box">
-          <div class="pr-bar-row" part="bar-row">
-            <div class="pr-git-meta hidden" data-ref="gitMeta" part="git-meta">
-              <span class="pr-git-seg" data-ref="gitCountSeg">
-                <b data-ref="gitCount">0</b>
-                <span class="pr-git-lbl" data-ref="gitCountLbl">commits</span>
-              </span>
-              <span class="pr-git-seg" data-ref="gitCommitSeg">
-                <code class="pr-git-hash" data-ref="gitLastHash">—</code>
-                <qa-button
-                  class="pr-copy-btn"
-                  data-ref="btnCopyCommit"
-                  variant="ghost"
-                  size="xs"
-                  disabled
-                  title="Copiar hash completo del último commit"
-                  aria-label="Copiar último commit"
-                >📋</qa-button>
-              </span>
-            </div>
+          <div class="pr-sec" part="bar-row">
             <div class="pr-path-bar" data-ref="pathBar" part="path-bar">
               <input
                 type="text"
                 class="pr-path-input"
                 data-ref="input"
                 part="input"
-                placeholder="Ingresa, pega o selecciona la ruta de la carpeta del proyecto..."
                 aria-label="Ruta del proyecto"
                 autocomplete="off"
                 spellcheck="false"
@@ -1283,39 +1264,55 @@ export class QaProjectRoute extends HTMLElement {
               <qa-button
                 class="pr-select-btn"
                 data-ref="btnSelect"
+                variant="ghost"
                 size="sm"
-                title="Seleccionar carpeta del proyecto"
-              >📂 Seleccionar</qa-button>
+                icon="carpeta"
+                title="Seleccionar la carpeta del proyecto"
+                aria-label="Seleccionar la carpeta del proyecto"
+              ></qa-button>
             </div>
-            <qa-button
-              data-ref="btnToggleLock"
-              variant="primary"
-              size="sm"
-              disabled
-              title="Establecer ruta por defecto y bloquear edición"
-            >🔒 Establecer Ruta</qa-button>
+            <div class="pr-meta-row">
+              <span class="pr-git hidden" data-ref="gitMeta" part="git-meta">
+                <span data-ref="gitCountSeg"><b data-ref="gitCount">0</b> <span data-ref="gitCountLbl">commits</span></span>
+                <span class="pr-git-commit" data-ref="gitCommitSeg">
+                  <code data-ref="gitLastHash">—</code>
+                  <qa-button
+                    data-ref="btnCopyCommit"
+                    variant="ghost"
+                    size="xs"
+                    icon="copiar"
+                    disabled
+                    title="Copiar el hash completo del último commit"
+                    aria-label="Copiar el último commit"
+                  ></qa-button>
+                </span>
+              </span>
+              <qa-button
+                class="pr-lock-btn"
+                data-ref="btnToggleLock"
+                variant="primary"
+                size="xs"
+                disabled
+                title="Guardar esta ruta como la del proyecto y bloquear su edición"
+              >Establecer ruta</qa-button>
+            </div>
           </div>
 
-          <div class="pr-story-bar hidden" data-ref="storyBar" part="story-bar">
-            <div class="pr-story-col">
-              <span class="pr-story-lbl">Historia</span>
-              <qa-selector
-                class="pr-story-selector"
-                data-ref="storySelector"
-                size="xs"
-                full-width
-                allow-add
-                empty-label="— Sin historias detectadas —"
-                add-label="➕ Nueva historia de usuario..."
-                delete-label="🗑️"
-                prev-title="Historia anterior"
-                next-title="Historia siguiente"
-                delete-title="Eliminar la historia de usuario seleccionada (.md, .csv y .py)"
-                aria-label="Seleccionar historia de usuario"
-              ></qa-selector>
-            </div>
-
-            <div class="pr-files-col">
+          <div class="pr-sec hidden" data-ref="storyBar" part="story-bar">
+            <qa-selector
+              class="pr-story-selector"
+              data-ref="storySelector"
+              size="sm"
+              full-width
+              allow-add
+              empty-label="Sin historias detectadas"
+              add-label="Nueva historia de usuario"
+              prev-title="Historia anterior"
+              next-title="Historia siguiente"
+              delete-title="Eliminar la historia de usuario seleccionada (.md, .csv y .py)"
+              aria-label="Historia de usuario"
+            ></qa-selector>
+            <div class="pr-files">
               <div class="pr-file-row">
                 <span class="pr-ext-tag">.csv</span>
                 <qa-selector
@@ -1324,12 +1321,11 @@ export class QaProjectRoute extends HTMLElement {
                   variant="plain"
                   size="xs"
                   full-width
-                  empty-label="— Sin archivo .csv —"
-                  aria-label="Seleccionar archivo .csv"
+                  empty-label="Sin archivo .csv"
+                  aria-label="Archivo .csv de la historia"
                 ></qa-selector>
-                <qa-badge class="pr-file-ind" data-ref="csvInd" tone="danger" pill bordered size="xs">✕ Sin archivo</qa-badge>
+                <span class="pr-file-ind" data-ref="csvInd">Sin archivo</span>
               </div>
-
               <div class="pr-file-row">
                 <span class="pr-ext-tag">.md</span>
                 <qa-selector
@@ -1338,12 +1334,11 @@ export class QaProjectRoute extends HTMLElement {
                   variant="plain"
                   size="xs"
                   full-width
-                  empty-label="— Sin archivo .md —"
-                  aria-label="Seleccionar archivo .md"
+                  empty-label="Sin archivo .md"
+                  aria-label="Archivo .md de la historia"
                 ></qa-selector>
-                <qa-badge class="pr-file-ind" data-ref="mdInd" tone="danger" pill bordered size="xs">✕ Sin archivo</qa-badge>
+                <span class="pr-file-ind" data-ref="mdInd">Sin archivo</span>
               </div>
-
               <div class="pr-file-row">
                 <span class="pr-ext-tag">.py</span>
                 <qa-selector
@@ -1352,10 +1347,10 @@ export class QaProjectRoute extends HTMLElement {
                   variant="plain"
                   size="xs"
                   full-width
-                  empty-label="— Sin archivo .py —"
-                  aria-label="Seleccionar archivo .py"
+                  empty-label="Sin archivo .py"
+                  aria-label="Archivo .py de la historia"
                 ></qa-selector>
-                <qa-badge class="pr-file-ind" data-ref="pyInd" tone="danger" pill bordered size="xs">✕ Sin archivo</qa-badge>
+                <span class="pr-file-ind" data-ref="pyInd">Sin archivo</span>
               </div>
             </div>
           </div>
@@ -1490,7 +1485,7 @@ export class QaProjectRoute extends HTMLElement {
   }
 
   /**
-   * Vincula el botón «Actualizar datos» (id o elemento), que vive fuera de la feature para estar
+   * Vincula el botón «Actualizar» (id o elemento), que vive fuera de la feature para estar
    * a mano desde cualquier pestaña. La feature lo habilita con el proyecto conectado y pone su texto.
    */
   setRefreshTrigger(target) {
@@ -1976,7 +1971,7 @@ export class QaProjectRoute extends HTMLElement {
     this._emit('project-config-change', { config: res.config, route: routeToSave, mode: res.mode });
     this._emit('project-lock-change', { locked: true, path: routeToSave });
 
-    showToast('🔒 Ruta establecida y guardada en este equipo.', 'ok');
+    showToast('Ruta establecida y guardada en este equipo.', 'ok');
     return true;
   }
 
@@ -2258,7 +2253,7 @@ export class QaProjectRoute extends HTMLElement {
 
     if (!fileOpts.length) return [];
     return [
-      { value: '', label: `— Sin archivo .${ext} —`, title: `Sin archivo .${ext}` },
+      { value: '', label: `Sin archivo .${ext}`, title: `Sin archivo .${ext}` },
       ...fileOpts
     ];
   }
@@ -2276,7 +2271,7 @@ export class QaProjectRoute extends HTMLElement {
   _storyHealthScore(key) {
     const health = this._storyHealth?.[key];
     if (health === undefined) {
-      return { value: null, label: '…', title: 'Calculando la salud global de la historia...' };
+      return { value: null, label: '…', title: 'Calculando la salud global de la historia' };
     }
     return {
       value: health,
@@ -2352,16 +2347,10 @@ export class QaProjectRoute extends HTMLElement {
       });
 
       ind.title = reason;
-      if (status === 'ok') {
-        ind.tone = 'ok';
-        ind.textContent = '✔ Válido';
-      } else if (status === 'invalid') {
-        ind.tone = 'warn';
-        ind.textContent = '⚠ Inválido';
-      } else {
-        ind.tone = 'danger';
-        ind.textContent = pathVal ? '✕ No existe' : '✕ Sin archivo';
-      }
+      ind.className = `pr-file-ind is-${status}`;
+      if (status === 'ok') ind.textContent = 'Válido';
+      else if (status === 'invalid') ind.textContent = 'Inválido';
+      else ind.textContent = pathVal ? 'No existe' : 'Sin archivo';
     }
     this._syncStorySelector();
   }
@@ -2398,14 +2387,11 @@ export class QaProjectRoute extends HTMLElement {
     for (const sel of Object.values(this._fileSelectors)) {
       if (sel) sel.theme = t;
     }
-    for (const ind of Object.values(this._fileInds)) {
-      if (ind) ind.theme = t;
-    }
   }
 
   _syncPlaceholder() {
     const ph = this.getAttribute('placeholder');
-    this._input.placeholder = ph || 'Ingresa, pega o selecciona la ruta de la carpeta del proyecto...';
+    this._input.placeholder = ph || 'Ruta de la carpeta del proyecto';
   }
 
   _renderUI() {
@@ -2431,16 +2417,16 @@ export class QaProjectRoute extends HTMLElement {
 
     if (this._btnRefresh) {
       this._btnRefresh.disabled = !connected || this._refreshing || disabled;
-      this._btnRefresh.textContent = this._refreshing ? '⏳ Actualizando...' : '🔄 Actualizar datos';
+      this._btnRefresh.textContent = this._refreshing ? 'Actualizando…' : 'Actualizar';
     }
 
     const hasCandidate = connected || Boolean(this._input.value.trim());
     this._btnToggleLock.disabled = disabled || (!locked && !hasCandidate);
-    this._btnToggleLock.textContent = locked ? '🔓 Editar Ruta' : '🔒 Establecer Ruta';
-    this._btnToggleLock.variant = locked ? 'default' : 'primary';
+    this._btnToggleLock.textContent = locked ? 'Editar ruta' : 'Establecer ruta';
+    this._btnToggleLock.variant = locked ? 'link' : 'primary';
     this._btnToggleLock.title = locked
-      ? 'Desbloquear para editar o seleccionar otra ruta'
-      : 'Establecer ruta por defecto y bloquear edición';
+      ? 'Desbloquear para escribir o seleccionar otra ruta'
+      : 'Guardar esta ruta como la del proyecto y bloquear su edición';
 
     this._renderGitMeta();
     this._renderStoriesUI();
@@ -2462,7 +2448,7 @@ export class QaProjectRoute extends HTMLElement {
 
     this._gitCount.textContent = String(count);
     const unit = count === 1 ? 'commit' : 'commits';
-    this._gitCountLbl.textContent = branch ? `${unit} (${branch})` : unit;
+    this._gitCountLbl.textContent = branch ? `${unit} en ${branch}` : unit;
     const localNote = curBranch && curBranch !== branch ? ` · Worktree local: ${curBranch}` : '';
     this._gitCountSeg.title = branch
       ? `${count} ${unit} en rama ${branch}${localNote}`

@@ -1339,10 +1339,10 @@ export class QaChart extends HTMLElement {
       <div class="ch-nav-bar" part="nav-bar">
         <div class="ch-nav-group">
           <qa-button class="ch-nav-step" data-ref="zoomOut" size="xs" variant="ghost" title="Alejar (−)" aria-label="Alejar zoom">−</qa-button>
-          <button type="button" class="ch-nav-ind" data-ref="zoomInd" part="zoom-indicator" title="Zoom: 100%. Clic para restablecer el zoom al 100%">🔍 100%</button>
+          <button type="button" class="ch-nav-ind" data-ref="zoomInd" part="zoom-indicator" title="Zoom: 100%. Clic para restablecer el zoom al 100%">100%</button>
           <qa-button class="ch-nav-step" data-ref="zoomIn" size="xs" variant="ghost" title="Acercar (+)" aria-label="Acercar zoom">+</qa-button>
         </div>
-        <button type="button" class="ch-nav-ind ch-nav-coord" data-ref="coordInd" part="coord-indicator" title="Posición predeterminada (0, 0). Arrastra sobre el gráfico para navegar; clic para restablecer el arrastre">⌖ (0, 0)</button>
+        <button type="button" class="ch-nav-ind ch-nav-coord" data-ref="coordInd" part="coord-indicator" title="Posición predeterminada (0, 0). Arrastra sobre el gráfico para navegar; clic para restablecer el arrastre">(0, 0)</button>
       </div>
       <div class="ch-edit-wrap hidden" part="edit-wrap"></div>
     `;
@@ -1574,9 +1574,20 @@ export class QaChart extends HTMLElement {
       bgColor: read('--ch-chart-bg') || read('--_ch-chart-bg') || (dark ? '#18181b' : '#ffffff'),
       titleColor: read('--ch-color') || read('--_ch-color') || (dark ? '#f3f4f6' : '#111827'),
       subtitleColor: read('--ch-muted') || read('--_ch-muted') || (dark ? '#9ca3af' : '#4b5563'),
-      tickColor: dark ? '#cbd5e1' : undefined,
-      gridColor: dark ? 'rgba(148, 163, 184, 0.16)' : undefined
+      tickColor: read('--ch-tick') || read('--_ch-tick') || (dark ? '#cbd5e1' : undefined),
+      gridColor: read('--ch-grid') || read('--_ch-grid') || (dark ? 'rgba(148, 163, 184, 0.16)' : undefined)
     };
+  }
+
+  /** Color de un trazo tal como lo entiende el canvas: `var(--x)` se sustituye por su valor en la página. */
+  _resolveColor(color) {
+    const m = typeof color === 'string' && /^var\((--[\w-]+)(?:,\s*(.+))?\)$/.exec(color);
+    return m ? (getComputedStyle(this).getPropertyValue(m[1]).trim() || m[2] || '#000') : color;
+  }
+
+  /** Vuelve a pintar el canvas con los colores vigentes de la página (al cambiar de tema). */
+  refreshColors() {
+    if (this._chartInst) this._mountChart();
   }
 
   /* ── Internos: header y switch heredado ── */
@@ -1665,7 +1676,7 @@ export class QaChart extends HTMLElement {
     this._zoomInBtn.disabled = disabled || !info?.canZoomIn;
 
     this._zoomInd.disabled = disabled || !canZoom;
-    this._zoomInd.textContent = `🔍 ${zoomPct}%`;
+    this._zoomInd.textContent = `${zoomPct}%`;
     this._zoomInd.classList.toggle('is-active', isZoomed);
     this._zoomInd.title = isZoomed
       ? `Zoom actual: ${zoomPct}%. Clic para restablecer el zoom al 100%`
@@ -1673,8 +1684,8 @@ export class QaChart extends HTMLElement {
 
     this._coordInd.disabled = disabled || !canZoom;
     this._coordInd.textContent = hover && !info?.isPanning
-      ? `⌖ ${hover.xText}, ${hover.yText}`
-      : `⌖ (${panXText}, ${panYText})`;
+      ? `${hover.xText}, ${hover.yText}`
+      : `(${panXText}, ${panYText})`;
     this._coordInd.classList.toggle('is-active', isPanned);
     this._coordInd.title = isPanned
       ? `Desplazamiento: (${panXText}, ${panYText}). Clic para restablecer el arrastre a (0, 0)`
@@ -1712,9 +1723,18 @@ export class QaChart extends HTMLElement {
 
     this._navBar?.classList.toggle('hidden', !panZoom || (this._mode === 'edit' && this.editable));
 
+    const resolve = c => (Array.isArray(c) ? c.map(x => this._resolveColor(x)) : this._resolveColor(c));
+    const datasets = this._chartCfg.datasets?.map(d => ({
+      ...d,
+      borderColor: resolve(d.borderColor),
+      pointBackgroundColor: resolve(d.pointBackgroundColor),
+      pointBorderColor: resolve(d.pointBorderColor)
+    }));
     const merged = {
       ...themeCols,
       ...this._chartCfg,
+      ...(datasets ? { datasets } : {}),
+      ...(this._chartCfg.actualLineColor ? { actualLineColor: resolve(this._chartCfg.actualLineColor) } : {}),
       panZoom,
       onPointClick: userOnPointClick ? onPointClick : null
     };
@@ -1762,7 +1782,8 @@ export class QaChart extends HTMLElement {
             placeholder="${escapeHtml(autoStr ? `Auto (${autoStr})` : 'Sin valor')}"
           >
           ${renderButton({
-            label: '↺',
+            label: '',
+            icon: 'actualizar',
             variant: 'ghost',
             size: 'xs',
             theme,
@@ -1785,7 +1806,7 @@ export class QaChart extends HTMLElement {
             class="ch-input ch-reason-input"
             data-initial="${escapeHtml(initReason)}"
             value="${escapeHtml(initReason)}"
-            placeholder="${escapeHtml(this._reason.placeholder || 'Razón del valor manual (opcional)...')}"
+            placeholder="${escapeHtml(this._reason.placeholder || 'Motivo del valor manual (opcional)')}"
           >
         </div>`
       : '';
@@ -1797,7 +1818,7 @@ export class QaChart extends HTMLElement {
       <div class="ch-err hidden" role="alert"></div>
       <div class="ch-actions">
         ${renderButton({ label: 'Aplicar', variant: 'primary', size: 'xs', theme, title: 'Guardar cambios y volver al gráfico (Enter)', dataset: { chAction: 'apply' } })}
-        ${renderButton({ label: '↺ Por defecto', size: 'xs', theme, disabled: !this._hasCustom, title: 'Restablecer valores automáticos y quitar del .md', dataset: { chAction: 'reset' } })}
+        ${renderButton({ label: 'Por defecto', size: 'xs', theme, disabled: !this._hasCustom, title: 'Restablecer valores automáticos y quitar del .md', dataset: { chAction: 'reset' } })}
         ${renderButton({ label: 'Cancelar', variant: 'ghost', size: 'xs', theme, title: 'Descartar cambios sin guardar (Esc)', dataset: { chAction: 'cancel' } })}
       </div>
     `;

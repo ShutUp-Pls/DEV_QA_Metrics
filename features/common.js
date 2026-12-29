@@ -158,6 +158,8 @@ export const FALLBACK_CFG = {
   DUP_OK: 2,
   DUP_RISK: 10,
   REF_MODE: 'mediana',
+  // Al terminar una corrida sin errores en la consola pytest se vuelven a leer los datos del proyecto
+  ACTUALIZAR_AL_TERMINAR: true,
   PISO: {},
   // Piso de la tolerancia de ruido por métrica (la estimada desde la serie nunca baja de aquí)
   TOLERANCIA_MIN: {},

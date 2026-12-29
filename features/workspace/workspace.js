@@ -1958,7 +1958,7 @@ export class QaWorkspace extends HTMLElement {
       <div class="ws-head ws-card" part="head">
         <div class="ws-head-title-wrap">
           <div class="ws-title-line">
-            <span class="ws-title" data-ref="title">📋 Documentación:</span>
+            <span class="ws-title" data-ref="title">Documentación</span>
             <span class="ws-subtitle empty" data-ref="subtitle">Sin caso vinculado en .md</span>
           </div>
           <div class="ws-tertiary hidden" data-ref="tertiary"></div>
@@ -1971,7 +1971,7 @@ export class QaWorkspace extends HTMLElement {
               <option value="md">Editor .md</option>
             </qa-switch>
           </div>
-          <qa-button data-ref="obsBtn" class="ws-obs-btn" size="sm" part="obs-button" hidden>🗒 Observación QA</qa-button>
+          <qa-button data-ref="obsBtn" class="ws-obs-btn" size="sm" icon="nota" part="obs-button" hidden>Observación QA</qa-button>
         </div>
       </div>
 
@@ -1985,7 +1985,7 @@ export class QaWorkspace extends HTMLElement {
         data-ref="mdEditor"
         class="ws-md-editor hidden"
         part="md-editor"
-        search-placeholder="Buscar en el .md..."
+        search-placeholder="Buscar en el .md"
         empty-text="Carga un proyecto con una historia detectada para editar su documentación .md."
         empty-status="Sin archivo .md"
         aria-label="Editor de documentación Markdown"
@@ -1995,7 +1995,7 @@ export class QaWorkspace extends HTMLElement {
         data-ref="codeEditor"
         class="ws-code-editor"
         part="code-editor"
-        search-placeholder="Buscar en el código..."
+        search-placeholder="Buscar en el código"
         empty-text="Selecciona la carpeta raíz del proyecto en el panel superior para ubicar automáticamente la función de cada test."
         empty-status="Sin archivo"
         aria-label="Editor de código del test"
@@ -2022,14 +2022,14 @@ export class QaWorkspace extends HTMLElement {
         </label>
         <label class="ws-obs-field">
           <span>Comentario</span>
-          <textarea data-ref="obsComment" rows="4" placeholder="Describe la observación QA (se guarda en el .md, en el caso de prueba)..."></textarea>
+          <textarea data-ref="obsComment" rows="4" placeholder="Describe la observación QA (se guarda en el .md, en el caso de prueba)"></textarea>
         </label>
         <div class="ws-obs-err hidden" data-ref="obsErr" role="alert"></div>
       </div>
       <div class="ws-row" slot="footer">
-        <qa-button variant="danger" size="sm" data-ref="obsDelete" title="Eliminar la prioridad y la observación QA del test" hidden>🗑️ Eliminar observación</qa-button>
+        <qa-button variant="danger" size="sm" data-ref="obsDelete" title="Eliminar la prioridad y la observación QA del test" hidden>Eliminar observación</qa-button>
         <qa-button variant="ghost" size="sm" data-modal-close>Cerrar</qa-button>
-        <qa-button variant="primary" size="sm" data-ref="obsSave" title="Guardar prioridad y observación (Ctrl+Enter)">💾 Guardar observación</qa-button>
+        <qa-button variant="primary" size="sm" data-ref="obsSave" title="Guardar prioridad y observación (Ctrl+Enter)">Guardar observación</qa-button>
       </div>
     `;
     root.append(split, obsModalEl);
@@ -2045,7 +2045,7 @@ export class QaWorkspace extends HTMLElement {
     this._adjustField = qm('adjustField');
     this._adjustPanel = qm('adjustPanel');
     this._obsModal = createModal(obsModalEl, {
-      heading: '🗒 Observación QA',
+      heading: 'Observación QA',
       initialFocus: '[data-ref="obsComment"]'
     });
 
@@ -2086,7 +2086,7 @@ export class QaWorkspace extends HTMLElement {
     this._mdEd = createEditor(q('mdEditor'), {
       theme: edTheme,
       rangeLabel: 'Rango del test',
-      searchPlaceholder: 'Buscar en el .md...',
+      searchPlaceholder: 'Buscar en el .md',
       emptyText: 'Carga un proyecto con una historia detectada para editar su documentación .md.',
       emptyStatus: 'Sin archivo .md',
       mode: this._md.mode,
@@ -2114,7 +2114,7 @@ export class QaWorkspace extends HTMLElement {
     this._codeEd = createEditor(q('codeEditor'), {
       theme: edTheme,
       rangeLabel: 'Rango del test',
-      searchPlaceholder: 'Buscar en el código...',
+      searchPlaceholder: 'Buscar en el código',
       emptyText: 'Selecciona la carpeta raíz del proyecto en el panel superior para ubicar automáticamente la función de cada test.',
       emptyStatus: 'Sin archivo',
       mode: this._code.mode,
@@ -2283,7 +2283,7 @@ export class QaWorkspace extends HTMLElement {
 
   /* ── Cabecera y Ficha (<qa-sheet>) ── */
 
-  setHeader({ title = '📋 Documentación:', subtitle = '', emptySubtitle = 'Sin caso vinculado en .md', tertiary = '' } = {}) {
+  setHeader({ title = 'Documentación', subtitle = '', emptySubtitle = 'Sin caso vinculado en .md', tertiary = '' } = {}) {
     this._titleEl.textContent = title;
     const hasSub = Boolean(subtitle);
     this._subtitleEl.textContent = hasSub ? subtitle : emptySubtitle;
@@ -2366,7 +2366,7 @@ export class QaWorkspace extends HTMLElement {
     const show = this._rightMode === 'code' && this._obs.visible;
     this._obsBtn.setVisible(show);
     const n = this._obs.observations.length;
-    this._obsBtn.textContent = n ? `🗒 Observación QA (${n})` : '🗒 Observación QA';
+    this._obsBtn.textContent = n ? `Observación QA (${n})` : 'Observación QA';
     this._obsBtn.disabled = !this._obs.enabled;
     this._obsBtn.title = this._obs.enabled
       ? 'Asignar o revisar la prioridad, las etiquetas del sistema y la observación QA del test (se guardan en el .md)'
@@ -2419,13 +2419,13 @@ export class QaWorkspace extends HTMLElement {
             <option value="sum" title="Sube la salud un N % de lo que le falta para 100 (métrica penalizada injustamente)">sum</option>
             <option value="res" title="Baja la salud un N % de lo que tiene (métrica favorecida injustamente)">res</option>
           </qa-switch>
-          <qa-button size="sm" variant="ghost" data-adj-del title="Quitar este ajuste del .md">🗑️</qa-button>
+          <qa-button size="sm" variant="ghost" icon="papelera" data-adj-del title="Quitar este ajuste del .md" aria-label="Quitar este ajuste"></qa-button>
         </div>
       </div>`;
     }).join('');
     this._adjustPanel.innerHTML = `${filas || '<div class="ws-obs-empty">Sin ajustes de salud en este caso.</div>'}
       ${adj.motivo ? `<span class="ws-tag-desc">${escapeHtml(adj.motivo)}</span>` : ''}
-      <div><qa-button size="sm" data-adj-add${adj.metrics.length ? '' : ' disabled'} title="Agregar un ajuste de salud (empieza en sum_0, sin efecto)">➕ Agregar ajuste</qa-button></div>`;
+      <div><qa-button size="sm" data-adj-add${adj.metrics.length ? '' : ' disabled'} title="Agregar un ajuste de salud (empieza en sum_0, sin efecto)" icon="mas">Añadir ajuste</qa-button></div>`;
   }
 
   /** Id de etiqueta de un ajuste según los controles de su fila. */
@@ -2944,8 +2944,8 @@ export class QaWorkspace extends HTMLElement {
       });
       showToast(
         stillDirty
-          ? `🛡 Formato restaurado en ${f.path}. Revisa los cambios y guarda nuevamente para confirmar.`
-          : `🛡 Formato restaurado en ${f.path} (sin cambios pendientes por guardar).`,
+          ? `Formato restaurado en ${f.path}. Revisa los cambios y guarda nuevamente para confirmar.`
+          : `Formato restaurado en ${f.path} (sin cambios pendientes por guardar).`,
         'warn'
       );
       return;
@@ -2965,7 +2965,7 @@ export class QaWorkspace extends HTMLElement {
       this._publishState({ codeDirty: this.hasUnsavedCode() });
       this._hooks.onCodeSaved?.({ ok: true, path: f.path, restored });
       this._emit('workspace-code-saved', { ok: true, path: f.path, restored });
-      showToast(`✔ Guardado en ${f.path}`, 'ok');
+      showToast(`Guardado en ${f.path}`, 'ok');
     } catch (e) {
       this._renderCodeEditor({ preserveScroll: true });
       showToast(`No se pudo guardar ${f.path}: ${e.message}`, 'err');
@@ -3487,7 +3487,7 @@ export class QaWorkspace extends HTMLElement {
   _resolveEditorTheme() {
     const explicit = this.editorTheme;
     if (explicit) return explicit;
-    return this.theme === 'default' ? 'default' : 'dark';
+    return this.theme;
   }
 
   _onSheetLineAction(detail) {
@@ -3600,8 +3600,6 @@ export class QaWorkspace extends HTMLElement {
         label: `✓ ${report.implemented}`,
         tone: 'ok',
         size: 'sm',
-        pill: true,
-        bordered: true,
         theme: t,
         title: `${report.implemented} de ${report.total} paso(s) escritos como comentario con código debajo`
       }));
@@ -3611,8 +3609,6 @@ export class QaWorkspace extends HTMLElement {
         label: `? ${report.empty}`,
         tone: 'warn',
         size: 'sm',
-        pill: true,
-        bordered: true,
         theme: t,
         title: `${report.empty} de ${report.total} paso(s) escritos como comentario sin código debajo`
       }));
@@ -3622,8 +3618,6 @@ export class QaWorkspace extends HTMLElement {
         label: `✕ ${report.missing}`,
         tone: 'danger',
         size: 'sm',
-        pill: true,
-        bordered: true,
         theme: t,
         title: `${report.missing} de ${report.total} paso(s) no escritos como comentario en el test`
       }));
@@ -3665,7 +3659,7 @@ export class QaWorkspace extends HTMLElement {
     if (!rect.width) return;
     const pct = Math.max(25, Math.min(72, ((e.clientX - rect.left) / rect.width) * 100));
     this._splitPct = Number(pct.toFixed(1));
-    this._split.style.gridTemplateColumns = `minmax(300px, ${this._splitPct}%) 8px minmax(320px, 1fr)`;
+    this._split.style.gridTemplateColumns = `minmax(300px, ${this._splitPct}%) 7px minmax(320px, 1fr)`;
   }
 
   _handleSplitDragEnd() {

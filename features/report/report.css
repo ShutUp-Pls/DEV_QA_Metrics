@@ -14,8 +14,8 @@
   --_rp-mut: var(--mut, #6b7280);
   --_rp-bd: var(--bd, #e5e7eb);
   --_rp-pri: var(--pri, #2563eb);
-  --_rp-adv-bg: #f8fafc;
-  --_rp-adv-bd: #cbd5e1;
+  --_rp-adv-bg: var(--n-100, #f8fafc);
+  --_rp-adv-bd: var(--n-300, #cbd5e1);
 }
 :host([theme="dark"]) {
   --_rp-sec: #cbd5e1;
@@ -45,7 +45,7 @@
   flex-direction: column;
   gap: .45rem;
   padding-top: .45rem;
-  border-top: 1px dashed var(--rp-border, var(--_rp-bd));
+  border-top: 1px solid var(--rp-border, var(--_rp-bd));
 }
 .rp-chk {
   font-size: .88rem;
@@ -69,8 +69,6 @@
 /* Opciones avanzadas: bloques de contenido del informe */
 .rp-adv-toggle {
   align-self: flex-start;
-  --btn-pad: .2rem .45rem;
-  --btn-font-size: .76rem;
 }
 .rp-layout {
   display: flex;
@@ -99,7 +97,7 @@
   flex-direction: column;
   gap: .45rem;
   padding-top: .6rem;
-  border-top: 1px dashed var(--rp-border, var(--_rp-bd));
+  border-top: 1px solid var(--rp-border, var(--_rp-bd));
 }
 .rp-pv-main {
   display: flex;
@@ -137,7 +135,7 @@
   height: 100%;
   overflow: auto;
   padding: .7rem .85rem;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   font-size: .74rem;
   line-height: 1.5;
   white-space: pre-wrap;
@@ -169,15 +167,13 @@
 }
 .rp-adv-title {
   font-size: .8rem;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--rp-sec, var(--_rp-sec));
 }
 .rp-adv-sub {
   margin-top: .15rem;
   font-size: .72rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: .03em;
+  font-weight: 600;
   color: var(--rp-muted, var(--_rp-mut));
 }
 .rp-title {
@@ -223,7 +219,7 @@
   gap: .45rem;
   margin-top: .35rem;
   padding-top: .55rem;
-  border-top: 1px dashed var(--rp-border, var(--_rp-bd));
+  border-top: 1px solid var(--rp-border, var(--_rp-bd));
 }
 /* La primera hoja visible va pegada al título del panel */
 .rp-adv-head + .rp-sheet,

@@ -5,15 +5,20 @@
   align-items: center;
   vertical-align: middle;
   --_sc-rad: 3px;
-  --_sc-pad: 0.18rem 0.55rem;
-  --_sc-fs: 0.73rem;
+  --_sc-pad: 2px 9px;
+  --_sc-fs: 12.5px;
   --_sc-bd: rgba(0, 0, 0, .18);
 }
 :host([hidden]), :host(.hidden) { display: none !important; }
 
 :host([theme]:not([theme="default"])) {
-  --_sc-rad: 0.25rem;
-  --_sc-bd: rgba(15, 23, 42, .1);
+  --_sc-rad: 5px;
+  --_sc-bd: transparent;
+}
+/* Claro: el color del puntaje se mezcla con el fondo (`--score-mix`) y el texto usa la tinta de la página */
+:host([theme="light"]) {
+  --_sc-fill: color-mix(in srgb, var(--_sc-bg, #e5e7eb) var(--score-mix, 100%), var(--card, #fff));
+  --_sc-ink: var(--txt, #111827);
 }
 :host([theme="dark"]) {
   --_sc-bd: rgba(255, 255, 255, .16);
@@ -29,23 +34,23 @@
   padding: var(--score-pad, var(--_sc-pad));
   border: 1px solid var(--score-border, var(--_sc-bd));
   border-radius: var(--score-radius, var(--_sc-rad));
-  background: var(--_sc-bg, #e5e7eb);
-  color: var(--_sc-col, #111827);
+  background: var(--_sc-fill, var(--_sc-bg, #e5e7eb));
+  color: var(--_sc-ink, var(--_sc-col, #111827));
   font-family: inherit;
   font-size: var(--score-font-size, var(--_sc-fs));
-  font-weight: var(--score-font-weight, 700);
+  font-weight: var(--score-font-weight, 600);
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
   white-space: nowrap;
 }
 
 :host([size="sm"]) .qa-score {
-  padding: var(--score-pad, 0.12rem 0.45rem);
-  font-size: var(--score-font-size, 0.7rem);
+  padding: var(--score-pad, 1px 7px);
+  font-size: var(--score-font-size, 12px);
 }
 :host([size="xs"]) .qa-score {
-  padding: var(--score-pad, 0.08rem 0.4rem);
-  font-size: var(--score-font-size, 0.66rem);
+  padding: var(--score-pad, 1px 6px);
+  font-size: var(--score-font-size, 11.5px);
 }
 :host([pill]) .qa-score {
   border-radius: var(--score-radius, 999px);

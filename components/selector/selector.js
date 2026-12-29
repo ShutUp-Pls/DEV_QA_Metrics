@@ -1,8 +1,10 @@
 // components/selector/selector.js — COMPONENTE NIVEL 1: selector desplegable con navegación,
-// opción de adición, eliminación y puntaje por opción (<qa-selector>). Hereda <qa-button> y <qa-score> (Nivel 0).
+// opción de adición, eliminación y puntaje por opción (<qa-selector>). Con `variant="list"` muestra
+// la lista siempre abierta bajo su barra de acciones. Hereda <qa-button> y <qa-score> (Nivel 0).
 
 import {
   escapeHtml,
+  iconSvg,
   createStyleManager,
   setupFactory,
   getThemeAttr,
@@ -32,8 +34,7 @@ export class QaSelector extends HTMLElement {
   static get observedAttributes() {
     return [
       'theme', 'size', 'variant', 'disabled', 'full-width', 'aria-label',
-      'empty-label', 'allow-add', 'add-label',
-      'prev-label', 'next-label', 'delete-label',
+      'empty-label', 'allow-add', 'add-label', 'heading',
       'prev-title', 'next-title', 'delete-title',
       'hide-nav', 'hide-delete'
     ];
@@ -47,15 +48,12 @@ export class QaSelector extends HTMLElement {
     this._state = {
       options: [],
       value: '',
-      emptyLabel: '— Sin elementos —',
+      emptyLabel: 'Sin elementos',
       allowAdd: false,
-      addLabel: '➕ Añadir...',
+      addLabel: 'Añadir',
       addValue: '__add__',
       showNav: true,
       showDelete: true,
-      prevLabel: '◀',
-      nextLabel: '▶',
-      deleteLabel: '🗑️',
       prevTitle: 'Anterior',
       nextTitle: 'Siguiente',
       deleteTitle: 'Eliminar seleccionado',
@@ -69,17 +67,19 @@ export class QaSelector extends HTMLElement {
     wrap.className = 'sel-root';
     wrap.setAttribute('part', 'root');
     wrap.innerHTML = `
-      <qa-button data-ref="prev" part="prev" disabled>◀</qa-button>
+      <div class="sel-heading" data-ref="heading" part="heading"></div>
+      <qa-button data-ref="prev" part="prev" icon="izquierda" disabled></qa-button>
       <div class="sel-combo" data-ref="combo" part="combo">
         <button type="button" class="sel-trigger" data-ref="trigger" part="trigger" aria-haspopup="listbox" aria-expanded="false">
           <span class="sel-trigger-label" data-ref="triggerLabel"></span>
           <span class="sel-trigger-score" data-ref="triggerScore"></span>
-          <span class="sel-caret" aria-hidden="true">▾</span>
+          <span class="sel-caret" aria-hidden="true">${iconSvg('abajo', 14)}</span>
         </button>
         <div class="sel-list hidden" data-ref="list" part="list" role="listbox" tabindex="-1"></div>
       </div>
-      <qa-button data-ref="next" part="next" disabled>▶</qa-button>
-      <qa-button data-ref="del" part="delete" variant="danger" disabled>🗑️</qa-button>
+      <qa-button data-ref="next" part="next" icon="derecha" disabled></qa-button>
+      <qa-button data-ref="del" part="delete" icon="papelera" disabled></qa-button>
+      <qa-button data-ref="add" part="add" icon="mas" hidden></qa-button>
     `;
     root.append(wrap);
 
@@ -91,6 +91,8 @@ export class QaSelector extends HTMLElement {
     this._list = q('list');
     this._btnNext = q('next');
     this._btnDelete = q('del');
+    this._btnAdd = q('add');
+    this._heading = q('heading');
 
     this._list.id = `sel${this._uid}-list`;
     this._trigger.setAttribute('aria-controls', this._list.id);
@@ -137,21 +139,11 @@ export class QaSelector extends HTMLElement {
       return void this._syncControls();
     }
     if (name === 'add-label') {
-      this._state.addLabel = newVal || '➕ Añadir...';
+      this._state.addLabel = newVal || 'Añadir';
+      this._syncButtonMeta();
       return void this._syncControls();
     }
-    if (name === 'prev-label') {
-      this._state.prevLabel = newVal || '◀';
-      return void this._syncButtonMeta();
-    }
-    if (name === 'next-label') {
-      this._state.nextLabel = newVal || '▶';
-      return void this._syncButtonMeta();
-    }
-    if (name === 'delete-label') {
-      this._state.deleteLabel = newVal || '🗑️';
-      return void this._syncButtonMeta();
-    }
+    if (name === 'heading') return void (this._heading.textContent = newVal || '');
     if (name === 'prev-title') {
       this._state.prevTitle = newVal || 'Anterior';
       return void this._syncButtonMeta();
@@ -209,6 +201,9 @@ export class QaSelector extends HTMLElement {
 
   get isOpen() { return this._open; }
 
+  /** Variante con la lista siempre visible en lugar del desplegable. */
+  get isList() { return this.variant === 'list'; }
+
   /* ── API pública ── */
 
   setState(patch = {}) {
@@ -218,13 +213,10 @@ export class QaSelector extends HTMLElement {
     if ('options' in patch) st.options = normalizeOptions(patch.options);
     if ('emptyLabel' in patch) st.emptyLabel = String(patch.emptyLabel ?? '');
     if ('allowAdd' in patch) st.allowAdd = Boolean(patch.allowAdd);
-    if ('addLabel' in patch) st.addLabel = String(patch.addLabel || '➕ Añadir...');
+    if ('addLabel' in patch) st.addLabel = String(patch.addLabel || 'Añadir');
     if ('addValue' in patch) st.addValue = String(patch.addValue || '__add__');
     if ('showNav' in patch) st.showNav = Boolean(patch.showNav);
     if ('showDelete' in patch) st.showDelete = Boolean(patch.showDelete);
-    if ('prevLabel' in patch) st.prevLabel = String(patch.prevLabel || '◀');
-    if ('nextLabel' in patch) st.nextLabel = String(patch.nextLabel || '▶');
-    if ('deleteLabel' in patch) st.deleteLabel = String(patch.deleteLabel || '🗑️');
     if ('prevTitle' in patch) st.prevTitle = String(patch.prevTitle || '');
     if ('nextTitle' in patch) st.nextTitle = String(patch.nextTitle || '');
     if ('deleteTitle' in patch) st.deleteTitle = String(patch.deleteTitle || '');
@@ -312,7 +304,7 @@ export class QaSelector extends HTMLElement {
   }
 
   openList() {
-    if (this._open || this._trigger.disabled) return;
+    if (this._open || this.isList || this._trigger.disabled) return;
     this._open = true;
     this._renderList();
     this._list.classList.remove('hidden');
@@ -360,9 +352,6 @@ export class QaSelector extends HTMLElement {
     if (this.hasAttribute('empty-label')) st.emptyLabel = this.getAttribute('empty-label') ?? '';
     if (this.hasAttribute('allow-add')) st.allowAdd = true;
     if (this.hasAttribute('add-label')) st.addLabel = this.getAttribute('add-label') || st.addLabel;
-    if (this.hasAttribute('prev-label')) st.prevLabel = this.getAttribute('prev-label') || st.prevLabel;
-    if (this.hasAttribute('next-label')) st.nextLabel = this.getAttribute('next-label') || st.nextLabel;
-    if (this.hasAttribute('delete-label')) st.deleteLabel = this.getAttribute('delete-label') || st.deleteLabel;
     if (this.hasAttribute('prev-title')) st.prevTitle = this.getAttribute('prev-title') || '';
     if (this.hasAttribute('next-title')) st.nextTitle = this.getAttribute('next-title') || '';
     if (this.hasAttribute('delete-title')) st.deleteTitle = this.getAttribute('delete-title') || '';
@@ -378,6 +367,7 @@ export class QaSelector extends HTMLElement {
     this._btnPrev.theme = t;
     this._btnNext.theme = t;
     this._btnDelete.theme = t;
+    this._btnAdd.theme = t;
     this.shadowRoot.querySelectorAll('qa-score').forEach(s => { s.theme = t; });
   }
 
@@ -386,6 +376,7 @@ export class QaSelector extends HTMLElement {
     this._btnPrev.size = s;
     this._btnNext.size = s;
     this._btnDelete.size = s;
+    this._btnAdd.size = s;
   }
 
   _syncAriaLabel() {
@@ -398,15 +389,15 @@ export class QaSelector extends HTMLElement {
 
   _syncButtonMeta() {
     const st = this._state;
-    const syncBtn = (btn, label, title) => {
-      btn.textContent = label;
+    const syncBtn = (btn, title) => {
       btn.title = title;
       if (title) btn.setAttribute('aria-label', title);
       else btn.removeAttribute('aria-label');
     };
-    syncBtn(this._btnPrev, st.prevLabel, st.prevTitle);
-    syncBtn(this._btnNext, st.nextLabel, st.nextTitle);
-    syncBtn(this._btnDelete, st.deleteLabel, st.deleteTitle);
+    syncBtn(this._btnPrev, st.prevTitle);
+    syncBtn(this._btnNext, st.nextTitle);
+    syncBtn(this._btnDelete, st.deleteTitle);
+    syncBtn(this._btnAdd, st.addLabel);
   }
 
   _scoreHtml(score) {
@@ -429,7 +420,7 @@ export class QaSelector extends HTMLElement {
     const parts = [];
 
     if (!st.options.length) {
-      parts.push(`<div class="sel-empty">${escapeHtml(st.emptyLabel || '— Sin elementos —')}</div>`);
+      parts.push(`<div class="sel-empty">${escapeHtml(st.emptyLabel || 'Sin elementos')}</div>`);
     }
 
     st.options.forEach((opt, i) => {
@@ -444,10 +435,10 @@ export class QaSelector extends HTMLElement {
       );
     });
 
-    if (st.allowAdd) {
+    if (st.allowAdd && !this.isList) {
       parts.push(
         `<div class="sel-opt sel-opt-add" role="option" id="${this._list.id}-add" data-sel-idx="add" aria-selected="false">` +
-          `<span class="sel-opt-label">${escapeHtml(st.addLabel)}</span>` +
+          `${iconSvg('mas', 14)}<span class="sel-opt-label">${escapeHtml(st.addLabel)}</span>` +
         `</div>`
       );
     }
@@ -456,11 +447,27 @@ export class QaSelector extends HTMLElement {
   }
 
   _refreshList() {
+    if (this.isList) return void this._refreshFixedList();
     if (!this._open) return;
     const prevScroll = this._list.scrollTop;
     this._renderList();
     this._positionList();
     this._list.scrollTop = prevScroll;
+    this._activateSelected();
+  }
+
+  /** Lista siempre visible: conserva el desplazamiento y solo se mueve si la selección quedó fuera de la vista. */
+  _refreshFixedList() {
+    const list = this._list;
+    const prevScroll = list.scrollTop;
+    this._renderList();
+    list.scrollTop = prevScroll;
+    list.classList.toggle('is-disabled', this.disabled);
+    if (this._shownValue === this._state.value) {
+      list.querySelector('.sel-opt.is-selected')?.classList.add('is-active');
+      return;
+    }
+    this._shownValue = this._state.value;
     this._activateSelected();
   }
 
@@ -519,6 +526,7 @@ export class QaSelector extends HTMLElement {
   _pick(el) {
     if (!el || el.classList.contains('is-disabled')) return;
     const idx = el.dataset.selIdx;
+    if (this.isList && this.disabled) return;
     this.closeList({ focusTrigger: true });
     if (idx === 'add') {
       this._emit('selector-add', {
@@ -539,13 +547,16 @@ export class QaSelector extends HTMLElement {
     const nav = this._navigableIndices();
     const navPos = nav.indexOf(curIdx);
 
-    this._triggerLabel.textContent = curOpt ? curOpt.label : (st.emptyLabel || '— Sin elementos —');
+    this._triggerLabel.textContent = curOpt ? curOpt.label : (st.emptyLabel || 'Sin elementos');
     this._triggerLabel.classList.toggle('is-placeholder', !curOpt);
     this._triggerScore.innerHTML = curOpt?.score ? this._scoreHtml(curOpt.score) : '';
     this._trigger.title = curOpt?.title || curOpt?.label || '';
     this._trigger.disabled = isDisabled || (!st.options.length && !st.allowAdd);
+    const isList = this.isList;
+    this._list.classList.toggle('hidden', !isList && !this._open);
+    this._list.tabIndex = isList ? 0 : -1;
     if (this._trigger.disabled) this.closeList();
-    else this._refreshList();
+    if (isList || !this._trigger.disabled) this._refreshList();
 
     const isPlain = this.variant === 'plain';
     const showNav = !isPlain && st.showNav;
@@ -554,6 +565,8 @@ export class QaSelector extends HTMLElement {
     this._btnPrev.setVisible(showNav);
     this._btnNext.setVisible(showNav);
     this._btnDelete.setVisible(showDelete);
+    this._btnAdd.setVisible(isList && st.allowAdd);
+    this._btnAdd.disabled = isDisabled;
 
     this._btnPrev.disabled = isDisabled || !nav.length || navPos <= 0;
     this._btnNext.disabled = isDisabled || !nav.length || navPos < 0 || navPos >= nav.length - 1;
@@ -615,6 +628,10 @@ export class QaSelector extends HTMLElement {
       if (items[next]) this._setActive(items[next]);
     });
 
+    this._btnAdd.addEventListener('click', () => this._emit('selector-add', {
+      currentValue: this._state.value,
+      currentOption: this.getSelectedOption()
+    }));
     this._btnPrev.addEventListener('click', () => this.move(-1));
     this._btnNext.addEventListener('click', () => this.move(1));
     this._btnDelete.addEventListener('click', () => {

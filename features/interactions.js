@@ -326,6 +326,12 @@ defineInteraction({
   }
 });
 
+onProjectRouteAvailability('repoMap', {
+  id: 'projectRoute:syncDir->repoMap',
+  onLoaded: ({ sourceState, targetController }) => targetController?.setProjectDir?.(sourceState.dirHandle),
+  onUnloaded: ({ targetController }) => targetController?.setProjectDir?.(null)
+});
+
 onProjectRouteAvailability('report', {
   id: 'projectRoute:availability->report',
   runOnBind: false,

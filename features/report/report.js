@@ -47,13 +47,14 @@ const PREVIEW_MAX = 3;
 const TITLE_MAX = 120;
 const PREVIEW_DEBOUNCE_MS = 450;
 const PREFS_KEY = 'REPORT_PREFS';
+const MENU_WIDTH = 250;
 const controllers = new WeakMap();
 
 const FORMATS = Object.freeze({
-  pdf: Object.freeze({ label: 'PDF', heading: 'Descargar informe PDF', idle: 'Descargar informe PDF', defer: true }),
-  md: Object.freeze({ label: 'MD', heading: 'Descargar informe Markdown', idle: 'Descargar informe MD', defer: false }),
+  pdf: Object.freeze({ label: 'PDF', menu: 'PDF', heading: 'Descargar informe PDF', defer: true }),
+  md: Object.freeze({ label: 'MD', menu: 'Markdown', heading: 'Descargar informe Markdown', defer: false }),
   // Libro de todo el proyecto: se descarga directamente, sin elegir alcance ni bloques
-  xlsx: Object.freeze({ label: 'XLSX', heading: 'Descargar XLSX', idle: 'Descargar XLSX', title: 'Libro de Excel con las métricas de todas las historias, sus gráficos y la metodología editable' })
+  xlsx: Object.freeze({ label: 'XLSX', menu: 'Libro XLSX', title: 'Libro de cálculo con las métricas de todas las historias, sus gráficos y la metodología editable' })
 });
 
 registerFeatureState(FEATURE_NAME, REPORT_INITIAL_STATE);
@@ -123,7 +124,7 @@ const CLOSING_SHEET = Object.freeze({ group: 'closing', label: '4 · Hoja final'
  */
 const REPORT_MODES = Object.freeze({
   test: Object.freeze({
-    menu: '🧪 Por test',
+    menu: 'por test',
     menuTitle: 'Resumen de la historia activa y una hoja por cada test',
     heading: 'por test',
     sheets: [
@@ -141,12 +142,12 @@ const REPORT_MODES = Object.freeze({
     none: 'Sin tests seleccionados',
     selected: 'seleccionados',
     current: 'Seleccionar solo el test activo',
-    search: 'Buscar por nombre o AC...',
+    search: 'Buscar por nombre o AC',
     empty: 'No hay tests disponibles.',
     noMatch: 'No hay tests que coincidan con la búsqueda.'
   }),
   story: Object.freeze({
-    menu: '📚 Por historia de usuario',
+    menu: 'por historia de usuario',
     menuTitle: 'Resumen del proyecto y una hoja por cada historia de usuario',
     heading: 'por historia de usuario',
     sheets: [
@@ -165,7 +166,7 @@ const REPORT_MODES = Object.freeze({
     none: 'Sin historias seleccionadas',
     selected: 'seleccionadas',
     current: 'Seleccionar solo la historia activa',
-    search: 'Buscar por nombre de la historia...',
+    search: 'Buscar por nombre de la historia',
     empty: 'No hay historias disponibles.',
     noMatch: 'No hay historias que coincidan con la búsqueda.'
   })
@@ -2064,12 +2065,8 @@ export class QaReport extends HTMLElement {
     this._context = null;
     this._busy = false;
     this._prefsPromise = null;
-    this._triggers = { pdf: null, md: null, xlsx: null };
-    this._triggerHandlers = {
-      pdf: e => this._toggleMenu('pdf', e),
-      md: e => this._toggleMenu('md', e),
-      xlsx: () => this.downloadXlsx()
-    };
+    this._trigger = null;   // { el, idle }: botón de descarga y su texto en reposo
+    this._onTrigger = e => this._toggleMenu(e);
 
     // Hooks de dominio (inyectados desde src/)
     this._hooks = {
@@ -2111,18 +2108,19 @@ export class QaReport extends HTMLElement {
             </div>
             <qa-button
               class="rp-adv-toggle"
+              icon="ajustes"
               data-ref="advToggle"
               variant="ghost"
               size="xs"
               aria-expanded="false"
               title="Elegir el contenido de cada hoja del informe con vista previa en vivo"
-            >⚙ Opciones avanzadas ›</qa-button>
+            >Opciones avanzadas</qa-button>
           </div>
 
           <div class="rp-adv hidden" data-ref="advPanel">
             <div class="rp-adv-head">
               <span class="rp-adv-title">Contenido del informe</span>
-              <qa-button data-ref="advReset" variant="ghost" size="xs" title="Restablecer el contenido por defecto">↺ Por defecto</qa-button>
+              <qa-button data-ref="advReset" variant="ghost" size="xs" title="Restablecer el contenido por defecto">Por defecto</qa-button>
             </div>
             ${SHEET_GROUPS.map(g => `
             <div class="rp-sheet" data-ref="sheet-${g}">
@@ -2146,7 +2144,7 @@ export class QaReport extends HTMLElement {
         <section class="rp-pv-main hidden" data-ref="pvPanel">
           <div class="rp-pv-bar">
             <span class="rp-pv-status" data-ref="pvStatus"></span>
-            <qa-button data-ref="pvRefresh" size="xs" title="Volver a generar la vista previa">🔄 Actualizar</qa-button>
+            <qa-button data-ref="pvRefresh" size="xs" icon="actualizar" title="Volver a generar la vista previa">Actualizar</qa-button>
           </div>
           <div class="rp-pv-stage">
             <iframe class="rp-pv-frame hidden" data-ref="pvFrame" title="Vista previa del informe PDF"></iframe>
@@ -2195,8 +2193,12 @@ export class QaReport extends HTMLElement {
     });
 
     this._menu = createContextMenu(menuEl, {
-      ariaLabel: 'Cómo organizar el informe',
-      onAction: ({ context, actionId }) => this.open(context, actionId)
+      ariaLabel: 'Informes que se pueden descargar',
+      onAction: ({ actionId }) => {
+        if (actionId === 'xlsx') return void this.downloadXlsx();
+        const [format, mode] = actionId.split(':');
+        this.open(format, mode);
+      }
     });
 
     this._checklist = createChecklist(q('checklist'), {
@@ -2270,26 +2272,16 @@ export class QaReport extends HTMLElement {
     for (const k of Object.keys(this._hooks)) {
       if (cfg[k] !== undefined) this._hooks[k] = cfg[k];
     }
-    if (cfg.triggers !== undefined) this.setTriggers(cfg.triggers || {});
+    if (cfg.trigger !== undefined) this.setTrigger(cfg.trigger);
     return this;
   }
 
-  /** Vincula los botones de cada formato (`{ pdf, md, xlsx }` por id o elemento): PDF y MD ofrecen el informe por test o por historia; XLSX descarga el libro. */
-  setTriggers(triggers = {}) {
-    for (const f of Object.keys(FORMATS)) {
-      if (!(f in triggers)) continue;
-      const prev = this._triggers[f];
-      if (prev?.el) prev.el.removeEventListener('click', this._triggerHandlers[f]);
-      const raw = triggers[f];
-      const el = typeof raw === 'string' ? $(raw) : (raw || null);
-      this._triggers[f] = el
-        ? { el, idle: String(el.textContent || '').trim() || FORMATS[f].idle }
-        : null;
-      if (el) {
-        el.setAttribute('title', FORMATS[f].title || 'Elegir si el informe se organiza por test o por historia de usuario');
-        el.addEventListener('click', this._triggerHandlers[f]);
-      }
-    }
+  /** Vincula el botón de descarga (id o elemento): su menú ofrece cada formato por test o por historia y el libro XLSX. */
+  setTrigger(target) {
+    this._trigger?.el.removeEventListener('click', this._onTrigger);
+    const el = (typeof target === 'string' ? $(target) : target) || null;
+    this._trigger = el ? { el, idle: String(el.textContent || '').trim() } : null;
+    el?.addEventListener('click', this._onTrigger);
     return this;
   }
 
@@ -2360,8 +2352,8 @@ export class QaReport extends HTMLElement {
 
     const batches = separateReports ? list.map(i => [i]) : [list];
     const progress = k => (separateReports
-      ? `Generando ${meta.label} (${k + 1}/${batches.length})...`
-      : `Generando ${meta.label}...`);
+      ? `Generando ${meta.label} (${k + 1}/${batches.length})…`
+      : `Generando ${meta.label}…`);
     this._setBusy(fmtKey, true, progress(0));
 
     try {
@@ -2371,13 +2363,13 @@ export class QaReport extends HTMLElement {
         : null;
 
       for (let k = 0; k < batches.length; k++) {
-        this._setTriggerText(fmtKey, progress(k));
+        this._setTriggerText(progress(k));
         const res = await this._build(fmtKey, kind, ctx, batches[k], effBlocks, codeByTest);
         descargarBlob(res.blob, res.fileName);
         if (k < batches.length - 1) await wait(DOWNLOAD_GAP_MS);
       }
       if (batches.length > 1) {
-        showToast(`✔ ${batches.length} informes ${meta.label} descargados por separado.`, 'ok');
+        showToast(`${batches.length} informes ${meta.label} descargados por separado.`, 'ok');
       }
 
       const detail = { format: fmtKey, mode: kind, count: list.length, separate: Boolean(separateReports) };
@@ -2400,7 +2392,7 @@ export class QaReport extends HTMLElement {
   async downloadXlsx() {
     if (this._busy) return false;
     this._hooks.onBeforeOpen?.();
-    this._setBusy('xlsx', true, 'Generando XLSX...');
+    this._setBusy('xlsx', true, 'Generando XLSX…');
     try {
       const P = await this._readProject();
       if (!P) return false;
@@ -2498,38 +2490,34 @@ export class QaReport extends HTMLElement {
   /* ── Internos ── */
 
   _onDestroy() {
-    for (const f of Object.keys(FORMATS)) {
-      const trig = this._triggers[f];
-      if (trig?.el) trig.el.removeEventListener('click', this._triggerHandlers[f]);
-      this._triggers[f] = null;
-    }
+    this.setTrigger(null);
     this._menu?.close('destroy', { silent: true });
     this._modal?.close('destroy');
   }
 
-  /** Muestra bajo el botón pulsado las formas de organizar el informe; un segundo clic las cierra. */
-  _toggleMenu(format, e) {
+  /** Muestra bajo el botón los informes que se pueden descargar; un segundo clic cierra el menú. */
+  _toggleMenu(e) {
     if (this._busy) return;
     if (this._menu.hasAttribute('open')) {
       this._menu.close('trigger');
       return;
     }
-    const el = this._triggers[format]?.el;
-    if (!el) return;
-    const { left, bottom } = el.getBoundingClientRect();
+    const { right, bottom } = this._trigger.el.getBoundingClientRect();
     const hasTests = this._units('test', this._readContext()).length > 0;
+    const informes = ['pdf', 'md'].flatMap(format => [
+      ...Object.entries(REPORT_MODES).map(([mode, m]) => ({
+        id: `${format}:${mode}`,
+        label: `${FORMATS[format].menu} ${m.menu}`,
+        disabled: mode === 'test' && !hasTests,
+        title: mode === 'test' && !hasTests ? 'La historia activa no tiene tests' : m.menuTitle
+      })),
+      { separator: true }
+    ]);
     this._menu.open({
-      x: left,
+      x: right - MENU_WIDTH,
       y: bottom + 4,
-      title: FORMATS[format].heading,
-      context: format,
       originalEvent: e,
-      actions: Object.entries(REPORT_MODES).map(([id, m]) => ({
-        id,
-        label: m.menu,
-        disabled: id === 'test' && !hasTests,
-        title: id === 'test' && !hasTests ? 'La historia activa no tiene tests' : m.menuTitle
-      }))
+      actions: [...informes, { id: 'xlsx', label: FORMATS.xlsx.menu, title: FORMATS.xlsx.title }]
     });
   }
 
@@ -2833,7 +2821,7 @@ export class QaReport extends HTMLElement {
     this._advPanel.classList.toggle('hidden', !next);
     this._pvPanel.classList.toggle('hidden', !next);
     this._quickOpts.classList.toggle('hidden', next);
-    this._advToggle.textContent = next ? '⚙ Ocultar opciones avanzadas ‹' : '⚙ Opciones avanzadas ›';
+    this._advToggle.textContent = next ? 'Ocultar opciones avanzadas' : 'Opciones avanzadas';
     this._advToggle.setAttribute('aria-expanded', String(next));
 
     if (next) {
@@ -2973,10 +2961,9 @@ export class QaReport extends HTMLElement {
 
   _setBusy(fmtKey, busy, text = '') {
     this._busy = Boolean(busy);
-    const trig = this._triggers[fmtKey];
-    if (trig?.el) {
-      trig.el.disabled = this._busy;
-      trig.el.textContent = this._busy ? text : trig.idle;
+    if (this._trigger) {
+      this._trigger.el.disabled = this._busy;
+      this._trigger.el.textContent = this._busy ? text : this._trigger.idle;
     }
     this._publishState(
       this._busy
@@ -2985,9 +2972,8 @@ export class QaReport extends HTMLElement {
     );
   }
 
-  _setTriggerText(fmtKey, text) {
-    const trig = this._triggers[fmtKey];
-    if (trig?.el) trig.el.textContent = text;
+  _setTriggerText(text) {
+    if (this._trigger) this._trigger.el.textContent = text;
   }
 
   _syncTheme() {

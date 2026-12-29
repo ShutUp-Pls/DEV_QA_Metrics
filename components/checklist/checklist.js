@@ -82,7 +82,7 @@ export class QaChecklist extends HTMLElement {
       query: '',
       summary: '',
       activeId: '',
-      searchPlaceholder: 'Buscar...',
+      searchPlaceholder: 'Buscar',
       emptyText: 'Sin elementos.',
       noMatchText: 'No hay elementos que coincidan con la búsqueda.',
       ariaLabel: '',
@@ -97,7 +97,7 @@ export class QaChecklist extends HTMLElement {
     wrap.setAttribute('part', 'root');
     wrap.innerHTML = `
       <div class="cl-toolbar" data-ref="toolbar" part="toolbar">
-        <input type="text" class="cl-search" data-ref="search" part="search" placeholder="Buscar..." autocomplete="off">
+        <input type="text" class="cl-search" data-ref="search" part="search" placeholder="Buscar" autocomplete="off">
         <div class="cl-actions" data-ref="actions" part="actions"></div>
       </div>
       <div class="cl-list" data-ref="list" part="list"></div>
@@ -131,7 +131,7 @@ export class QaChecklist extends HTMLElement {
       return;
     }
     if (name === 'search-placeholder') {
-      this._state.searchPlaceholder = newVal || 'Buscar...';
+      this._state.searchPlaceholder = newVal || 'Buscar';
       this._searchEl.placeholder = this._state.searchPlaceholder;
       return;
     }
@@ -229,7 +229,7 @@ export class QaChecklist extends HTMLElement {
       }
     }
     if ('searchPlaceholder' in patch) {
-      st.searchPlaceholder = String(patch.searchPlaceholder || 'Buscar...');
+      st.searchPlaceholder = String(patch.searchPlaceholder || 'Buscar');
       this._searchEl.placeholder = st.searchPlaceholder;
     }
     if ('emptyText' in patch) {

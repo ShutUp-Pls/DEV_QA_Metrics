@@ -276,8 +276,8 @@ export class QaSheet extends HTMLElement {
       const editable = f.editable !== false;
       const editBtnHtml = editable
         ? renderButton({
-            label: isEditing ? 'Cancelar' : '✏️ Editar',
-            variant: 'default',
+            label: isEditing ? 'Cancelar' : 'Editar',
+            variant: 'link',
             size: 'xs',
             theme,
             className: 'sh-edit-btn',
@@ -286,8 +286,9 @@ export class QaSheet extends HTMLElement {
         : '';
       const delBtnHtml = f.deletable && !isEditing
         ? renderButton({
-            label: f.deleteLabel || '🗑️',
-            variant: 'danger',
+            label: f.deleteLabel || '',
+            icon: 'papelera',
+            variant: 'ghost',
             size: 'xs',
             theme,
             disabled: Boolean(f.deleteDisabled),
@@ -305,7 +306,7 @@ export class QaSheet extends HTMLElement {
       const metaHtml = f.meta ? `<span class="sh-item-meta">${escapeHtml(f.meta)}</span>` : '';
 
       const nameInputHtml = f.nameEditable
-        ? `<input type="text" class="sh-input" data-ref="fieldNameInput" value="${escapeHtml(f.name ?? '')}" placeholder="${escapeHtml(f.namePlaceholder || 'Nombre...')}">`
+        ? `<input type="text" class="sh-input" data-ref="fieldNameInput" value="${escapeHtml(f.name ?? '')}" placeholder="${escapeHtml(f.namePlaceholder || 'Nombre')}">`
         : '';
 
       const renderLinesHtml = lines => `<div class="sh-lines">${lines.map((ln, li) => {
@@ -329,7 +330,7 @@ export class QaSheet extends HTMLElement {
             <textarea data-ref="fieldArea" placeholder="${escapeHtml(f.placeholder || '')}">${escapeHtml(val)}</textarea>
             <div class="sh-row sh-editor-actions">
               ${renderButton({
-                label: f.saveLabel || '💾 Guardar',
+                label: f.saveLabel || 'Guardar',
                 variant: 'primary',
                 size: 'xs',
                 theme,
@@ -351,8 +352,8 @@ export class QaSheet extends HTMLElement {
           const subEditable = sf.editable !== false;
           const subEditBtn = subEditable
             ? renderButton({
-                label: isSubEditing ? 'Cancelar' : '✏️ Editar',
-                variant: 'default',
+                label: isSubEditing ? 'Cancelar' : 'Editar',
+                variant: 'link',
                 size: 'xs',
                 theme,
                 className: 'sh-edit-btn',
@@ -361,8 +362,9 @@ export class QaSheet extends HTMLElement {
             : '';
           const subDelBtn = sf.deletable && !isSubEditing
             ? renderButton({
-                label: sf.deleteLabel || '🗑️',
-                variant: 'danger',
+                label: sf.deleteLabel || '',
+                icon: 'papelera',
+                variant: 'ghost',
                 size: 'xs',
                 theme,
                 disabled: Boolean(sf.deleteDisabled),
@@ -379,7 +381,7 @@ export class QaSheet extends HTMLElement {
                 <textarea data-ref="fieldArea" placeholder="${escapeHtml(sf.placeholder || '')}">${escapeHtml(subVal)}</textarea>
                 <div class="sh-row sh-editor-actions">
                   ${renderButton({
-                    label: sf.saveLabel || '💾 Guardar',
+                    label: sf.saveLabel || 'Guardar',
                     variant: 'primary',
                     size: 'xs',
                     theme,
@@ -414,7 +416,7 @@ export class QaSheet extends HTMLElement {
                 <textarea data-ref="addSubfieldArea" placeholder="${escapeHtml(addSub.placeholder || '')}"></textarea>
                 <div class="sh-row sh-editor-actions">
                   ${renderButton({
-                    label: addSub.saveLabel || '💾 Guardar',
+                    label: addSub.saveLabel || 'Guardar',
                     variant: 'primary',
                     size: 'xs',
                     theme,
@@ -426,7 +428,8 @@ export class QaSheet extends HTMLElement {
           } else {
             subAddHtml = `<div class="sh-sub-add-wrap">
               ${renderButton({
-                label: addSub.label || '➕ Añadir',
+                label: addSub.label || 'Añadir',
+                icon: 'mas',
                 variant: 'default',
                 size: 'xs',
                 theme,
@@ -459,7 +462,7 @@ export class QaSheet extends HTMLElement {
       }
       if (this._addingField) {
         const addNameHtml = addField.hasName
-          ? `<input type="text" class="sh-input" data-ref="addFieldNameInput" placeholder="${escapeHtml(addField.namePlaceholder || 'Nombre...')}">`
+          ? `<input type="text" class="sh-input" data-ref="addFieldNameInput" placeholder="${escapeHtml(addField.namePlaceholder || 'Nombre')}">`
           : '';
         addHtml += `<div class="sh-item sh-item-add">
           <div class="sh-item-hd">
@@ -478,7 +481,7 @@ export class QaSheet extends HTMLElement {
             <textarea data-ref="addFieldArea" placeholder="${escapeHtml(addField.placeholder || '')}"></textarea>
             <div class="sh-row sh-editor-actions">
               ${renderButton({
-                label: addField.saveLabel || '💾 Guardar',
+                label: addField.saveLabel || 'Guardar',
                 variant: 'primary',
                 size: 'xs',
                 theme,
@@ -490,7 +493,8 @@ export class QaSheet extends HTMLElement {
       } else {
         addHtml += `<div class="sh-add-wrap">
           ${renderButton({
-            label: addField.label || '➕ Añadir',
+            label: addField.label || 'Añadir',
+            icon: 'mas',
             variant: 'default',
             size: 'xs',
             theme,
@@ -511,8 +515,8 @@ export class QaSheet extends HTMLElement {
     const tone = val ? (note.tone || 'info') : 'empty';
     const btnHtml = editable
       ? renderButton({
-          label: this._editingNote ? 'Cancelar' : '✏️ Editar',
-          variant: 'default',
+          label: this._editingNote ? 'Cancelar' : 'Editar',
+          variant: 'link',
           size: 'xs',
           theme,
           className: 'sh-edit-btn',
@@ -525,7 +529,7 @@ export class QaSheet extends HTMLElement {
           <textarea data-ref="noteArea" placeholder="${escapeHtml(note.placeholder || '')}">${escapeHtml(val)}</textarea>
           <div class="sh-row sh-editor-actions">
             ${renderButton({
-              label: note.saveLabel || '💾 Guardar',
+              label: note.saveLabel || 'Guardar',
               variant: 'primary',
               size: 'xs',
               theme,

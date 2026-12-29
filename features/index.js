@@ -100,3 +100,4 @@ export {
 } from './workspace/workspace.js';
 export { createReport, getReportState } from './report/report.js';
 export { createAdmin } from './admin/admin.js';
+export { createRepoMap } from './repo-map/repo-map.js';
