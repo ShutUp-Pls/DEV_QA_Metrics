@@ -26,6 +26,8 @@ El libro debe abrir igual en los tres. Por Google Sheets:
   · no hay figuras ni cuadros de texto;
   · las áreas de los gráficos se pintan allí siempre al 30 % de opacidad: van apiladas y con el color compensado (ver `para_area`);
   · una serie sin ningún punto corre los colores de las siguientes: ninguna queda vacía (ver `Vista.series`);
+  · los puntos se pintan con el color de la línea de su serie, no con el del marcador, y sin línea, con uno del tema: las series de
+    puntos llevan línea de su color, que no se llega a ver (ver `_evolucion_e_historico`);
   · ninguna hoja declara columnas que no usa: cuentan para su límite de 10 millones de celdas.
 Usa XlsxWriter, incluida en ./vendor como un único archivo .whl, sin instalar nada.
 """
@@ -72,7 +74,7 @@ CALCULOS = ["tol", "ref", "man", "minEsp", "target", "lim0", "base", "aj", "scor
 VALORES = ["score", "v", "hMin", "hMax", "lim0", "target", "obj", "med", "avg", "ign", "pts", "nota", "sin_ajuste", "sub", "base", "aj", "man", "kind"]
 # Series del gráfico de una métrica; las primeras 8 son las alturas de las zonas de color, que se apilan
 SERIES = ["base", "bajo_min", "min_obj", "obj_actual", "actual_obj", "actual_lim", "sobre_lim", "neutro",
-          "lim0", "hMax", "hMin", "obj", "obj_manual", "med", "avg", "actual", "valor", "pasa", "no_pasa", "ultimo_pasa", "ultimo_no_pasa"]
+          "lim0", "hMax", "hMin", "obj", "obj_manual", "med", "avg", "actual", "valor", "pasa", "no_pasa_impar", "no_pasa_par", "ultimo_pasa", "ultimo_no_pasa"]
 ZONAS = 8
 
 COL_TESTS = ["historia", "test", "etiqueta_corta", "sin_ejecutar", "fila_serie", "n_commits", "n_exitosos", "no_pasa_ultimo",
@@ -336,6 +338,10 @@ class Vista:
         aux(10, "omitido", "0" if ab else self.calc("omite"))
         valores = letra(5 + L.cols.index(c))
         aux(11, "maximo", f'IF({r["n_puntos"]}=0,0,MAX({self.serie(valores, 1)}:{self.serie(valores, "MAX(1," + r["n_puntos"] + ")")}))' if ab else "0")
+        # Commits en que el test no pasa, impares y pares (ver las series «no_pasa_*»)
+        no_pasan = f'{self.serie("E", 1)}:{self.serie("E", "MAX(1," + r["n_puntos"] + ")")}'
+        for q, k in enumerate(("impar", "par")):
+            aux(12 + q, f"no_pasan_{k}", f'SUMPRODUCT(({no_pasan}=0)*(MOD(ROW({no_pasan})-{r["fila_serie"]},2)={q}))')
         if ab:
             z = {"base": "0", "bajo_min": t, "min_obj": "0", "obj_actual": "0", "actual_obj": "0", "actual_lim": f"MAX(0,{l}-{t})", "sobre_lim": f"MAX(0,{g}$12-{l})", "neutro": "0"}
         else:
@@ -365,7 +371,12 @@ class Vista:
             for nombre, f in fijas.items():
                 esc(nombre, f.replace("NA()", nada))
             esc("valor", f"IF({sin},NA(),{self.serie(valores, f'$D{e}')})")
-            for nombre, cond, si in (("pasa", sin, True), ("no_pasa", sin, False), ("ultimo_pasa", no_ultimo, True), ("ultimo_no_pasa", no_ultimo, False)):
+            # Los puntos en que no pasa van en dos series, commits impares y pares: así nunca hay dos seguidos en la misma y su línea,
+            # que solo está para dar el color en Google Sheets, no se dibuja. Por eso el relleno va solo en la que no tiene puntos
+            for q, nombre in enumerate(("no_pasa_impar", "no_pasa_par")):
+                relleno = f"IF({g}${13 + q}=0,{nada},NA())"
+                esc(nombre, f"IF({sin},{relleno},IF({ok}=1,{relleno},{y}))" if k % 2 == q else relleno)
+            for nombre, cond, si in (("pasa", sin, True), ("ultimo_pasa", no_ultimo, True), ("ultimo_no_pasa", no_ultimo, False)):
                 falta = "NA()" if nombre == "ultimo_no_pasa" else nada
                 esc(nombre, f"IF({cond},{falta},IF({ok}=1,{y if si else falta},{falta if si else y}))")
         return p, s0
@@ -1409,15 +1420,19 @@ class Libro:
                     ("avg", "#EA580C", 1.25, "round_dot", "Promedio (exitosos)"), ("actual", "#7FA3F3", 1, "square_dot", "Valor actual")):
                 lineas.add_series({"name": nombre, "categories": rango(6), "values": rango(col(k)), "line": {"color": color, "width": grosor, "dash_type": trazo}, "marker": {"type": "none"}})
             lineas.add_series({"name": self.corto[c], "categories": rango(6), "values": rango(col("valor")), "line": {"color": "#2563EB", "width": 2}, "marker": {"type": "none"}})
-            for k, color, tam, nombre in (("pasa", "#2563EB", 3, "Pasa"), ("no_pasa", "#DC2626", 3, "No pasa"), ("ultimo_pasa", "#2563EB", 7, "Último commit (pasa)"),
+            # La línea lleva el color del punto porque Google Sheets lo toma de ella. No se ve: la de «pasa» coincide con la del valor y
+            # las demás series no tienen dos puntos seguidos
+            for k, color, tam, nombre in (("pasa", "#2563EB", 3, "Pasa"), ("no_pasa_impar", "#DC2626", 3, "No pasa"), ("no_pasa_par", "#DC2626", 3, "No pasa"), ("ultimo_pasa", "#2563EB", 7, "Último commit (pasa)"),
                                           ("ultimo_no_pasa", "#DC2626", 7, "Último commit (no pasa)")):
-                lineas.add_series({"name": nombre, "categories": rango(6), "values": rango(col(k)), "line": {"none": True},
+                lineas.add_series({"name": nombre, "categories": rango(6), "values": rango(col(k)), "line": {"color": color, "width": .75},
                                    "marker": {"type": "circle", "size": tam, "fill": {"color": color}, "border": {"color": color}}})
             area.combine(lineas)
             area.set_x_axis(eje_x)
             area.set_y_axis({**eje_y, "name": self.unidad[c]} if self.unidad[c] else eje_y)
             area.set_plotarea({"fill": {"color": "#FFFFFF"}, "border": {"none": True}})
             area.show_na_as_empty_cell()
+            # XlsxWriter omite el valor por defecto; explícito, ningún programa une los puntos separados por #N/A
+            area._write_disp_blanks_as = lambda ch=area: ch._xml_empty_tag("c:dispBlanksAs", [("val", "gap")])
             s.grafico(area, r + 2, c0, ancho * ANCHO - 10, alto, "Evolución de " + self.corto[c], 4, 2)
         n = self.nm
         r, c0 = s.r + (n // 3) * filas, 1 + (n % 3) * ancho
